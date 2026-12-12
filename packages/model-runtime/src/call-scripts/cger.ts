@@ -1,0 +1,132 @@
+import type { CallScript } from "@infinite-canvas/shared/models";
+import { createCallScriptSource } from "./template.js";
+
+// Only the signed object URL leaves the browser. Storage credentials stay in the S3 client.
+const references = String.raw`async function reference(source) {
+    const link = await utils.toPublicUrl(source);
+    const url = new URL(link);
+    if (url.protocol !== "https:" || url.port || url.username || url.password) {
+        throw new Error("SCRIPT_STORAGE_PUBLIC_URL_REQUIRED");
+    }
+    return link;
+}`;
+const submit = String.raw`const order = { headers: { "Idempotency-Key": crypto.randomUUID() } };`;
+
+export const cgerScripts: CallScript[] = [
+    {
+        id: "cger-image", capability: "image", name: "CGER · 图片生成与编辑",
+        description: "有参考图时直传自己的对象存储并发送 HTTPS 链接。兼容同步和异步图片接口。",
+        source: createCallScriptSource("image", String.raw`const { model, prompt, images, options, utils } = params;
+${references}
+${submit}
+const data = { model, prompt, n: options.count };
+if (model === "gpt-image-2.6-sunburst-02") {
+    data.size = options.size || "1024x1024";
+    data.response_format = "b64_json";
+} else {
+    const fixed = {
+    "dg-gpt-image-2.6-sunburst-4k": "4K",
+    "dg-image-2.5-flare": "1K",
+    "dg-nano-banana-2.1-4k": "4K",
+    "qz-gpt-image-2.5-flare": "1K"
+};
+    if (options.ratio && options.ratio !== "auto") data.ratio = options.ratio;
+    data.resolution = fixed[model] || options.resolution || "1K";
+}
+if (images.length) {
+    data.images = [];
+    for (const source of images) data.images.push(await reference(source));
+}
+let state = await utils.http.post(images.length ? "/images/edits" : "/images/generations", data, order);
+const id = state.id;
+while (id && ["queued", "processing"].includes(state.status)) {
+    if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
+    await utils.sleep((Number(state.poll_after) || 5) * 1000);
+    state = await utils.http.get("/images/" + encodeURIComponent(id));
+}
+if (state.error || state.status === "failed") throw new Error("image request failed");
+if (state.data?.length) return state.data;
+if (state.url) return [{ url: state.url }];
+throw new Error("image request failed");`),
+    },
+    {
+        id: "cger-text", capability: "text", name: "CGER · 文本",
+        description: "文本节点使用非流式 Chat Completions，支持纯文字。",
+        source: createCallScriptSource("text", String.raw`const { model, messages, images, videos, audios, utils } = params;
+if (images.length || videos.length || audios.length) throw new Error("CGER_TEXT_ONLY");
+${submit}
+const data = {
+    model, stream: false,
+    messages: messages.map(({ role, content }) => ({
+        role, content: typeof content === "string" ? content : content.map(part => {
+            if (part.type !== "text") throw new Error("CGER_TEXT_ONLY");
+            return part.text;
+        }).join("\\n")
+    })),
+};
+const result = await utils.http.post("/chat/completions", data, order);
+const answer = result.choices?.[0]?.message?.content;
+if (!answer || result.error) throw new Error("text request failed");
+return answer;`),
+    },
+    {
+        id: "cger-video", capability: "video", name: "CGER · 视频",
+        description: "按连线顺序传图片、视频和音频链接。单一清晰度的模型按其固定规格提交。HappyWan 支持首尾帧。",
+        source: createCallScriptSource("video", String.raw`const { model, prompt, images, videos, audios, options, taskId, utils } = params;
+if (taskId) {
+    const state = await utils.http.get("/videos/" + encodeURIComponent(taskId));
+    if (state.review_required) return { status: "failed", message: "此单待核对，请先在 CGER 查单，避免重复提交。" };
+    if (state.status === "completed" && state.url) return { status: "completed", result: { url: state.url } };
+    if (["queued", "processing"].includes(state.status)) return { status: "pending" };
+    return { status: "failed", message: state.message };
+}
+${references}
+${submit}
+const fixed = {
+    "tm-seedance2.5-480p": "480p",
+    "dg-happywan-flat-480p": "480p",
+    "qz-seedance2.5-pro": "720p",
+    "bd-seedance2.5": "720p",
+    "do-seedance2.0-fast": "720p",
+    "qz-seedance2.0-fast": "720p",
+    "qz-magi2": "1080p",
+    "minimax-h3-01": "768P",
+    "nv-seedance2.0-mini": "720p",
+    "nv-kling4.0-flash": "720p",
+    "nv-seedance2.0-fast": "720p",
+    "magi2-01": "1080p"
+};
+const data = {
+    model, prompt, seconds: Number(options.seconds), ratio: options.ratio,
+    resolution: fixed[model] || options.resolution,
+};
+if (model === "bd-seedance2.5" && data.seconds < 5 && (videos.length || audios.length || images.length > 9)) {
+    throw new Error("CGER_BD_SECONDS");
+}
+if (model === "happywan-01") data.audio = options.generateAudio;
+if (model === "happywan-01" && options.mode === "frames" && !videos.length && !audios.length) {
+    if (images.length > 2) throw new Error("SCRIPT_VIDEO_REFERENCES_UNSUPPORTED");
+    if (images[0]) data.start_image = await reference(images[0]);
+    if (images[1]) data.end_image = await reference(images[1]);
+} else {
+    for (const [field, sources] of Object.entries({ images, videos, audios })) {
+        if (!sources.length) continue;
+        data[field] = [];
+        for (const source of sources) data[field].push(await reference(source));
+    }
+}
+let state;
+try {
+    state = await utils.http.post("/videos", data, order);
+} catch (error) {
+    // When a reply was lost, look up the existing order. Never resubmit automatically.
+    if (error.code !== "ERR_NETWORK" && ![502, 504].includes(error.response?.status)) throw error;
+    try { state = await utils.http.get("/video-receipts", order); }
+    catch { throw new Error("CGER_REVIEW_REQUIRED"); }
+}
+if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
+if (state.status === "completed" && state.url) return state.url;
+if (state.status === "failed" || !state.id) throw new Error("MODEL_TASK_FAILED");
+return { id: state.id };`),
+    },
+];

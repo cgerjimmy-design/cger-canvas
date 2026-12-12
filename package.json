@@ -1,0 +1,18 @@
+{
+  "name": "cger-canvas",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.6.0",
+  "scripts": {
+    "build": "sh scripts/cger/web.sh",
+    "build:mac": "sh scripts/cger/mac.sh",
+    "build:windows": "sh scripts/cger/windows.sh",
+    "test": "pnpm --dir packages/workbench exec node --import tsx --test tests/call-scripts.test.ts"
+  },
+  "devDependencies": {
+    "eslint": "^10.13.0",
+    "typescript-eslint": "^8.72.1",
+    "typescript": "^6.0.3",
+    "tsx": "^4.19.0"
+  }
+}
