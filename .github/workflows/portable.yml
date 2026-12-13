@@ -1,9 +1,14 @@
-name: Verify CGER desktop
+name: CGER Canvas 1.4.0
 on:
   push:
     branches: [verify/native-portability]
+    paths: [studio-140.patch]
 permissions:
   contents: read
+env:
+  BASE: 4216efe4cac4bfc19a40cb8c90d97459823df8d0
+  TREE: a3fd4ddf28d1152c6764064f6d691b665d0ad466
+  PATCH_SHA: f768871ccce72083edaa9199d7eef7d2da7dfa7d7f4ebb3b7b8deb28b616c0e8
 jobs:
   desktop:
     strategy:
@@ -14,6 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -21,14 +27,96 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           run_install: false
-      - name: Verify source and run offline checks
+      - name: Check exact public tree, run offline tests and verify installation
         shell: bash
         run: |
           set -eu
           git config --local core.autocrlf false
-          git show HEAD:recall.patch > recall.patch
-          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('recall.patch')).digest('hex'); if(hash!=='1cec81a21e0b60ee77342678b0a177ed6b1ff8401487c865869dea7443e15fbe') throw Error('source mismatch')"
-          git apply --cached recall.patch
+          git show HEAD:studio-140.patch > studio-140.patch
+          node -e "if(require('crypto').createHash('sha256').update(require('fs').readFileSync('studio-140.patch')).digest('hex')!==process.env.PATCH_SHA)throw Error('source mismatch')"
+          git read-tree "$BASE"
+          git apply --cached studio-140.patch
+          test "$(git write-tree)" = "$TREE"
           git checkout-index --all --prefix=verified/
           cd verified
           bash verification/run.sh
+          mkdir ../packages-out
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp dist/release/CGER-Canvas-Windows-Setup.exe ../packages-out/
+          else
+            cp dist/release/CGER-Canvas-macOS-universal.dmg dist/release/CGER-Canvas.html dist/release/CGER-*.cmd dist/release/CGER-*.command ../packages-out/
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: packages-out/
+          compression-level: 0
+          if-no-files-found: error
+  publish:
+    if: github.repository == 'cgerjimmy-design/cger-canvas' && github.ref == 'refs/heads/verify/native-portability'
+    runs-on: ubuntu-latest
+    needs: desktop
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: packages-out
+          merge-multiple: true
+      - name: Validate files and publish only the verified tree and installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(git rev-parse origin/main)" = "$BASE"
+          test -z "$(git tag -l v1.4.0)"
+          echo "$PATCH_SHA  studio-140.patch" | sha256sum -c -
+          git read-tree "$BASE"
+          git apply --cached studio-140.patch
+          test "$(git write-tree)" = "$TREE"
+          test "$(git show :VERSION)" = v1.4.0
+          (
+            cd packages-out
+            for f in CGER-Canvas-Windows-Setup.exe CGER-Canvas-macOS-universal.dmg CGER-Canvas.html CGER-{codex,claude,antigravity,minimax,doubao,deepseek}.{cmd,command}; do
+              test -s "$f"
+            done
+            test "$(find . -type f | wc -l)" = 15
+            sha256sum CGER-* > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit-tree "$TREE" -p "$BASE" -m 'CGER 无限画布 v1.4.0 · 桌面订阅、分享跨域与短剧制作' > revision
+          REV=$(cat revision)
+          echo "Verified public revision $REV"
+          git push --atomic origin "$REV:refs/heads/main" "$REV:refs/tags/v1.4.0"
+          cat > release-notes.md <<'NOTES'
+          ## 从 v1.3.0 升级
+          
+          请先导出重要画布，保留原浏览器资料和素材。v1.3.0 需手动下载一次，之后可在画布里检查更新。安装前请保存并退出正在运行的画布。
+          
+          - Windows x64 用户下载 **CGER-Canvas-Windows-Setup.exe**，从桌面「CGER 无限画布」启动。旧项目可从开始菜单的「CGER 网页版（原画布数据）」用原浏览器打开，再导出到新版。
+          - Mac 用户下载 **CGER-Canvas-macOS-universal.dmg**，适用于 macOS 15 及以上。把应用拖到应用程序目录再打开。
+          - **CGER-Canvas.html** 适合直接用浏览器打开。需要桌面订阅或首次设置跨域，请选上方对应的安装包。
+          - Windows 安装包未做发行者签名。Mac 应用为本地签名，未经 Apple 公证。请核对 SHA256SUMS.txt，系统可能提示来源。
+          
+          ## 桌面订阅与分享
+          
+          - 进入「Agent → 聊天 → 官方订阅」，选择客户端、刷新订阅。Codex 用 ChatGPT 登录，反重力需要官方 agy，MiniMax Code 需登录 Token Plan。豆包需要在官方电脑版连接 cger_canvas 并在本地电脑专用对话接单。Claude 与 DeepSeek 提供桌面转交。
+          - 「Agent → MCP」负责让客户端操作画布。Windows 连接 Codex 有检测、确认安装缺失组件和回执。
+          - 「配置 → 对象存储」填自己的腾讯云 COS 或阿里云 OSS，测试上传和回读后亮绿灯。点「一键配置跨域」检查分享权限，已有规则不会重复添加。新建规则需要当前桶的跨域读写权限，私有桶仍保持私有。
+          
+          ## 短剧与剪辑
+          
+          - 「分镜表 → 短剧制作」支持多造型、三视图、服装妆造、专属音色、出场集数和场景多机位。可导入 DOCX、TXT、MD、TSV 或 Fountain 文本，按行拆解。关系提取基于显式句式，勾选确认后才带入同场镜头。
+          - 逐镜选造型与机位，按时长预演整组分镜或视频，生成相连的文字、图片和视频节点，支持连戏检查、尾帧接镜、剪辑和节点组合模板。
+          - 「剪辑 → 片段局部重拍」选定起止时间，提取首尾帧并建重拍节点。请确认模型支持首尾帧，核对时长和费用后再点生成。出片后在原片段选择候选替换，可撤销。
+          - Agent 可按项目整理跨对话进度、查阅原话并选择要引用的内容。新增并行会话、语音入口、图片标注、项目文件夹和更新提示。
+          NOTES
+          gh release create v1.4.0 --verify-tag --draft --title 'CGER 无限画布 v1.4.0 · 桌面订阅、分享跨域与短剧制作' --notes-file release-notes.md packages-out/*
+          gh release view v1.4.0 --json assets -q '.assets[].name' | sort > uploaded
+          (cd packages-out && ls -1 | sort) > expected
+          diff -u expected uploaded
+          gh release edit v1.4.0 --draft=false --latest
