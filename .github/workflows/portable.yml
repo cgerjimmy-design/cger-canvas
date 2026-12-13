@@ -26,9 +26,9 @@ jobs:
         run: |
           set -eu
           git config --local core.autocrlf false
-          git show HEAD:cloud-links.patch > cloud-links.patch
-          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('cloud-links.patch')).digest('hex'); if(hash!=='86f611a61eea210792ddf332d6db2ac4b999a57b7d94cdff76190fa241fa1b4e') throw Error('source mismatch')"
-          git apply --cached cloud-links.patch
+          git show HEAD:drama.patch > drama.patch
+          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('drama.patch')).digest('hex'); if(hash!=='9ca95de51f4a34e7e4f09f66b9b8569955e99ffb0f63f07ee38c5e02f74599c1') throw Error('source mismatch')"
+          git apply --cached drama.patch
           git checkout-index --all --prefix=verified/
           cd verified
           bash verification/run.sh
