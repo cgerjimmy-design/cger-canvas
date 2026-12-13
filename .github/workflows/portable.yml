@@ -26,9 +26,9 @@ jobs:
         run: |
           set -eu
           git config --local core.autocrlf false
-          git checkout-index -a -f
-          git show HEAD:canvas-portability.patch > canvas-portability.patch
-          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('canvas-portability.patch')).digest('hex'); if(hash!=='91e7c9e2f01ef615c2a31f1c0fb3727cabe3e5bfd5a7e8dc88452779736f33e1') throw Error('source mismatch')"
-          git apply --check canvas-portability.patch
-          git apply canvas-portability.patch
+          git show HEAD:desktop-v2.patch > desktop-v2.patch
+          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('desktop-v2.patch')).digest('hex'); if(hash!=='1f4710f1816f23ea4a80d644761c94a5e61d4e39feef0e12658732cdd548f8d0') throw Error('source mismatch')"
+          git apply --cached desktop-v2.patch
+          git checkout-index --all --prefix=verified/
+          cd verified
           bash verification/run.sh
