@@ -1,0 +1,34 @@
+name: Verify CGER desktop
+on:
+  push:
+    branches: [verify/native-portability]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - name: Verify source and run offline checks
+        shell: bash
+        run: |
+          set -eu
+          git config --local core.autocrlf false
+          git checkout-index -a -f
+          git show HEAD:canvas-portability.patch > canvas-portability.patch
+          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('canvas-portability.patch')).digest('hex'); if(hash!=='91e7c9e2f01ef615c2a31f1c0fb3727cabe3e5bfd5a7e8dc88452779736f33e1') throw Error('source mismatch')"
+          git apply --check canvas-portability.patch
+          git apply canvas-portability.patch
+          bash verification/run.sh
