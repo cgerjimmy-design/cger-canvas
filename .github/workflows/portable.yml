@@ -26,9 +26,9 @@ jobs:
         run: |
           set -eu
           git config --local core.autocrlf false
-          git show HEAD:media-download.patch > media-download.patch
-          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('media-download.patch')).digest('hex'); if(hash!=='03e3630c5e697e5a0ad1be7da876aa3fe5f7e54ba200b5be4f1569530edafeaa') throw Error('source mismatch')"
-          git apply --cached media-download.patch
+          git show HEAD:release-notices.patch > release-notices.patch
+          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('release-notices.patch')).digest('hex'); if(hash!=='e7fa1fb31e5c8d23ed0d8d8a7d9f89e022ae7f3d9f90d65b5d79c269b96bcae1') throw Error('source mismatch')"
+          git apply --cached release-notices.patch
           git checkout-index --all --prefix=verified/
           cd verified
           bash verification/run.sh
