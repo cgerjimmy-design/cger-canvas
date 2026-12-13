@@ -26,9 +26,9 @@ jobs:
         run: |
           set -eu
           git config --local core.autocrlf false
-          git show HEAD:cors-v2.patch > cors-v2.patch
-          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('cors-v2.patch')).digest('hex'); if(hash!=='2313293cd427521d630505dbc3a35bd898730d3109a9333de88a5522dfa24b81') throw Error('source mismatch')"
-          git apply --cached cors-v2.patch
+          git show HEAD:model-families.patch > model-families.patch
+          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('model-families.patch')).digest('hex'); if(hash!=='7bf0607db70c5eea072867e0e2a725da897ff15db6c80141d5ec1a7fd87cd587') throw Error('source mismatch')"
+          git apply --cached model-families.patch
           git checkout-index --all --prefix=verified/
           cd verified
           bash verification/run.sh
