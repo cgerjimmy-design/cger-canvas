@@ -4,6 +4,8 @@ import { getPluginErrorMessage, PluginError } from "@infinite-canvas/shared/plug
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type SetStateAction } from "react";
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { branch } from "@workbench/components/canvas/shots/graph";
+import { Shots } from "@workbench/components/canvas/shots/shots";
 import { Timeline } from "@workbench/components/canvas/edit/timeline";
 import { Group, LoaderCircle, Video } from "lucide-react";
 import { saveAs } from "file-saver";
@@ -373,7 +375,8 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
     useCanvasProjectExport(session);
     useMediaPicker(session, getCanvasCenter);
     useLayoutEffect(() => getCanvasCenter ? registerCanvasCreationMenus(session, getCanvasCenter) : undefined, [session, getCanvasCenter]);
-    const [timeline, openTimeline] = useState<{node?:string;time?:number}|null>(null);
+    const [timeline, openTimeline] = useState<{node?:string;time?:number;append?:string[]}|null>(null);
+    const [shots, showShots] = useState<"auto" | "compare" | null>(null);
     const editClip = (node:string) => {
         const element = Array.from(containerRef.current?.querySelectorAll<HTMLVideoElement>("video[data-canvas-video]") ?? []).find(e => e.dataset.canvasVideo===node);
         element?.pause();
@@ -649,6 +652,12 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
             if (!session.signal.aborted && !(error instanceof PluginError && (error.code === "PLUGIN_INACTIVE" || error.code === "PLUGIN_NOT_FOUND"))) void toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error);
         });
     }, [commandOptions, session]);
+
+    const locateShot = (id: string) => {
+        showShots(null);
+        setDialogNodeId(id);
+        requestAnimationFrame(() => focusNode(id));
+    };
 
     const undoCanvas = useCallback(() => {
         void executeCommand(canvasUndo, undefined, commandOptions).catch((error) => toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error));
@@ -1211,6 +1220,10 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
 
                 <CanvasHoverPreview node={hoverNodeId ? nodeById.get(hoverNodeId) ?? null : null} size={size} />
 
+                {shots && getCanvasCenter && <Shots session={session} center={getCanvasCenter} start={shots} close={()=>showShots(null)}
+                    locate={locateShot}
+                    append={ids=>{showShots(null);openTimeline({append:ids});}}
+                />}
                 {timeline && <Timeline session={session} start={timeline} close={id => {
                     openTimeline(null);
                     if (id) {
@@ -1219,6 +1232,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
                     }
                 }}/>}
                 <CanvasNodeHoverToolbar
+                    onVersion={id => locateShot(branch(session, id))}
                     onEdit={editClip}
                     node={isNodeDragging || isNodeResizing || nodeImageSettingsOpen || Boolean(referencePickerNodeId) || expandedBatchNodeIds.has(toolbarNode?.id || "") ? null : toolbarNode}
                     viewport={viewport}
@@ -1229,6 +1243,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
 
                 {hasMultipleSelectedNodes && !selectionBox ? (
                     <CanvasSelectionToolbar
+                        onCompare={() => showShots("compare")}
                         nodes={selectedNodes}
                         viewport={viewport}
                         showToolbar={!isNodeDragging && !isNodeResizing}
@@ -1237,7 +1252,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
 
                 {fullscreenNode && renderPluginPanel(fullscreenNode)}
                 <PluginPanels />
-                {view ? <CanvasToolbar session={session} view={view} onEdit={() => openTimeline({})} /> : null}
+                {view ? <CanvasToolbar session={session} view={view} onShots={()=>showShots("auto")} onEdit={() => openTimeline({})} /> : null}
 
                 {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
 

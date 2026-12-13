@@ -1,4 +1,4 @@
-import { Puzzle } from "lucide-react";
+import { Puzzle, SplitSquareHorizontal } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@infinite-canvas/plugin-sdk/ui/tooltip";
 import type { PluginMenuItem } from "@infinite-canvas/plugin-sdk";
 
@@ -9,7 +9,7 @@ import type { ViewportTransform } from "@workbench/types/canvas";
 
 const SELECTION_PAD = 14;
 
-export function CanvasSelectionToolbar({ nodes, viewport, showToolbar }: { nodes: CanvasNodeData[]; viewport: ViewportTransform; showToolbar: boolean }) {
+export function CanvasSelectionToolbar({ nodes, viewport, showToolbar, onCompare }: { onCompare: () => void; nodes: CanvasNodeData[]; viewport: ViewportTransform; showToolbar: boolean }) {
     const { items, theme, execute, renderItemContent } = usePluginMenu({ location: "canvas.selectionToolbar", nodeIds: nodes.map((node) => node.id) }, []);
     if (nodes.length < 2) return null;
 
@@ -18,7 +18,8 @@ export function CanvasSelectionToolbar({ nodes, viewport, showToolbar }: { nodes
     const top = viewport.y + bounds.top * viewport.k - SELECTION_PAD;
     const width = (bounds.right - bounds.left) * viewport.k + SELECTION_PAD * 2;
     const height = (bounds.bottom - bounds.top) * viewport.k + SELECTION_PAD * 2;
-    const showActions = showToolbar && (items.length > 0);
+    const compare = ["image","video"].some(kind => nodes.filter(n => n.type===kind && (n.metadata?.content || n.metadata?.storageKey)).length>=2);
+    const showActions = showToolbar && (items.length > 0 || compare);
 
     return (
         <>
@@ -45,7 +46,9 @@ export function CanvasSelectionToolbar({ nodes, viewport, showToolbar }: { nodes
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
                 >
-                    <TooltipProvider delayDuration={200} skipDelayDuration={0}>{items.map((item) => item.type === "separator"
+                    <TooltipProvider delayDuration={200} skipDelayDuration={0}>
+                    {compare && <SelectionAction item={{type:"action",id:"builtin:compare",icon:<SplitSquareHorizontal/>,title:"对比",run:onCompare}} onClick={onCompare}/>}
+                    {items.map((item) => item.type === "separator"
                         ? <div key={item.id} role="separator" className="mx-1 h-5 border-l" style={{ borderColor: theme.toolbar.border }} />
                         : item.type === "content" ? <div key={item.id} className="inline-flex min-w-0 items-center" data-canvas-content={item.id}>{renderItemContent(item)}</div>
                         : <SelectionAction key={item.id} item={item} onClick={() => execute(item)} />)}</TooltipProvider>

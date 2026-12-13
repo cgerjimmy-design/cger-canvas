@@ -28,7 +28,7 @@ import "./timeline.css";
 
 const drafts = localforage.createInstance({ name: "cger-editor", storeName: "sequences" });
 type Sequence = { clips: Clip[]; sources: Source[] };
-type Props = { session: CanvasSession; start: { node?: string; time?: number }; close: (focus?: string) => void };
+type Props = { session: CanvasSession; start: { node?: string; time?: number; append?:string[] }; close: (focus?: string) => void };
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 const identity = (src: Source) => src.id + "|" + (src.storageKey || src.url);
 function mediaList(session: CanvasSession) {
@@ -153,7 +153,12 @@ export function Timeline({ session, start, close }: Props) {
             const clipsToLoad = saved.slice();
             const list = mediaList(session);
             const target = list.find((s) => s.id === initial.current.node);
-            const ids = new Set(saved.map((c) => c.asset));
+            const additions = (initial.current.append ?? []).map(id=>{
+                const src=list.find(s=>s.id===id && s.kind==="video");
+                if(!src)throw Error("选中视频已发生变化，请重新选片。");
+                return identity(src);
+            });
+            const ids = new Set([...saved.map((c) => c.asset),...additions]);
             if (target) ids.add(identity(target));
             for (const id of ids) {
                 const src = list.find((s) => identity(s) === id) ?? sequence?.sources.find((s) => identity(s) === id);
@@ -171,6 +176,13 @@ export function Timeline({ session, start, close }: Props) {
                 current = existing ?? { ...fresh(media, 0), asset: id };
                 if (!existing) clipsToLoad.push(current);
             }
+            if (additions.length) {
+                const extra=additions.map(id=>({...fresh(pool.get(id)!,0),asset:id}));
+                clipsToLoad.push(...extra);
+                current=extra[0];
+                history([saved]);
+                tell("已按选片顺序追加 "+extra.length+" 段。撤销一次可移除本次追加。");
+            }
             setClips(clipsToLoad);
             select(current?.id ?? "");
             setPosition(initial.current.time ?? current?.start ?? 0);
@@ -178,7 +190,8 @@ export function Timeline({ session, start, close }: Props) {
         })()
             .catch((e) => {
                 if (!signal.aborted) {
-                    reportMissing(true);
+                    // An unavailable new selection must not offer to clear a valid saved timeline.
+                    reportMissing(!initial.current.append?.length);
                     error(e);
                 }
             })
