@@ -26,9 +26,9 @@ jobs:
         run: |
           set -eu
           git config --local core.autocrlf false
-          git show HEAD:release-checks.patch > release-checks.patch
-          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('release-checks.patch')).digest('hex'); if(hash!=='891edbf348679d9bd84be27cb7a61ce91b65e3891c7262a8511b522ea8db3790') throw Error('source mismatch')"
-          git apply --cached release-checks.patch
+          git show HEAD:windows-codex.patch > windows-codex.patch
+          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('windows-codex.patch')).digest('hex'); if(hash!=='370a89ae1872e54c1a6bd89fe5e0db09da0d43b1a12bc712a8b009128f932ace') throw Error('source mismatch')"
+          git apply --cached windows-codex.patch
           git checkout-index --all --prefix=verified/
           cd verified
           bash verification/run.sh
