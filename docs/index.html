@@ -106,7 +106,7 @@ function render(data){
                 if(!small){const retry=make("button","","重新读取");retry.onclick=begin;el.append(retry)}
             }
         };
-        if(small&&"IntersectionObserver"in window){
+        if(small&&!embedded&&"IntersectionObserver"in window){
             const obs=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting)){obs.disconnect();begin()}});
             obs.observe(el);
         }else begin();
@@ -201,7 +201,11 @@ function render(data){
     };
     stage.onpointerup=stage.onpointercancel=()=>{drag=null};
     stage.onwheel=e=>{e.preventDefault();const rect=stage.getBoundingClientRect();zoom(Math.exp(-e.deltaY*.0015),e.clientX-rect.left,e.clientY-rect.top)};
-    window.onresize=()=>step?frame([steps[step-1]],1.6):fit();
+    // An inline preview can mount before its dialog has a measurable viewport.
+    const layout=()=>{if(stage.clientWidth>60&&stage.clientHeight>95){if(step)frame([steps[step-1]],1.6);else fit()}};
+    if("ResizeObserver" in window)new ResizeObserver(layout).observe(stage);
+    else window.onresize=layout;
+    requestAnimationFrame(layout);
     $("status").hidden=true;show(0)
 }
 openPage().then(page=>page?render(page):fail("请打开完整的分享链接","在 CGER 画布右上角选择「分享」，复制完整链接。离线文件可直接用浏览器打开。"))
