@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { MediaPlayer } from "@workbench/components/media-player";
 import { readNodeResource, useNodeRegistryVersion } from "@workbench/lib/canvas/node-registry";
-import { getGroupResourceNodes } from "@workbench/lib/canvas/canvas-resource-references";
+import { getGroupResourceNodes, type CanvasResourceReference } from "@workbench/lib/canvas/canvas-resource-references";
 import { getImagePreviewRevision, loadImagePreview, previewUrlFor, subscribeImagePreviews } from "@workbench/services/image-storage";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import { CanvasNodeType } from "@infinite-canvas/shared/canvas/schema/canvas";
@@ -17,15 +17,15 @@ import { PluginError, getPluginErrorMessage } from "@infinite-canvas/shared/plug
 import { executeCommand } from "@workbench/lib/plugins/commands";
 import type { ScopeBinding } from "@infinite-canvas/plugin-sdk/runtime";
 
-export function CanvasNodeReferenceBar({ nodeId, scope, nodes, connectedNodes, onDisconnect, onStartSelection }: { nodeId: string; scope: ScopeBinding; nodes: readonly ReadonlyCanvasNode[]; connectedNodes: readonly ReadonlyCanvasNode[]; onDisconnect?: (fromNodeId: string, toNodeId: string) => void; onStartSelection?: (nodeId: string) => void }) {
+export function CanvasNodeReferenceBar({ references: labels, nodeId, scope, nodes, connectedNodes, onDisconnect, onStartSelection }: { references: CanvasResourceReference[]; nodeId: string; scope: ScopeBinding; nodes: readonly ReadonlyCanvasNode[]; connectedNodes: readonly ReadonlyCanvasNode[]; onDisconnect?: (fromNodeId: string, toNodeId: string) => void; onStartSelection?: (nodeId: string) => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     useNodeRegistryVersion((state) => state.version);
     const references = connectedNodes.flatMap((sourceNode) => (sourceNode.type === CanvasNodeType.Group ? getGroupResourceNodes(sourceNode.id, nodes, "render", scope) : [sourceNode]).map((node) => ({ node, sourceNodeId: sourceNode.id })));
     return (
         <div className="mb-2">
-            <div className="mb-1.5 text-[11px] font-medium" style={{ color: theme.node.muted }}>参考内容</div>
+            <div className="mb-1.5 text-[11px] font-medium" style={{ color: theme.node.muted }}>参考内容{labels.length ? " · 输入 @ 引用" : ""}</div>
             <div className="thin-scrollbar flex min-h-12 gap-2 overflow-x-auto pb-1">
-                {references.map(({ node, sourceNodeId }) => <ReferenceItem key={`${sourceNodeId}:${node.id}`} node={node} scope={scope} onRemove={() => onDisconnect?.(sourceNodeId, nodeId)} />)}
+                {references.map(({ node, sourceNodeId }) => <ReferenceItem label={labels.find(r => r.nodeId === node.id)?.label} key={`${sourceNodeId}:${node.id}`} node={node} scope={scope} onRemove={() => onDisconnect?.(sourceNodeId, nodeId)} />)}
                 <button type="button" className="grid size-12 shrink-0 place-items-center rounded-xl border bg-transparent transition hover:opacity-70" style={{ borderColor: theme.toolbar.border, color: theme.node.muted }} title="从画布选择参考节点" onClick={() => onStartSelection?.(nodeId)}>
                     <Plus className="size-4" />
                 </button>
@@ -34,7 +34,7 @@ export function CanvasNodeReferenceBar({ nodeId, scope, nodes, connectedNodes, o
     );
 }
 
-function ReferenceItem({ node, scope, onRemove }: { node: ReadonlyCanvasNode; scope: ScopeBinding; onRemove: () => void }) {
+function ReferenceItem({ label, node, scope, onRemove }: { label?: string; node: ReadonlyCanvasNode; scope: ScopeBinding; onRemove: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const resource = readNodeResource(node, "render", scope);
@@ -50,10 +50,11 @@ function ReferenceItem({ node, scope, onRemove }: { node: ReadonlyCanvasNode; sc
             if (open) { if (!popover) setPopover(new AbortController()); }
             else { popover?.abort(); setPopover(null); }
         }}>
-            <HoverCard.Trigger asChild><div ref={trigger} tabIndex={0} aria-label={node.title} className="group relative grid size-12 shrink-0 place-items-center rounded-xl border" style={{ background: theme.toolbar.activeBg, borderColor: theme.toolbar.border }}>
+            <HoverCard.Trigger asChild><div ref={trigger} tabIndex={0} aria-label={[label, node.title].filter(Boolean).join(" ")} className="group relative grid size-12 shrink-0 place-items-center rounded-xl border" style={{ background: theme.toolbar.activeBg, borderColor: theme.toolbar.border }}>
                 <span className="grid size-full place-items-center overflow-hidden rounded-[inherit]">
                     {thumbnail && thumbnail !== failed ? <img src={thumbnail} alt="" onError={() => setFailed(thumbnail)} className="size-full object-cover" /> : <Icon className="size-4 opacity-65" />}
                 </span>
+                {label && <span className="pointer-events-none absolute inset-x-0 bottom-0 rounded-b-lg text-center text-[10px] leading-4" style={{ background: theme.toolbar.panel, color: theme.node.text }}>{label}</span>}
                 <button type="button" className="absolute right-0 top-0 grid size-5 place-items-center rounded-full border opacity-0 shadow-sm transition-opacity group-hover:opacity-100 focus-visible:opacity-100" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} aria-label="断开参考连接" title="断开参考连接" onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onRemove(); }}><X className="size-3" /></button>
             </div></HoverCard.Trigger>
             <HoverCard.Portal container={trigger.current?.closest<HTMLElement>('[role="dialog"]')}>

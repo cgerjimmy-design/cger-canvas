@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent } from "react";
+import { activeQuery, bindMentions, compact } from "@workbench/lib/canvas/linked-media";
+import { formatConfigReference, parseComposerTokens } from "@infinite-canvas/shared/canvas/config-references";
 import { createPortal } from "react-dom";
 import { ImagePreview } from "@workbench/components/ui/image-preview-group";
 import { FileText, Image as ImageIcon, Music2, Video } from "lucide-react";
@@ -26,12 +28,6 @@ type MentionState = {
     rect: DOMRect | null;
 };
 
-type Token =
-    | { type: "text"; value: string }
-    | { type: "reference"; label: string };
-
-// Prompt-panel contentEditable input: @ references embed thumbnail chips instead of plain label text.
-// Serialization converts chips back to reference labels so the generated value matches the former textarea semantics.
 export function CanvasPromptChipInput({ value, references, onChange, onSubmit, className, style, placeholder }: Props) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
@@ -55,37 +51,44 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
     }, [references, imagePreview]);
 
     const activeReferences = useMemo(() => references.filter((item) => item.active), [references]);
-    const referenceByLabel = useMemo(() => new Map(activeReferences.map((item) => [item.label, item])), [activeReferences]);
-    // Match longer labels first so a shorter label cannot split a longer one.
-    const activeLabels = useMemo(() => Array.from(new Set(activeReferences.map((item) => item.label))).sort((a, b) => b.length - a.length), [activeReferences]);
-    const tokens = useMemo(() => parseTokens(value, activeLabels), [value, activeLabels]);
-
+    const tokens = useMemo(() => parseComposerTokens(bindMentions(value, activeReferences)), [value, activeReferences]);
+    const linkState = activeReferences.map(r => r.nodeId + ":" + r.label).join(";");
+    const lastLinks = useRef(linkState);
     const candidates = useMemo(() => {
         if (!mention) return [];
-        const query = mention.query.trim().toLowerCase();
+        const query = compact(mention.query).toLowerCase();
         if (!query) return activeReferences;
-        return activeReferences.filter((item) => `${item.label} ${item.title} ${item.kind} ${item.text || ""}`.toLowerCase().includes(query));
+        return activeReferences.filter((item) => compact(`${item.label} ${item.title} ${item.kind} ${item.text || ""}`).toLowerCase().includes(query));
     }, [mention, activeReferences]);
 
     // Rebuild the DOM from value when unfocused, or when a focused value is an external change rather than an emitted echo.
     useEffect(() => {
         const editor = editorRef.current;
         if (!editor) return;
-        if (editor.contains(document.activeElement) && value === lastEmittedRef.current) return;
+        if (editor.contains(document.activeElement) && value === lastEmittedRef.current && lastLinks.current === linkState) return;
+        lastLinks.current = linkState;
         editor.textContent = "";
         tokens.forEach((token) => {
             if (token.type === "text") {
                 editor.append(document.createTextNode(token.value));
                 return;
             }
-            const reference = referenceByLabel.get(token.label);
+            const reference = activeReferences.find(r => r.nodeId === token.nodeId);
             if (reference) editor.append(createReferenceChip(reference, theme, openReferenceImage));
-            else editor.append(document.createTextNode(token.label));
+            else {
+                const missing = document.createElement("span");
+                missing.dataset.refLabel = token.value;
+                missing.contentEditable = "false";
+                missing.className = "mx-1 rounded border border-destructive px-1 text-xs text-destructive";
+                missing.textContent = "@引用已断开";
+                editor.append(missing);
+            }
         });
         lastEmittedRef.current = value;
-    }, [tokens, referenceByLabel, theme, value, openReferenceImage, previewRevision]);
+    }, [tokens, activeReferences, linkState, theme, value, openReferenceImage, previewRevision]);
 
     const emit = (next: string) => {
+        next = bindMentions(next, activeReferences);
         lastEmittedRef.current = next;
         onChange(next);
     };
@@ -99,7 +102,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
 
     const syncMention = () => {
         const text = textBeforeCaret();
-        const match = /@([^\s@]*)$/.exec(text);
+        const match = activeQuery.exec(text);
         if (!match || !activeReferences.length) {
             closeMention();
             return;
@@ -153,6 +156,14 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                 aria-multiline="true"
                 className={`${className || ""} overflow-y-auto whitespace-pre-wrap break-words outline-none`}
                 style={{ ...style, cursor: "text" }}
+                onPaste={event => {
+                    // Paste prompt text only. External HTML must never supply node IDs.
+                    const plain = event.clipboardData.getData("text/plain");
+                    if (!plain) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    document.execCommand("insertText", false, plain);
+                }}
                 onInput={() => {
                     if (!composingRef.current) syncFromEditor();
                 }}
@@ -297,28 +308,30 @@ function ReferencePreview({ reference }: { reference: CanvasResourceReference })
 function createReferenceChip(reference: CanvasResourceReference, theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (reference: CanvasResourceReference) => void) {
     const wrapper = document.createElement(reference.kind === "image" ? "button" : "span");
     wrapper.contentEditable = "false";
-    wrapper.dataset.refLabel = reference.label;
+    wrapper.dataset.refLabel = reference.kind === "text" ? reference.label : formatConfigReference(reference.nodeId);
+    wrapper.title = reference.title;
     if (reference.kind === "image") {
         wrapper.setAttribute("type", "button");
         wrapper.setAttribute("aria-label", `预览${reference.label}`);
-        wrapper.className = "mx-px inline-flex size-6 cursor-pointer items-center justify-center overflow-hidden rounded align-middle";
+        wrapper.className = "mx-px inline-flex h-6 cursor-pointer items-center gap-1 rounded border px-1 text-xs align-middle";
         const preview = previewUrlFor(reference.storageKey);
         if (preview) {
             const image = document.createElement("img");
             image.src = preview;
             image.alt = reference.title;
             image.className = "size-6 rounded object-cover";
-            image.onerror = () => { wrapper.textContent = reference.label; };
+            image.onerror = () => image.remove();
             wrapper.appendChild(image);
-        } else wrapper.textContent = reference.label;
-        wrapper.addEventListener("pointerdown", (event) => {
-            if (event.button !== 0) return;
+        }
+        wrapper.append(document.createTextNode(reference.label));
+        wrapper.addEventListener("pointerdown", (event: Event) => {
+            if (!(event instanceof window.PointerEvent) || event.button !== 0) return;
             event.preventDefault();
             event.stopPropagation();
             wrapper.closest<HTMLElement>('[contenteditable="true"]')?.focus({ preventScroll: true });
         });
         wrapper.addEventListener("keydown", (event) => {
-            if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+            if (event instanceof window.KeyboardEvent && (event.key === "Enter" || event.key === " ")) event.stopPropagation();
         });
         wrapper.addEventListener("click", (event) => {
             event.preventDefault();
@@ -359,7 +372,7 @@ function removeActiveMention() {
     if (!selection?.rangeCount) return;
     const range = selection.getRangeAt(0);
     const text = textBeforeCaret();
-    const match = /@([^\s@]*)$/.exec(text);
+    const match = activeQuery.exec(text);
     if (!match) return;
     range.setStart(range.startContainer, Math.max(0, range.startOffset - (match[1] || "").length - 1));
     range.deleteContents();
@@ -434,27 +447,6 @@ function placeCaretAtEnd(element: HTMLElement) {
     const selection = window.getSelection();
     selection?.removeAllRanges();
     selection?.addRange(range);
-}
-
-// Split value into text fragments and matching active labels, which are already sorted by descending length.
-function parseTokens(value: string, labels: string[]): Token[] {
-    if (!labels.length) return value ? [{ type: "text", value }] : [];
-    const escaped = labels.map(escapeRegExp).join("|");
-    const pattern = new RegExp(`(${escaped})`, "g");
-    const tokens: Token[] = [];
-    let lastIndex = 0;
-    for (const match of value.matchAll(pattern)) {
-        if (match.index === undefined) continue;
-        if (match.index > lastIndex) tokens.push({ type: "text", value: value.slice(lastIndex, match.index) });
-        tokens.push({ type: "reference", label: match[0] });
-        lastIndex = match.index + match[0].length;
-    }
-    if (lastIndex < value.length) tokens.push({ type: "text", value: value.slice(lastIndex) });
-    return tokens;
-}
-
-function escapeRegExp(value: string) {
-    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function clamp(value: number, min: number, max: number) {

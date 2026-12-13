@@ -1,5 +1,6 @@
 import type { AiTextMessage } from "@infinite-canvas/shared/model-execution";
 
+import { resolveMentions } from "@workbench/lib/canvas/linked-media";
 import { imageReferenceLabel } from "@workbench/lib/image-reference-prompt";
 import type { ReferenceImage } from "@workbench/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
@@ -45,11 +46,12 @@ export type NodeGenerationInput = NodeGenerationResourceInput | NodeGenerationGr
 export function buildNodeGenerationContext(nodeId: string, nodes: readonly ReadonlyCanvasNode[], connections: readonly ReadonlyCanvasConnection[], prompt: string, binding?: ScopeBinding): NodeGenerationContext {
     const inputs = buildNodeGenerationInputs(nodeId, nodes, connections, "execute", binding);
     const tokens = parseComposerTokens(prompt);
-    if (tokens.some((token) => token.type === "reference")) {
+    if (tokens.some((token) => token.type === "reference" && inputs.some(i => i.nodeId === token.nodeId && (i.type === "group" || i.type === "text")))) {
         return buildComposerGenerationContext(inputs, tokens);
     }
 
     const resourceInputs = flattenGenerationInputs(inputs);
+    prompt = resolveMentions(prompt, resourceInputs);
     let textIndex = 0;
     const upstreamText = resourceInputs.flatMap((input) => (input.text ? [textBlock(generationLabel("text", textIndex++), input.text)] : [])).join("\n\n");
     const referenceImages = resourceInputs.map((input) => input.image).filter((image): image is ReferenceImage => Boolean(image));

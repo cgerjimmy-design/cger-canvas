@@ -1,4 +1,4 @@
-import { imageReferenceLabel } from "@workbench/lib/image-reference-prompt";
+import { mentionLabel } from "./linked-media";
 
 import { readNodeResource } from "@workbench/lib/canvas/node-registry";
 import { previewUrlFor } from "@workbench/services/image-storage";
@@ -37,9 +37,7 @@ export function buildNodeMentionReferences(node: ReadonlyCanvasNode, nodes: read
 
 export function getMentionResourceNodes<T extends ReadonlyCanvasNode>(nodeId: string, nodes: readonly T[], connections: readonly ReadonlyCanvasConnection[], binding?: ScopeBinding) {
     const ownInputs = expandGroupResourceNodes(getGenerationResourceNodes(nodeId, nodes, connections, "render", binding), nodes, binding);
-    if (ownInputs.length) return ownInputs;
-    const node = nodes.find((item) => item.id === nodeId);
-    return node && isResourceNode(node, "render", binding) ? [node] : [];
+    return ownInputs;
 }
 
 export function getGenerationResourceNodes<T extends ReadonlyCanvasNode>(nodeId: string, nodes: readonly T[], connections: readonly ReadonlyCanvasConnection[], mode: "render" | "execute", binding?: ScopeBinding) {
@@ -73,7 +71,7 @@ function labelResourceNodes(nodes: readonly ReadonlyCanvasNode[], active: boolea
         if (!resource) return [];
         const kind = resource.kind;
         const index = counts[kind]++;
-        const label = labelForKind(kind, index);
+        const label = mentionLabel(kind, index + 1);
         return [
             {
                 id: node.id,
@@ -90,13 +88,6 @@ function labelResourceNodes(nodes: readonly ReadonlyCanvasNode[], active: boolea
             },
         ];
     });
-}
-
-function labelForKind(kind: CanvasResourceKind, index: number) {
-    if (kind === "image") return imageReferenceLabel(index);
-    if (kind === "video") return "参考视频" + ` ${index + 1}`;
-    if (kind === "audio") return "参考音频" + ` ${index + 1}`;
-    return `文本${index + 1}`;
 }
 
 function isResourceNode(node: ReadonlyCanvasNode, mode: "render" | "execute" = "render", binding?: ScopeBinding) {

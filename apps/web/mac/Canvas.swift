@@ -94,6 +94,7 @@ final class StagedBlob {
     var view: WKWebView!
     let storage = NativeStorage()
     let mcp = CanvasMCP()
+    let draft = CanvasDraft()
     func applicationDidFinishLaunching(_ notification: Notification) {
         let bar = NSMenu()
         let app = NSMenu()
@@ -108,6 +109,7 @@ final class StagedBlob {
         let cfg = WKWebViewConfiguration()
         cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
         cfg.userContentController.addScriptMessageHandler(mcp, contentWorld: .page, name: "canvasLink")
+        cfg.userContentController.addScriptMessageHandler(draft, contentWorld: .page, name: "canvasDraft")
         cfg.preferences.inactiveSchedulingPolicy = .none
         var startup = ""
         if let bucket, let host = bucket.host {
@@ -140,7 +142,7 @@ final class StagedBlob {
         #endif
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    func applicationWillTerminate(_ notification: Notification) { storage.active.removeAll(); mcp.disconnect() }
+    func applicationWillTerminate(_ notification: Notification) { storage.active.removeAll(); mcp.disconnect(); draft.discard() }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy)->Void) {
         guard let url = action.request.url else { decisionHandler(.cancel); return }
         if url.isFileURL && url.standardizedFileURL.path == document.standardizedFileURL.path { return decisionHandler(.allow) }
@@ -176,5 +178,90 @@ final class StagedBlob {
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         withExtendedLifetime(delegate) { app.run() }
+    }
+}
+
+// Write only a new self-contained project under the chosen Jianying root.
+@MainActor final class CanvasDraft: NSObject, WKScriptMessageHandlerWithReply {
+    private let fm = FileManager.default
+    private var job: (name:String, temporary:URL, destination:URL)?
+    private var choosing = false
+    private let bookmark = "cger.jianying.directory"
+    func discard() {
+        if let staging = job?.temporary { try? fm.removeItem(at:staging) }
+        job = nil
+    }
+    private func folder(_ change:Bool) -> URL? {
+        #if VERIFY_DRAFT
+        return URL(fileURLWithPath:NSTemporaryDirectory()).appendingPathComponent("com.lveditor.draft")
+        #else
+        if !change,let path = UserDefaults.standard.string(forKey:bookmark) {
+            let root = URL(fileURLWithPath:path).resolvingSymlinksInPath()
+            if root.path == path && root.lastPathComponent == "com.lveditor.draft" && fm.isWritableFile(atPath:path) {return root}
+        }
+        let dialog = NSOpenPanel()
+        dialog.canChooseFiles = false
+        dialog.canChooseDirectories = true
+        dialog.allowsMultipleSelection = false
+        dialog.prompt = "选择草稿目录"
+        dialog.message = "选择剪映的 com.lveditor.draft 文件夹。只会新建 CGER 草稿，后续将复用此位置。"
+        dialog.directoryURL = fm.homeDirectoryForCurrentUser.appendingPathComponent("Movies/JianyingPro/User Data/Projects")
+        guard dialog.runModal() == .OK, let dir = dialog.url?.resolvingSymlinksInPath() else { return nil }
+        if dir.lastPathComponent == "com.lveditor.draft" {UserDefaults.standard.set(dir.path,forKey:bookmark)}
+        return dir
+        #endif
+    }
+    func userContentController(_ u:WKUserContentController,didReceive message:WKScriptMessage,replyHandler reply:@escaping(Any?,String?)->Void) {
+        guard message.frameInfo.isMainFrame, let url=message.frameInfo.request.url, url.isFileURL,
+            url.standardizedFileURL.path == document.standardizedFileURL.path,
+            let body=message.body as? [String:Any],let op=body["action"] as? String,
+            let name=body["name"] as? String,name.range(of:#"\ACGER-[0-9]{14}-[0-9A-F]{8}\z"#,options:.regularExpression) != nil
+            else { return reply(nil,"无效的剪映请求") }
+        do {
+            if op == "begin" {
+                guard job == nil && !choosing else { return reply(nil,"已有草稿正在写入") }
+                choosing=true
+                defer { choosing=false }
+                guard let root = folder(body["change"] as? Bool ?? false) else {return reply("",nil)}
+                guard root.lastPathComponent=="com.lveditor.draft" else { return reply(nil,"请选择 com.lveditor.draft 文件夹") }
+                let tmp=root.appendingPathComponent(".cger-"+UUID().uuidString)
+                try fm.createDirectory(at:tmp,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+                job=(name,tmp,root.appendingPathComponent(name))
+                try fm.createDirectory(at:tmp.appendingPathComponent("Resources"),withIntermediateDirectories:false)
+                return reply(root.path,nil)
+            }
+            guard let current=job,current.name==name else {return reply(nil,"草稿已经关闭")}
+            if op=="abort" {discard();return reply("ok",nil)}
+            if op=="write",let file=body["filename"] as? String, let offset=body["at"] as? Int,offset>=0,
+                let chunk=body["data"] as? String,chunk.utf8.count<=1048576,let data=Data(base64Encoded:chunk),!data.isEmpty {
+                let media=file.range(of:#"\Amedia-[0-9]+\.(mp4|webm|mov|wav|mp3|aac|m4a|ogg|flac)\z"#,options:.regularExpression) != nil
+                guard media || ["draft_info.json","draft_meta_info.json"].contains(file) else {return reply(nil,"无效文件")}
+                let dir=media ? current.temporary.appendingPathComponent("Resources") : current.temporary
+                let fileURL=dir.appendingPathComponent(file)
+                let fd=Darwin.open(fileURL.path,O_WRONLY|O_APPEND|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK|(offset==0 ? O_CREAT|O_EXCL : 0),0o600)
+                guard fd>=0 else {throw CocoaError(.fileWriteUnknown)}
+                let handle=FileHandle(fileDescriptor:fd,closeOnDealloc:true)
+                defer {try? handle.close()}
+                var st=stat()
+                guard fstat(fd,&st)==0,(st.st_mode & S_IFMT)==S_IFREG,st.st_nlink==1,st.st_size==offset else {throw CocoaError(.fileWriteUnknown)}
+                try handle.write(contentsOf:data)
+                return reply("ok",nil)
+            }
+            if op=="finish" {
+                for (file,key) in [("draft_info.json","name"),("draft_meta_info.json","draft_name")] {
+                    let data=try Data(contentsOf:current.temporary.appendingPathComponent(file))
+                    guard let obj=try JSONSerialization.jsonObject(with:data) as? [String:Any],obj[key] as? String==name else {throw CocoaError(.fileWriteUnknown)}
+                }
+                try fm.moveItem(at:current.temporary,to:current.destination)
+                job=nil
+                #if !VERIFY_DRAFT
+                if let app=NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.lemon.lvpro") {
+                    NSWorkspace.shared.openApplication(at:app,configuration:.init(),completionHandler:nil)
+                } else {NSWorkspace.shared.activateFileViewerSelecting([current.destination])}
+                #endif
+                return reply("ok",nil)
+            }
+            reply(nil,"无效的剪映操作")
+        } catch {discard();reply(nil,"无法新建剪映草稿，请检查目录权限和剩余空间。")}
     }
 }

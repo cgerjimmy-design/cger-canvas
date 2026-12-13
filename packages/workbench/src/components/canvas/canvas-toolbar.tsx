@@ -2,6 +2,7 @@ import { CanvasBalance } from "@workbench/components/layout/cger-balance";
 import type { ReactNode } from "react";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { CanvasMenuContent } from "./canvas-menu-content";
+import { Scissors } from "lucide-react";
 import { CanvasToolbarContent } from "./canvas-toolbar-content";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RadioGroup } from "radix-ui";
@@ -25,7 +26,7 @@ const backgroundOptions = [
     { value: "blank", label: "空白", Icon: Square },
 ] as const;
 
-export function CanvasToolbar({ session, view }: { session: CanvasSession; view: CanvasViewController }) {
+export function CanvasToolbar({ session, view, onEdit }: { onEdit: () => void; session: CanvasSession; view: CanvasViewController }) {
     const rootRef = useRef<HTMLDivElement>(null);
     const project = useCanvasStore((state) => state.projects.find((item) => item.id === session.projectId));
     const colorTheme = useThemeStore((state) => state.theme);
@@ -64,6 +65,7 @@ export function CanvasToolbar({ session, view }: { session: CanvasSession; view:
         <div ref={rootRef} className="pointer-events-none absolute bottom-5 z-50 flex justify-center" style={{ left: 300, right: 16 }} data-canvas-bottom-toolbar>
             <div className="thin-scrollbar pointer-events-auto flex h-14 max-w-full items-center gap-1 overflow-x-auto rounded-xl border px-2 shadow-lg backdrop-blur [&>*]:shrink-0" style={dockStyle}>
                 <CanvasToolbarContent target={{ location: "canvas.toolbar" }} items={[]} showLabels={false} />
+                <button className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs hover:bg-muted" onClick={onEdit} title="打开时间线剪辑" aria-label="剪辑"><Scissors className="size-4" />剪辑</button>
                 <CanvasBalance />
             </div>
 

@@ -4,6 +4,7 @@ import { getPluginErrorMessage, PluginError } from "@infinite-canvas/shared/plug
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type SetStateAction } from "react";
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { Timeline } from "@workbench/components/canvas/edit/timeline";
 import { Group, LoaderCircle, Video } from "lucide-react";
 import { saveAs } from "file-saver";
 
@@ -372,6 +373,12 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
     useCanvasProjectExport(session);
     useMediaPicker(session, getCanvasCenter);
     useLayoutEffect(() => getCanvasCenter ? registerCanvasCreationMenus(session, getCanvasCenter) : undefined, [session, getCanvasCenter]);
+    const [timeline, openTimeline] = useState<{node?:string;time?:number}|null>(null);
+    const editClip = (node:string) => {
+        const element = Array.from(containerRef.current?.querySelectorAll<HTMLVideoElement>("video[data-canvas-video]") ?? []).find(e => e.dataset.canvasVideo===node);
+        element?.pause();
+        openTimeline({node,time:element?.readyState ? element.currentTime : undefined});
+    };
     useVideoFrameCapture(session, (nodeId, resource) => {
         session.signal.throwIfAborted();
         const video = containerRef.current && Array.from(containerRef.current.querySelectorAll<HTMLVideoElement>("video[data-canvas-video]")).find((item) => item.dataset.canvasVideo === nodeId);
@@ -1204,7 +1211,15 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
 
                 <CanvasHoverPreview node={hoverNodeId ? nodeById.get(hoverNodeId) ?? null : null} size={size} />
 
+                {timeline && <Timeline session={session} start={timeline} close={id => {
+                    openTimeline(null);
+                    if (id) {
+                        setDialogNodeId(id);
+                        requestAnimationFrame(()=>focusNode(id));
+                    }
+                }}/>}
                 <CanvasNodeHoverToolbar
+                    onEdit={editClip}
                     node={isNodeDragging || isNodeResizing || nodeImageSettingsOpen || Boolean(referencePickerNodeId) || expandedBatchNodeIds.has(toolbarNode?.id || "") ? null : toolbarNode}
                     viewport={viewport}
                     extraTools={toolbarNode ? buildNodeToolbarItems(toolbarNode) : undefined}
@@ -1222,7 +1237,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
 
                 {fullscreenNode && renderPluginPanel(fullscreenNode)}
                 <PluginPanels />
-                {view ? <CanvasToolbar session={session} view={view} /> : null}
+                {view ? <CanvasToolbar session={session} view={view} onEdit={() => openTimeline({})} /> : null}
 
                 {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
 

@@ -1,0 +1,232 @@
+.cger-cut {
+    --line: color-mix(in oklab, currentColor 15%, transparent);
+    --tile: color-mix(in oklab, currentColor 6%, transparent);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    outline: none;
+}
+.cger-cut button,
+.cger-cut .cut-import {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 29px;
+    white-space: nowrap;
+    padding: 4px 9px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    font-weight: 500;
+    cursor: pointer;
+}
+.cger-cut button:hover,
+.cger-cut .cut-import:hover {
+    background: var(--tile);
+}
+.cger-cut button:disabled {
+    cursor: default;
+    opacity: 0.42;
+}
+.cger-cut svg {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+}
+.cger-cut input {
+    accent-color: #e27634;
+}
+.cger-cut input[type="range"] {
+    min-width: 40px;
+    height: 16px;
+    vertical-align: middle;
+}
+.cger-cut input[type="number"] {
+    width: 88px;
+    padding: 2px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+}
+.cger-cut .cut-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    flex-wrap: wrap;
+}
+.cger-cut .cut-head {
+    border-top: 1px solid var(--line);
+    padding: 10px 0;
+}
+.cger-cut .cut-primary {
+    background: #b94d1b;
+    color: white;
+    border-color: #c75a26;
+}
+.cger-cut .cut-primary:hover {
+    background: #d35a21;
+}
+.cger-cut .cut-muted {
+    opacity: 0.72;
+    line-height: 1.65;
+}
+.cger-cut .cut-main {
+    display: grid;
+    grid-template-columns: minmax(147px, 20%) minmax(260px, 1fr) 248px;
+    gap: 10px;
+}
+.cger-cut aside {
+    min-width: 0;
+    overflow: auto;
+    height: clamp(274px, 45dvh, 478px);
+    padding: 12px;
+    background: var(--tile);
+    border-radius: 10px;
+}
+.cger-cut aside > * + * {
+    margin-top: 10px;
+}
+.cger-cut .cut-add,
+.cger-cut .cut-import {
+    width: 100%;
+    justify-content: space-between;
+    text-align: left;
+}
+.cger-cut .cut-add span {
+    flex: 1;
+}
+.cger-cut aside .cut-row {
+    gap: 4px;
+    justify-content: space-between;
+}
+.cger-cut aside button {
+    padding: 4px 7px;
+}
+.cger-cut aside input[type="range"] {
+    max-width: 54%;
+}
+.cger-cut .cut-view,
+.cger-cut .cut-empty {
+    height: calc(clamp(274px, 45dvh, 478px) - 78px);
+    display: grid;
+    background: #111315;
+    position: relative;
+    place-items: center;
+    overflow: hidden;
+    border-radius: 10px;
+    color: #efefef;
+}
+.cger-cut .cut-empty {
+    align-content: center;
+    gap: 12px;
+}
+.cger-cut .cut-view svg,
+.cger-cut .cut-empty svg {
+    height: 50px;
+    width: 50px;
+    opacity: 0.6;
+}
+.cger-cut video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+.cger-cut .cut-monitor > input {
+    width: 100%;
+    margin: 9px 0;
+}
+.cger-cut .cut-voice {
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+}
+.cger-cut .cut-voice audio {
+    width: 100%;
+    height: 32px;
+    margin: 7px 0;
+}
+.cger-cut .cut-voice .cut-row {
+    margin-top: 6px;
+}
+.cger-cut .cut-actions {
+    border-top: 1px solid var(--line);
+    padding: 9px 0;
+    margin-top: 10px;
+}
+.cger-cut .cut-lanes {
+    overflow: auto;
+    background: var(--tile);
+    border-radius: 9px;
+    max-height: 190px;
+    padding: 0 10px 8px;
+}
+.cger-cut .cut-lane {
+    height: 42px;
+    margin: 4px 0;
+    position: relative;
+    background: var(--tile);
+    border-radius: 6px;
+}
+.cger-cut .cut-lane > span {
+    line-height: 42px;
+    padding: 0 10px;
+    opacity: 0.68;
+}
+.cger-cut .cut-piece {
+    position: absolute;
+    inset-block: 0;
+    padding: 0;
+    overflow: hidden;
+    justify-content: start;
+    background: #244763;
+    color: #e3f2ff;
+    border-color: #437798;
+    border-radius: 5px;
+    cursor: grab;
+}
+.cger-cut .cut-piece:hover {
+    background: #325971;
+}
+.cger-cut .cut-piece.sound {
+    background: #17524c;
+    color: #d6fff5;
+    border-color: #277970;
+}
+.cger-cut .cut-piece.selected {
+    box-shadow: inset 0 0 0 2px #ffac70;
+}
+.cger-cut .cut-piece span {
+    padding-inline: 9px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.cger-cut .cut-ruler {
+    height: 21px;
+    display: flex;
+    align-items: end;
+    opacity: 0.6;
+    font-size: 10px;
+}
+.cger-cut .cut-ruler span {
+    flex-shrink: 0;
+}
+.cger-cut .cut-headline {
+    position: absolute;
+    top: 4px;
+    bottom: 0;
+    pointer-events: none;
+    width: 2px;
+    background: #fa8842;
+}
+.cger-cut .cut-headline:before {
+    content: "";
+    position: absolute;
+    left: -4px;
+    top: 0;
+    border: 5px solid transparent;
+    border-top: 7px solid #fa8842;
+}
+.cger-cut .cut-status {
+    padding-top: 8px;
+    min-height: 28px;
+    overflow-wrap: anywhere;
+}

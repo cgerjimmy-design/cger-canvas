@@ -2,7 +2,7 @@ import { assetKindLabels } from "@workbench/constant/labels";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { CanvasDialog } from "./canvas-dialog";
 import { CanvasSegments } from "./canvas-segments";
-import { Ellipsis } from "lucide-react";
+import { Ellipsis, Scissors } from "lucide-react";
 
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { getNodeDefinition, readNodeResource } from "@workbench/lib/canvas/node-registry";
@@ -20,10 +20,11 @@ type CanvasNodeHoverToolbarProps = {
     viewport: ViewportTransform;
     onKeep: (nodeId: string) => void;
     onLeave: () => void;
+    onEdit?: (node: string) => void;
     extraTools?: CanvasNodeToolbarItem[];
 };
 
-export function CanvasNodeHoverToolbar({ node, viewport, onKeep, onLeave, extraTools = [] }: CanvasNodeHoverToolbarProps) {
+export function CanvasNodeHoverToolbar({ node, viewport, onKeep, onLeave, onEdit, extraTools = [] }: CanvasNodeHoverToolbarProps) {
     const [preferences, setPreferences] = useState<ImageToolbarPreferences>(() => {
         const stored = window.localStorage.getItem(IMAGE_TOOLBAR_PREFERENCES_KEY);
         return stored ? JSON.parse(stored) : { visibility: {}, showLabels: false };
@@ -51,6 +52,7 @@ export function CanvasNodeHoverToolbar({ node, viewport, onKeep, onLeave, extraT
     }
 
     const toolbarTools: PluginMenuItem[] = [
+        { id: "builtin:edit", type: "action", title: node.type === "video" ? "截帧 · 剪辑" : "分离人声", icon: <Scissors/>, hidden: !onEdit || !["video","audio"].includes(node.type) || !readNodeResource(node,"render"), run: () => onEdit?.(activeNode.id) },
         ...extraTools.map((tool): PluginMenuItem => ({ id: tool.id, type: "action", title: tool.label, tooltip: tool.title, icon: tool.icon, active: tool.active, danger: tool.danger, disabled: tool.disabled, hidden: isImage && !isImageToolbarToolVisible(tool, preferences.visibility), run: tool.onClick })),
         { id: "builtin:more", type: "action", title: "更多", tooltip: "配置快捷工具", icon: <Ellipsis />, hidden: !hasImage, active: imageToolSettingsOpen, run: openImageToolSettings },
     ];

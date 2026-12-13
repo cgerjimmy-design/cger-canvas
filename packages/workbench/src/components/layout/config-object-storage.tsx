@@ -30,6 +30,7 @@ export function ConfigObjectStorage({ signal }: { signal: AbortSignal }) {
     const [checking, setChecking] = useState(false);
     const [result, setResult] = useState("");
     const [native, setNative] = useState(useMacBucket);
+    const tutorial = <a className="inline-flex font-medium text-foreground underline underline-offset-4" href="https://www.bilibili.com/video/BV1BTyMz1E3N/" target="_blank" rel="noopener noreferrer">腾讯云 COS 配置视频教程 ↗</a>;
     const nativeChoice = macBucketHost && <div className="space-y-3 rounded-lg border border-(--channel-line) p-4">
         <label className="flex items-center gap-3 text-sm font-medium"><SettingsNetworkSwitch id="use-mac-cos" checked={native} onCheckedChange={value => {
             chooseMacBucket(value);
@@ -54,7 +55,7 @@ export function ConfigObjectStorage({ signal }: { signal: AbortSignal }) {
             <p role="status" className="text-sm">{result}</p>
         </>}
     </div>;
-    if (native) return <div className="settings-network generation-workspace-controls">{nativeChoice}</div>;
+    if (native) return <div className="settings-network generation-workspace-controls space-y-4">{tutorial}{nativeChoice}</div>;
     const region = storage.region.trim(), bucket = storage.bucket.trim();
     const cosReady = /^[a-z0-9-]+$/.test(region) && /^[a-z0-9-]+-\d+$/.test(bucket);
     const applyCos = () => {
@@ -86,10 +87,9 @@ export function ConfigObjectStorage({ signal }: { signal: AbortSignal }) {
         } finally { setChecking(false); }
     }
     return <div className="settings-network generation-workspace-controls space-y-5">
+        {tutorial}
         {nativeChoice}
-        <p className="text-sm text-muted-foreground">支持腾讯云 COS、S3、R2 和 MinIO。需要链接的模型会上传本地参考素材。生成结果默认保存在本机，可在节点上手动上传。{" "}
-            <a className="inline-flex font-medium text-foreground underline underline-offset-4" href="https://www.bilibili.com/video/BV1BTyMz1E3N/" target="_blank" rel="noopener noreferrer">腾讯云 COS 配置视频教程 ↗</a>
-        </p>
+        <p className="text-sm text-muted-foreground">支持腾讯云 COS、S3、R2 和 MinIO。需要链接的模型会上传本地参考素材。生成结果默认保存在本机，可在节点上手动上传。</p>
         <p className="text-xs leading-5 text-muted-foreground">本地素材直接上传到你的桶，CGER 和上游模型通过链接读取。建议使用私有桶和仅限此目录的读写密钥。请为桶配置浏览器跨域，来源需覆盖本地文件，允许 GET、PUT 以及 Authorization、Content-Type、x-amz-date、x-amz-content-sha256 请求头，无需匿名写入。</p>
         <fieldset disabled={checking} className="min-w-0 space-y-4" onChange={() => setResult("")}>
             <div className="flex flex-wrap items-center gap-3">

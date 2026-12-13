@@ -41,7 +41,9 @@ const loader = `<script type="application/octet-stream" id="mcp-package">${helpe
  await import("canvas/${entry}");
 })().catch(e=>{console.error(e);document.getElementById("root").textContent="无法启动。请用新版 Chrome 或 Edge 打开，并允许浏览器保存本地数据。";});
 </script>`;
-const license = readFileSync(new URL("../../LICENSE",import.meta.url),"utf8")+"\n"+get("icons/LICENSE-lobe-icons.txt");
-const output=html.replace(/<script [^>]*src="[^"]+"[^>]*><\/script>/g,"").replace(/<link [^>]*href="\/assets\/[^"]+"[^>]*>/g,"").replaceAll('/logo.svg',binary['/logo.svg']).replace("</body>",()=>loader+"\n<!--\n"+license+"\n-->\n</body>");
+const voice = await (await import("../../scripts/cger/voice.mjs")).voiceAssets();
+const notices = ["MRX-LICENSE.txt","DRAFT-LICENSE.txt","EDIT-NOTICES.txt"].map(name=>readFileSync(new URL("../../scripts/cger/"+name,import.meta.url),"utf8")).join("\n");
+const license = notices+"\n\n"+ readFileSync(new URL("../../LICENSE",import.meta.url),"utf8")+"\n"+get("icons/LICENSE-lobe-icons.txt");
+const output=html.replace(/<script [^>]*src="[^"]+"[^>]*><\/script>/g,"").replace(/<link [^>]*href="\/assets\/[^"]+"[^>]*>/g,"").replaceAll('/logo.svg',binary['/logo.svg']).replace("</body>",()=>voice+loader+"\n<!--\n"+license+"\n-->\n</body>");
 writeFileSync(process.argv[2],output);
 console.log("Packaged",Object.keys(modules).length,"modules,",output.length,"bytes");
