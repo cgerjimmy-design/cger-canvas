@@ -26,9 +26,9 @@ jobs:
         run: |
           set -eu
           git config --local core.autocrlf false
-          git show HEAD:canvas-regression.patch > canvas-regression.patch
-          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('canvas-regression.patch')).digest('hex'); if(hash!=='2ce9211e6280f577d6dbb00d98321a558f7bf41ea3c56185972147b9490366b9') throw Error('source mismatch')"
-          git apply --cached canvas-regression.patch
+          git show HEAD:cloud-links.patch > cloud-links.patch
+          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('cloud-links.patch')).digest('hex'); if(hash!=='86f611a61eea210792ddf332d6db2ac4b999a57b7d94cdff76190fa241fa1b4e') throw Error('source mismatch')"
+          git apply --cached cloud-links.patch
           git checkout-index --all --prefix=verified/
           cd verified
           bash verification/run.sh
