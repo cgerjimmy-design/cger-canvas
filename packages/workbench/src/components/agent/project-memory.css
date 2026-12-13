@@ -1,0 +1,39 @@
+.memory-panel {
+    overflow-wrap: anywhere;
+}
+.memory-panel :where(article, label, button, input, textarea, select, div) {
+    border-color: color-mix(in srgb, currentColor 16%, transparent);
+}
+.memory-panel input[type="checkbox"] {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+    accent-color: var(--primary);
+}
+.memory-panel button:not(:disabled) {
+    cursor: pointer;
+}
+.memory-panel :focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 1px;
+}
+.memory-panel label:focus-within:has(input[type="text"]) {
+    outline: 1px solid currentColor;
+}
+@container (max-width: 520px) {
+    .agent-tab-row [role="tab"] > svg {
+        display: none;
+    }
+    .agent-tab-row [role="tab"] {
+        padding-inline: 4px;
+    }
+}
+@container (max-width: 340px) {
+    .agent-tab-row [role="tablist"] {
+        gap: 0;
+    }
+    .agent-tab-row [role="tab"] {
+        padding-inline: 2px;
+        font-size: 13px;
+    }
+}

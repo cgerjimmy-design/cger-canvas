@@ -1,7 +1,9 @@
 .agent-chat-input {
-    min-height: calc(3lh + 10px);
-    max-height: calc(8lh + 10px);
-    resize: none;
+    min-height: calc(1lh + 10px);
+    height: calc(3lh + 10px);
+    max-height: 45dvh;
+    overflow-y: auto;
+    resize: vertical;
     padding: 5px 11px;
     border: 0;
     background: transparent;

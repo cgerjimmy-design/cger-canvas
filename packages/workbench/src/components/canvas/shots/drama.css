@@ -1,0 +1,129 @@
+.dr-studio {
+    overflow-wrap: anywhere;
+}
+.dr-studio nav {
+    margin-bottom: 16px;
+}
+.dr-studio nav button,
+.dr-studio .dr-card button {
+    border-color: transparent;
+}
+.dr-studio section,
+.dr-card {
+    min-width: 0;
+}
+.dr-card {
+    border-top: 1px solid var(--edge);
+    margin-top: 10px;
+    padding-top: 10px;
+}
+.dr-studio .sb-wide {
+    flex: 1;
+}
+.dr-studio textarea {
+    min-height: 68px;
+    margin-top: 8px;
+    display: block;
+}
+.dr-grid,
+.dr-bind {
+    display: grid;
+    gap: 22px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.dr-bind {
+    grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+    gap: 8px;
+    margin-top: 8px;
+}
+.dr-bind label {
+    white-space: nowrap;
+    min-width: 0;
+}
+.dr-bind select {
+    flex: 1;
+}
+.dr-warning {
+    color: var(--mark);
+}
+@media (max-width: 780px) {
+    .dr-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+.dr-player {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+    gap: 20px;
+}
+.dr-stage {
+    display: grid;
+    place-items: center;
+    background: var(--soft);
+    padding: 10px;
+    border-radius: 12px;
+}
+.dr-screen {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 4px;
+    background: var(--workbench-elevated-panel);
+    border-radius: 6px;
+    height: min(31vh, 28vw);
+    overflow: auto;
+    max-width: 100%;
+}
+.dr-screen span {
+    padding: 10px;
+    white-space: pre-wrap;
+    max-height: 100%;
+}
+.dr-screen img {
+    min-width: 0;
+    max-height: 100%;
+    flex: 1;
+    object-fit: contain;
+}
+.dr-sequence {
+    max-height: 43vh;
+    overflow: auto;
+}
+.dr-sequence button {
+    width: 100%;
+    border-color: transparent;
+    justify-content: flex-start;
+    margin-bottom: 4px;
+}
+.dr-sequence button span:last-child {
+    margin-left: auto;
+    opacity: 0.7;
+}
+.dr-studio .dr-sequence button span:first-child {
+    width: 3.5em;
+    text-align: left;
+    color: var(--mark);
+}
+@media (max-width: 780px) {
+    .dr-player {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .dr-screen {
+        height: min(36vh, 39vw);
+    }
+    .dr-sequence {
+        max-height: 22vh;
+    }
+}
+.dr-studio .dr-variant {background:var(--soft); border-radius:10px; padding:10px; margin:8px 0;}
+.dr-variant input, .dr-variant select, .dr-bind input, .dr-bind select, .dr-studio .dr-card label {min-width:0;max-width:100%;}
+.dr-studio .dr-thumb{display:grid;place-items:center;flex:none;width:46px;height:46px;background:var(--soft);border-radius:6px;overflow:hidden}
+.dr-thumb img{height:46px;width:46px;object-fit:contain}
+.dr-screen video{width:100%;height:100%;object-fit:contain}
+.dr-sequence small{flex:none}
+.dr-studio input[type=file][hidden]{display:none}
+.dr-pick{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:8px;max-height:26vh;overflow:auto;margin:10px 0}
+.dr-pick label{overflow-wrap:anywhere;white-space:normal}
+.dr-bind label input{flex:1;min-width:0}
+.dr-bind .dr-mini{height:26px;width:26px;display:flex;align-items:center;overflow:hidden;border-radius:5px;flex:none}
+.dr-bind .dr-mini img{width:100%;height:100%;object-fit:cover}

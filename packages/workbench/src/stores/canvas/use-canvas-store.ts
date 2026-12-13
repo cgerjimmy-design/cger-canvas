@@ -1,3 +1,4 @@
+import { forgetProjectMemory } from "@workbench/stores/use-project-memory";
 import { create } from "zustand";
 import { nanoid } from "nanoid";
 import type { StorageAdapter, StorageCollection } from "@infinite-canvas/shared/storage";
@@ -447,6 +448,7 @@ export function createCanvasStore(projects: StorageAdapter["projects"], preferen
                     } else await projects.removeItem(id);
                     saved.set(id, "null");
                     await preferences.removeItem(id);
+                    await forgetProjectMemory(id);
                 });
                 pendingDeletions.set(id, operation);
                 return operation;

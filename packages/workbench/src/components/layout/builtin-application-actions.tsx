@@ -1,5 +1,6 @@
+import { shareEvent } from "@workbench/lib/canvas/share";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
-import { BookOpen, Bot, Keyboard, Settings2 } from "lucide-react";
+import { BookOpen, Bot, Keyboard, Settings2, Share2 } from "lucide-react";
 import { applicationActions } from "@infinite-canvas/plugin-sdk/builtin";
 import { AnimatedThemeToggler } from "@workbench/components/ui/animated-theme-toggler";
 import { DOCS_URL } from "@workbench/constant/env";
@@ -44,6 +45,14 @@ export function registerBuiltinApplicationActions() {
                     ...items,
                     ...(canvasScope ? [
                         { id: "builtin:shortcuts", type: "action" as const, title: "快捷键", icon: <Keyboard className="size-4" />, run: () => hostActions.canvasOpenShortcuts(undefined, ctx.signal) },
+                        { id: "builtin:share", type: "content" as const, title: "分享画布", content: (
+                            <button type="button" style={style} className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium hover:bg-muted"
+                                aria-label="分享画布" title="分享画布" onClick={() => {
+                                    if (!canvasScope.signal.aborted) window.dispatchEvent(new CustomEvent(shareEvent, {detail: canvasScope.projectId}));
+                                }}>
+                                <Share2 className="size-4" /><span className="hidden md:inline">分享</span>
+                            </button>
+                        ) },
                         { id: "builtin:agent", type: "content" as const, title: "Agent", content: <CanvasAgentAction /> },
                     ] : []),
                 ];

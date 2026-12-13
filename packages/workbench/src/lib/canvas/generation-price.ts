@@ -1,0 +1,55 @@
+import { findGroupModel, type AiConfig } from "@workbench/stores/use-config-store";
+import { videoQuoteSpec } from "@workbench/services/api/video";
+import { imageSizePresets } from "../media-size";
+import { isCgerUrl } from "../model-utils";
+import { getGenerationCount } from "./canvas-generation-helpers";
+
+const unknown = { label: "暂无报价", title: "当前渠道未提供对应报价，实际费用以渠道结算为准。" };
+
+// This is a local estimate from the same account's last catalog, never a billable request.
+export function generationPrice(config: AiConfig) {
+    const found = findGroupModel(config, config.model);
+    const meta = found?.model,
+        price = meta?.catalog;
+    if (!price || meta?.unavailable || !found || !isCgerUrl(found.channel.baseUrl) || meta.scriptId !== "cger-" + meta.capability)
+        return unknown;
+    if (price.bucket === 3) return { label: price.fee.replace(" token", ""), title: "输入单价，输出及实际用量另计。" + price.fee };
+    const bySecond = price.bucket === 1;
+    let spec: string | undefined;
+    let count = 1;
+    if (meta.capability === "video") {
+        const { resolution, seconds } = videoQuoteSpec(config, price);
+        if (!resolution || (price.seconds?.length && !price.seconds.includes(Number(seconds))))
+            return { label: "请选规格", title: "请先选择此模型支持的清晰度和时长。" };
+        spec = resolution;
+        if (bySecond) count = Number(seconds);
+    } else if (meta.capability === "image") {
+        spec = Object.keys(imageSizePresets).find((s) => Object.values(imageSizePresets[s]).includes(config.size)) || "1k";
+        count = getGenerationCount(config.count);
+    }
+    const entries = Object.entries(price.prices ?? {});
+    const rate =
+        entries.find(([key]) => key.toLowerCase() === spec?.toLowerCase())?.[1] ??
+        price.prices?.["*"] ??
+        (!price.fee.includes("起") && entries.every(([, amount]) => amount === price.price) ? price.price : undefined);
+    if (rate === undefined || !Number.isFinite(rate) || rate < 0 || !Number.isFinite(count) || count <= 0) return unknown;
+    const unit = ["条", "秒", "张", "", "次"][price.bucket];
+    if (!unit) return unknown;
+    const total = Number((count * rate).toFixed(8));
+    if (total === 0 && rate > 0) return unknown;
+    return {
+        label: "约 ¥" + total,
+        title:
+            (spec && meta.capability === "video" ? spec + " · " : "") +
+            "¥" +
+            rate +
+            "/" +
+            unit +
+            " × " +
+            count +
+            unit +
+            "，预计 ¥" +
+            total +
+            "。以当前 Key 的最新目录估算，结算以实际用量为准。",
+    };
+}

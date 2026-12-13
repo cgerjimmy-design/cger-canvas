@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { ChannelConnection } from "./channel-connection";
+import { Activity, RefreshCw } from "lucide-react";
 import type { ModelGroup } from "@infinite-canvas/shared/channels";
 import { cgerBase, isCgerUrl } from "@workbench/lib/model-utils";
 import { useConfigStore } from "@workbench/stores/use-config-store";
@@ -50,14 +51,22 @@ export function CgerBalance({ group }: { group: ModelGroup }) {
 export function CanvasBalance() {
     const channels = useConfigStore(state => state.config.channels);
     const settings = useConfigStore(state => state.isConfigOpen);
-    const groups = channels.filter(c => isCgerUrl(c.baseUrl)).flatMap(c => c.groups).filter(g => g.apiKey?.trim());
+    const available = channels.filter(c => isCgerUrl(c.baseUrl)).flatMap(c => c.groups);
+    const groups = available.filter(g => g.apiKey?.trim() || g.hasApiKey);
     const [selected, select] = useState("");
-    const group = groups.find(g => g.id === selected) ?? groups[0];
-    if (!group || settings) return null;
+    const group = groups.find(g => g.id === selected) ?? groups[0] ?? available[0];
+    const channel = group && channels.find(c => c.groups.includes(group));
+    if (settings) return null;
+    if (!group || !channel) return location.protocol === "file:" ? <button type="button"
+        className="inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-xs hover:bg-muted"
+        title="在渠道设置中选择要测试的分组" onClick={() => useConfigStore.getState().openConfigDialog()}>
+        <Activity className="size-3.5" />测试连接
+    </button> : null;
     return <div className="flex items-center gap-1">
         {groups.length > 1 && <select className="max-w-32 bg-transparent text-xs" aria-label="查询余额的分组" value={group.id} onChange={e => select(e.target.value)}>
             {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
         </select>}
         <CgerBalance group={group} />
+        <ChannelConnection channel={channel} group={group} compact />
     </div>;
 }

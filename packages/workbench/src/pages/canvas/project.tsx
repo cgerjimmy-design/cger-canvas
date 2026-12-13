@@ -5,10 +5,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { branch } from "@workbench/components/canvas/shots/graph";
+import { Work } from "@workbench/components/canvas/work/work";
 import { Shots } from "@workbench/components/canvas/shots/shots";
 import { Timeline } from "@workbench/components/canvas/edit/timeline";
 import { Group, LoaderCircle, Video } from "lucide-react";
 import { saveAs } from "file-saver";
+import mime from "mime";
 
 import { useConfigStore } from "@workbench/stores/use-config-store";
 import { nanoid } from "nanoid";
@@ -27,6 +29,7 @@ import { CanvasSelectionToolbar } from "@workbench/components/canvas/canvas-sele
 import { InfiniteCanvas } from "@workbench/components/canvas/infinite-canvas";
 import { Minimap } from "@workbench/components/canvas/canvas-mini-map";
 import { CanvasNode } from "@workbench/components/canvas/canvas-node";
+import { CanvasShare } from "@workbench/components/canvas/canvas-share";
 import { CanvasToolbar } from "@workbench/components/canvas/canvas-toolbar";
 import { AssetPickerModal } from "@workbench/components/canvas/asset-picker-modal";
 import { CanvasSidePanel } from "@workbench/components/canvas/canvas-side-panel";
@@ -315,7 +318,10 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
                 const { node, media, signal } = access;
                 const blob = media.kind === "image" ? await readImageBlob(media.storageKey, media.url, { signal }) : await readMediaBlob(media.storageKey, media.url, { signal });
                 signal.throwIfAborted();
-                const extension = media.kind === "video" ? "mp4" : media.kind === "audio" ? audioExtension(blob.type || node.metadata?.mimeType) : imageExtension(blob.type);
+                const type = (blob.type || node.metadata?.mimeType || "").split(";")[0].toLowerCase();
+                const extension = media.kind === "video"
+                    ? (type.startsWith("video/") && mime.getExtension(type)) || "mp4"
+                    : media.kind === "audio" ? audioExtension(type) : imageExtension(type);
                 saveAs(blob, `canvas-${media.kind}-${node.id}${input.slotId !== undefined ? `-${input.slotId}` : ""}.${extension}`);
             } finally { access.close(); }
         } })];
@@ -376,6 +382,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
     useMediaPicker(session, getCanvasCenter);
     useLayoutEffect(() => getCanvasCenter ? registerCanvasCreationMenus(session, getCanvasCenter) : undefined, [session, getCanvasCenter]);
     const [timeline, openTimeline] = useState<{node?:string;time?:number;append?:string[]}|null>(null);
+    const [work, showWork] = useState(false);
     const [shots, showShots] = useState<"auto" | "compare" | null>(null);
     const editClip = (node:string) => {
         const element = Array.from(containerRef.current?.querySelectorAll<HTMLVideoElement>("video[data-canvas-video]") ?? []).find(e => e.dataset.canvasVideo===node);
@@ -506,7 +513,8 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
     // The toolbar follows a single selected node selected by click, creation, marquee, or keyboard.
     // It stays hidden for multi-selection and while isNodeDragging is true.
     const singleSelectedNodeId = selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null;
-    const toolbarNode = (toolbarNodeId ? nodeById.get(toolbarNodeId) || null : null) || (singleSelectedNodeId ? nodeById.get(singleSelectedNodeId) || null : null);
+    const toolbarTarget = singleSelectedNodeId ?? (selectedNodeIds.size === 0 ? toolbarNodeId : null);
+    const toolbarNode = toolbarTarget ? nodeById.get(toolbarTarget) ?? null : null;
     const panelNode = dialogNodeId ? nodeById.get(dialogNodeId) : undefined;
     const fullscreenNode = panelNode && getNodeDefinition(panelNode.type)?.panelPresentation === "fullscreen" ? panelNode : null;
     const infoNode = nodeInfo ? nodeById.get(nodeInfo.nodeId) || null : null;
@@ -546,7 +554,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
         return connected;
     }, [nodes, connections, referencePickerNodeId]);
     useAgentBridge({
-        session,
+        session, view,
         title: currentProject?.title ?? project.title,
         setContextMenu,
     });
@@ -1068,14 +1076,16 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
     const handleDrop = useCallback(
         (event: ReactDragEvent<HTMLDivElement>) => {
             event.preventDefault();
+            const target = (event.target as Element).closest<HTMLElement>("[data-node-id]")?.dataset.nodeId;
+            const nodeId = session.getSnapshot().nodes.find(n => n.id === target && n.type === "audio" && n.metadata?.googleMusic)?.id;
             const files = Array.from(event.dataTransfer.files).filter(
-                (item) => item.type.startsWith("image/") || item.type.startsWith("video/") || isAudioFile(item),
+                (item) => nodeId || item.type.startsWith("image/") || item.type.startsWith("video/") || isAudioFile(item),
             );
             if (!files.length) return;
 
             const position = screenToCanvas(event.clientX, event.clientY);
             const before = session.getSnapshot().nodes;
-            void executeCommand(canvasImportMedia, { files, position }, commandOptions).then((snapshot) => {
+            void executeCommand(canvasImportMedia, { files, position, nodeId }, commandOptions).then((snapshot) => {
                 if (!commandOptions.scope.signal.aborted) registerChangedCanvasAssets(before, snapshot.nodes);
             }).catch((error) => {
                 if (!commandOptions.scope.signal.aborted) toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error);
@@ -1218,8 +1228,19 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
 
                 {referencePickerNodeId ? <button type="button" className="absolute left-1/2 top-4 z-[90] -translate-x-1/2 rounded-full border px-4 py-2 text-sm font-medium shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} onClick={exitNodeReferenceSelection}>从画布选择参考 · ESC 返回输入框</button> : null}
 
+                <CanvasShare session={session} title={currentProject?.title || project.title} />
                 <CanvasHoverPreview node={hoverNodeId ? nodeById.get(hoverNodeId) ?? null : null} size={size} />
 
+                {work && getCanvasCenter && <Work key={session.projectId} session={session} center={getCanvasCenter}
+                    close={id => {showWork(false);if(id)locateShot(id)}}
+                    importFiles={async files => {
+                        const before = session.getSnapshot().nodes;
+                        const snapshot = await executeCommand(canvasImportMedia, { files, position: getCanvasCenter() }, commandOptions);
+                        if (commandOptions.scope.signal.aborted) return;
+                        registerChangedCanvasAssets(before, snapshot.nodes);
+                        return snapshot.nodes.find(n=>!before.some(old=>old.id===n.id))?.id;
+                    }}
+                />}
                 {shots && getCanvasCenter && <Shots session={session} center={getCanvasCenter} start={shots} close={()=>showShots(null)}
                     locate={locateShot}
                     append={ids=>{showShots(null);openTimeline({append:ids});}}
@@ -1252,7 +1273,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
 
                 {fullscreenNode && renderPluginPanel(fullscreenNode)}
                 <PluginPanels />
-                {view ? <CanvasToolbar session={session} view={view} onShots={()=>showShots("auto")} onEdit={() => openTimeline({})} /> : null}
+                {view ? <CanvasToolbar session={session} view={view} onWork={()=>showWork(true)} onShots={()=>showShots("auto")} onEdit={() => openTimeline({})} /> : null}
 
                 {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
 

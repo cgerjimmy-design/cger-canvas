@@ -1,6 +1,6 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { z } from "zod";
-import { archiveThreadSchema, chatImageKeys, formatChatImagePrompt, isChatImageFile, type ArchiveThread } from "./chat.js";
+import { archiveThreadSchema, chatResources, formatChatImagePrompt, isChatImageFile, type ArchiveThread } from "./chat.js";
 import { canvasDocumentSchema, pluginStandaloneWorkSchema } from "./canvas/schema/canvas.js";
 import { mapCanvasResources, mapWorkResources } from "./canvas/ops/archive-resources.js";
 import { applyOps } from "./canvas/ops/apply.js";
@@ -41,7 +41,7 @@ export function archiveResourceId(resource: ArchiveResource) {
 /** 聊天只重映射展示附件和模型用户消息的文件部分。用户原话、工具参数与模型回复逐字保留。 */
 export function mapArchiveThread(thread: ArchiveThread, map: (resource: ArchiveResource) => string): ArchiveThread {
     const labels = new Map<string, string>();
-    const keys = new Map([...chatImageKeys(thread)].map((key) => [key, map({ collection: "images", key })]));
+    const keys = new Map(chatResources(thread).map(resource => [resource.key, map(resource)]));
     const items = thread.items.map((item) => {
         if (!item.images?.length) return item;
         const images = item.images.map((image) => ({ ...image, storageKey: keys.get(image.storageKey)! }));
@@ -74,7 +74,7 @@ export function archiveResources(target: ArchiveTarget) {
     else {
         mapCanvasResources(target.document, visit);
         for (const thread of target.threads) {
-            for (const key of chatImageKeys(thread)) visit({ collection: "images", key });
+            for (const resource of chatResources(thread)) visit(resource);
         }
     }
     return refs;

@@ -18,6 +18,11 @@
 .agent-connection code { margin: 0 .2em; padding: .2em .4em .1em; font-size: 85%; }
 .agent-connection hr { border: 0; border-top: 1px solid light-dark(rgb(5 5 5 / 6%), rgb(253 253 253 / 12%)); }
 :root[data-workbench-palette] .agent-connection hr { border-color: var(--border); }
+.settings-network .storage-pair {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, max(230px, 50% - 8px)), 1fr));
+    gap: 12px 16px;
+}
 .settings-network .settings-network-field {
     height: 32px;
     padding: 4px 11px;

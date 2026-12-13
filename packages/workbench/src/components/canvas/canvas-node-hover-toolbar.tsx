@@ -1,8 +1,10 @@
 import { assetKindLabels } from "@workbench/constant/labels";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useRef, useLayoutEffect, useEffect, useMemo, useState, type ReactNode } from "react";
 import { CanvasDialog } from "./canvas-dialog";
 import { CanvasSegments } from "./canvas-segments";
-import { CopyPlus, Ellipsis, Scissors } from "lucide-react";
+import { attachNode } from "../agent/canvas-attachments";
+import {hostActions} from "@workbench/lib/canvas/host-actions";
+import { PenLine, Bot, CopyPlus, Ellipsis, Scissors } from "lucide-react";
 
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { getNodeDefinition, readNodeResource } from "@workbench/lib/canvas/node-registry";
@@ -38,10 +40,22 @@ export function CanvasNodeHoverToolbar({ node, viewport, onKeep, onLeave, onEdit
         setImageToolSettingsOpen(false);
     }, [node?.id]);
 
+    const bar = useRef<HTMLDivElement>(null);
+    const [space, measure] = useState({width:0, available:0});
+    useLayoutEffect(() => {
+        const el = bar.current, parent = el?.parentElement;
+        if (!el || !parent) return;
+        const observer = new ResizeObserver(() => measure({width:el.offsetWidth,available:parent.clientWidth}));
+        observer.observe(el);
+        observer.observe(parent);
+        return () => observer.disconnect();
+    }, [node?.id]);
     if (!node) return null;
 
     const activeNode = node;
-    const left = viewport.x + (node.position.x + node.width / 2) * viewport.k;
+    const center = viewport.x + (node.position.x + node.width / 2) * viewport.k;
+    const edge = space.width / 2 + 8;
+    const left = space.available ? Math.max(edge, Math.min(center, space.available - edge)) : center;
     const top = viewport.y + node.position.y * viewport.k - 14;
     const isImage = node.type === CanvasNodeType.Image;
     const hasImage = isImage && readNodeResource(node, "render")?.kind === "image";
@@ -53,6 +67,8 @@ export function CanvasNodeHoverToolbar({ node, viewport, onKeep, onLeave, onEdit
     }
 
     const toolbarTools: PluginMenuItem[] = [
+        { id:"builtin:agent-reference",type:"action",title:"加入 Agent",showLabel:true,icon:<Bot/>,hidden:!(hasImage||node.type==="video"&&!!readNodeResource(node,"render")),run:async()=>{await attachNode(activeNode.id)} },
+        { id:"builtin:mark",type:"action",title:"标注",showLabel:true,icon:<PenLine/>,hidden:!hasImage,run:()=>hostActions.nodeOpenImageEditor({nodeId:activeNode.id,tool:"mark"}) },
         { id: "builtin:edit", type: "action", title: node.type === "video" ? "截帧 · 剪辑" : "分离人声", icon: <Scissors/>, hidden: !onEdit || !["video","audio"].includes(node.type) || !readNodeResource(node,"render"), run: () => onEdit?.(activeNode.id) },
         { id: "builtin:variant", type: "action", title: "另建版本", tooltip: "另建版本，保留原片和输入连线", icon: <CopyPlus />, hidden: !onVersion || !(hasImage || (node.type === "video" && !!readNodeResource(node, "render"))), run: () => onVersion?.(activeNode.id) },
         ...extraTools.map((tool): PluginMenuItem => ({ id: tool.id, type: "action", title: tool.label, tooltip: tool.title, icon: tool.icon, active: tool.active, danger: tool.danger, disabled: tool.disabled, hidden: isImage && !isImageToolbarToolVisible(tool, preferences.visibility), run: tool.onClick })),
@@ -78,8 +94,8 @@ export function CanvasNodeHoverToolbar({ node, viewport, onKeep, onLeave, onEdit
         <>
             <div
                 className="absolute z-[70] flex h-12 -translate-x-1/2 -translate-y-full items-center overflow-visible rounded-[18px] border text-[15px] shadow-lg"
-                data-node-toolbar={node.id}
-                style={{ left, top, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                ref={bar} data-node-toolbar={node.id}
+                style={{ left, top:Math.max(62,top), maxWidth:"calc(100% - 16px)", overflowX:"auto", scrollbarWidth:"none", background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                 onMouseEnter={() => onKeep(node.id)}
                 onMouseLeave={() => {
                     if (!imageToolSettingsOpen) onLeave();

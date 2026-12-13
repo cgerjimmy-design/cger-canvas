@@ -7,12 +7,13 @@ import type { ContextMenuState } from "@workbench/types/canvas";
 
 type AgentBridgeParams = {
     session: CanvasSession;
+    view: import("@workbench/lib/canvas/canvas-view").CanvasViewController | null;
     title: string;
     setContextMenu: Dispatch<SetStateAction<ContextMenuState | null>>;
 };
 
 /** 工具先准备完整批次，再向发起时的项目会话提交一次事务。 */
-export function useAgentBridge({ session, title, setContextMenu }: AgentBridgeParams) {
+export function useAgentBridge({ session, view, title, setContextMenu }: AgentBridgeParams) {
     const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
     const setAgentCanvasContext = useAgentStore((state) => state.setCanvasContext);
     const agentSnapshot = useMemo<CanvasAgentSnapshot>(() => ({ projectId: session.projectId, title, nodes: snapshot.nodes, connections: snapshot.connections, selectedNodeIds: snapshot.selection.nodeIds, viewport: snapshot.viewport }), [session, snapshot, title]);
@@ -23,8 +24,8 @@ export function useAgentBridge({ session, title, setContextMenu }: AgentBridgePa
         return snapshot;
     }, [session, setContextMenu, title]);
     useLayoutEffect(() => {
-        if (!session.signal.aborted) setAgentCanvasContext({ session, signal: session.signal, snapshot: agentSnapshot, applyOps: applyAgentOps });
-    }, [agentSnapshot, applyAgentOps, session, setAgentCanvasContext]);
+        if (!session.signal.aborted) setAgentCanvasContext({ session, view, signal: session.signal, snapshot: agentSnapshot, applyOps: applyAgentOps });
+    }, [agentSnapshot, applyAgentOps, session, view, setAgentCanvasContext]);
     useLayoutEffect(() => {
         const close = () => {
             if (useAgentStore.getState().canvasContext?.signal === session.signal) setAgentCanvasContext(null);

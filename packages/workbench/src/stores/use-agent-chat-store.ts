@@ -1,3 +1,4 @@
+import type { Review } from "@workbench/lib/agent/collaboration";
 import { create } from "zustand";
 import { storage } from "@workbench/services/storage/runtime";
 import { reportStorageError } from "@workbench/services/storage/status";
@@ -10,14 +11,17 @@ import type { ModelMessage } from "ai";
 import type { AgentTokenUsage } from "@workbench/lib/agent/agent-chat-usage";
 
 export type AgentChatImage = { storageKey: string; name: string; width: number; height: number; bytes: number; mimeType: string };
-export type AgentChatItem = { id: string; role: "user" | "assistant" | "tool" | "error" | "notice"; text: string; images?: AgentChatImage[]; toolName?: string; status?: "running" | "done" | "failed"; usage?: AgentTokenUsage; outputTokensPerSecond?: number };
+export type AgentChatItem = { id: string; lane?: string; reviews?: Review[]; role: "user" | "assistant" | "tool" | "error" | "notice"; text: string; images?: AgentChatImage[]; toolName?: string; status?: "running" | "done" | "failed"; usage?: AgentTokenUsage; outputTokensPerSecond?: number };
 export type AgentThread = { id: string; projectId: string; title: string; updatedAt: string; items: AgentChatItem[]; messages: ModelMessage[]; contextMessages?: ModelMessage[]; contextTokens?: number };
+export type ChatRun = { projectId: string; threadId: string; controller: AbortController; done: Promise<void> };
+type LiveChat = { items: AgentChatItem[]; compacting: boolean };
 type ChatStore = {
     threads: AgentThread[];
     activeThreadIds: Record<string, string>;
     storageError: boolean;
     ready: boolean;
-    run: { projectId: string; threadId?: string; controller: AbortController; done: Promise<void> } | null;
+    runs: ReadonlyMap<string, ChatRun>;
+    streams: ReadonlyMap<string, LiveChat>;
     receiving: ReadonlyMap<string, string>;
     deletions: ReadonlyMap<string, "pending" | "error">;
     createThread: (projectId: string) => string;
@@ -60,11 +64,15 @@ export async function confirmChatSubmission(submission: ChatSubmission, signal: 
             if (selected && local?.projectId !== projectId || !selected && local && !submission.previous) throw new PluginError("PLUGIN_CONFLICT");
             const before = submission.base !== undefined ? submission.base : local ? storedChatSyncRecord({ key: threadId, value: local }) : null;
             const source = before?.thread as AgentThread | undefined;
+            // Keep visible history but start a fresh model context at each billing/provider boundary.
+            const previousLane = source?.items.findLast((entry) => entry.role === "user")?.lane;
+            const changed = item.lane !== previousLane;
             const thread: AgentThread = {
                 ...source, id: threadId, projectId, updatedAt: nextRecordUpdatedAt(source?.updatedAt),
                 title: source?.messages.length ? source.title : (item.text || item.images![0].name).slice(0, 40),
                 items: [...(source?.items ?? []), item], messages: [...(source?.messages ?? []), message],
-                contextMessages: [...(source?.contextMessages ?? source?.messages ?? []), message],
+                contextMessages: changed ? [message] : [...(source?.contextMessages ?? source?.messages ?? []), message],
+                ...(changed ? { contextTokens: undefined } : {}),
             };
             submission.write = { before, next: storedChatSyncRecord({ key: threadId, value: thread }) };
         }
@@ -77,7 +85,7 @@ export async function confirmChatSubmission(submission: ChatSubmission, signal: 
         if (useAgentChatStore.getState().threads.find((t) => t.id === threadId) !== local) throw new PluginError("PLUGIN_CONFLICT");
         if (saved?.projectId === projectId) receiveThread(threadId, saved);
         if (!saved || saved.projectId !== projectId || user?.role !== "user") throw new PluginError("PLUGIN_CONFLICT");
-        const matches = (attempt: AgentChatItem) => user.text === attempt.text && JSON.stringify(user.images ?? [], fields) === JSON.stringify(attempt.images ?? [], fields);
+        const matches = (attempt: AgentChatItem) => user.lane === attempt.lane && user.text === attempt.text && JSON.stringify(user.images ?? [], fields) === JSON.stringify(attempt.images ?? [], fields);
         if (!matches(item)) {
             if (submission.previous && matches(submission.previous)) return "previous" as const;
             throw new PluginError("PLUGIN_CONFLICT");
@@ -95,8 +103,7 @@ function writeThread(write: ChatWrite, manualDeletion = false) {
             try { saved = await chatStorage.setItem(write.id, write.thread); }
             catch (error) {
                 if (error instanceof StorageError && error.code === "STORAGE_CHAT_DELETED") {
-                    const { run } = useAgentChatStore.getState();
-                    if (run?.threadId === write.id) run.controller.abort();
+                    useAgentChatStore.getState().runs.get(write.id)?.controller.abort();
                     dirty.delete(write.id);
                     failed.delete(write.id);
                     receiveThread(write.id, null);
@@ -203,7 +210,8 @@ export const useAgentChatStore = create<ChatStore>((set, get) => ({
     activeThreadIds: {},
     storageError: false,
     ready: false,
-    run: null,
+    runs: new Map(),
+    streams: new Map(),
     receiving: new Map(),
     deletions: new Map(),
     createThread: (projectId) => {
@@ -221,7 +229,7 @@ export const useAgentChatStore = create<ChatStore>((set, get) => ({
     deleteThread: (threadId) => {
         const state = get();
         if (!state.ready || state.storageError) return Promise.reject(new StorageError("STORAGE_UNAVAILABLE"));
-        if (state.receiving.has(threadId) || state.run?.threadId === threadId) return Promise.reject(new PluginError("PLUGIN_CHAT_BUSY"));
+        if (state.receiving.has(threadId) || state.runs.has(threadId)) return Promise.reject(new PluginError("PLUGIN_CHAT_BUSY"));
         const active = pending.get(threadId);
         if (active?.write.thread === null) return active.promise;
         const thread = state.threads.find((item) => item.id === threadId);
@@ -289,10 +297,10 @@ export async function readChatSyncRecords() {
     await agentHistoryReady;
     const state = useAgentChatStore.getState();
     if (loadFailed || failed.size) throw new StorageError("STORAGE_UNAVAILABLE");
-    if (state.run || state.receiving.size || dirty.size || pending.size) throw new PluginError("PLUGIN_CHAT_BUSY");
+    if (state.runs.size || state.receiving.size || dirty.size || pending.size) throw new PluginError("PLUGIN_CHAT_BUSY");
     const records = await chatStorage.syncRecords();
     const current = useAgentChatStore.getState();
-    if (current.threads !== state.threads || current.run || current.receiving.size || dirty.size || pending.size) throw new PluginError("PLUGIN_CONFLICT");
+    if (current.threads !== state.threads || current.runs.size || current.receiving.size || dirty.size || pending.size) throw new PluginError("PLUGIN_CONFLICT");
     // 本机可能已经写入但客户端没收到回执。再次同步时从实存恢复对应会话和选择。
     const visible = new Map(current.threads.map((thread) => [thread.id, thread]));
     const threads = records.flatMap((row) => {
@@ -317,7 +325,7 @@ export async function readChatSyncRecords() {
 export async function applySyncedChat(expected: ChatSyncRecord | null, next: ChatSyncRecord, signal: AbortSignal) {
     signal.throwIfAborted();
     const state = useAgentChatStore.getState();
-    if (state.run?.projectId === next.projectId || state.receiving.has(next.id) || dirty.has(next.id) || pending.has(next.id) || [...drafts.values()].includes(next.id)) throw new PluginError("PLUGIN_CHAT_BUSY");
+    if (state.runs.has(next.id) || state.receiving.has(next.id) || dirty.has(next.id) || pending.has(next.id) || [...drafts.values()].includes(next.id)) throw new PluginError("PLUGIN_CHAT_BUSY");
     if (next.thread && !useCanvasStore.getState().openProject(next.projectId)) throw new PluginError("PLUGIN_CONFLICT");
     useAgentChatStore.setState({ receiving: new Map(state.receiving).set(next.id, next.projectId) });
     try {
@@ -356,4 +364,9 @@ export async function receiveProjectChats(projectId: string, activeThreadId: str
         return { threads: [...added, ...state.threads], activeThreadIds: !state.activeThreadIds[projectId] && activeThreadId && threads.some((thread) => thread.id === activeThreadId)
             ? { ...state.activeThreadIds, [projectId]: activeThreadId } : state.activeThreadIds };
     });
+}
+
+// While the first message is being persisted it may not have an active thread yet.
+export function savingChat(state: ChatStore, projectId: string) {
+    return [...state.runs.values()].find((r) => r.projectId === projectId && !state.streams.has(r.threadId));
 }

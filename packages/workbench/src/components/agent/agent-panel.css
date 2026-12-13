@@ -25,3 +25,11 @@
 }
 :root[data-workbench-palette] .agent-panel-tip { color: var(--primary-foreground); }
 .agent-panel-tip svg { background: var(--agent-tip-bg); fill: var(--agent-tip-bg); }
+
+.agent-tab-row { container-type: inline-size; }
+@container (max-width: 403px) {
+    .agent-tab-row [role="tab"] > svg { display: none; }
+}
+@container (max-width: 305px) {
+    .agent-tab-row [role="tab"] { padding-inline: 2px; }
+}

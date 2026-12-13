@@ -14,6 +14,7 @@ import { audioMetadata, imageMetadata, videoMetadata } from "./canvas-node-facto
 import { fitNodeSize } from "./canvas-node-size";
 import type { CanvasSession } from "./canvas-session";
 import { prepareImage } from "./canvas-session-media";
+import { prepareMusicFile } from "./google-music-file";
 
 type MediaImportInput = { files: File[] } & ({ position: Position; nodeId?: string; sourceNodeId?: never } | { sourceNodeId: string; nodeId?: never; position?: never });
 
@@ -31,7 +32,14 @@ export function registerCanvasMediaImport(session: CanvasSession, requests: Map<
         run: async ({ position, nodeId, sourceNodeId, files: input }, context) => {
             const anchorId = sourceNodeId ?? nodeId;
             const original = target(anchorId, context);
-            const files = input.filter((file) => file.type.startsWith("image/") || file.type.startsWith("video/") || isAudioFile(file));
+            const music = nodeId && original?.type === CanvasNodeType.Audio && original.metadata?.googleMusic;
+            if (music) {
+                if (input.length !== 1) throw new PluginError("CANVAS_MUSIC_FILE");
+                if (requests.has(nodeId!) || original.metadata?.status === "loading") throw new PluginError("CANVAS_MUSIC_CHANGED");
+                if ((original.metadata?.storageKey || original.metadata?.content) && !window.confirm("用所选音乐替换当前音频？节点、连线和提示词都会保留。"))
+                    return context.canvas!.getSnapshot();
+            }
+            const files = music ? input : input.filter((file) => file.type.startsWith("image/") || file.type.startsWith("video/") || isAudioFile(file));
             if (!files.length) throw new PluginError("PLUGIN_NOT_FOUND");
             const canvas = context.canvas!;
             const controller = new AbortController();
@@ -43,7 +51,8 @@ export function registerCanvasMediaImport(session: CanvasSession, requests: Map<
                 signal.throwIfAborted();
                 if (nodeId !== undefined) requests.get(nodeId)?.controller.abort();
                 signal.throwIfAborted();
-                const results = await Promise.allSettled(files.map(async (file) => {
+                const ready = music ? [await prepareMusicFile(files[0], signal)] : files;
+                const results = await Promise.allSettled(ready.map(async (file) => {
                     try {
                         const audio = isAudioFile(file);
                         if (!audio && file.type.startsWith("image/")) {
@@ -64,15 +73,27 @@ export function registerCanvasMediaImport(session: CanvasSession, requests: Map<
                 const failure = results.find((result) => result.status === "rejected");
                 if (failure?.status === "rejected") throw failure.reason;
                 signal.throwIfAborted();
+                if (music && requests.has(nodeId!)) throw new PluginError("CANVAS_MUSIC_CHANGED");
                 if (nodeId !== undefined) requests.get(nodeId)?.controller.abort();
                 signal.throwIfAborted();
                 const replaced = target(nodeId, context);
+                if (music && (!replaced?.metadata?.googleMusic || replaced.metadata.storageKey !== original.metadata?.storageKey ||
+                    replaced.metadata.content !== original.metadata?.content || replaced.metadata.status === "loading"))
+                    throw new PluginError("CANVAS_MUSIC_CHANGED");
                 const current = canvas.getSnapshot();
                 const source = target(sourceNodeId, context);
                 const priorOutputs = new Set(current.connections.filter(edge => edge.fromNodeId === sourceNodeId).map(edge => edge.toNodeId));
                 let outputY = source && current.nodes.reduce((y, node) => priorOutputs.has(node.id) ? Math.max(y, node.position.y + node.height + 32) : y, source.position.y);
                 const imported: CanvasNodeData[] = results.map((result, index) => {
                     const media = (result as PromiseFulfilledResult<Omit<CanvasNodeData, "id" | "position">>).value;
+                    if (music && replaced?.metadata?.googleMusic) return {
+                        ...replaced,
+                        title: replaced.title === "音频" || replaced.title === "Google 音乐" || /\.(mp3|wav|m4a)$/i.test(replaced.title) ? media.title : replaced.title,
+                        metadata: {
+                            ...replaced.metadata, ...media.metadata, errorDetails: undefined,
+                            googleMusic: { ...replaced.metadata.googleMusic, waiting: false },
+                        },
+                    } as CanvasNodeData;
                     if (index === 0 && replaced) return {
                         ...media,
                         id: replaced.id,

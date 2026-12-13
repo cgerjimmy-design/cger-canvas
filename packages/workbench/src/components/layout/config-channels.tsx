@@ -1,3 +1,4 @@
+import { CGER_SITE } from "@workbench/constant/env";
 import { isCgerUrl } from "@workbench/lib/model-utils";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
@@ -101,7 +102,7 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
                 {selectedChannel ? <div className="settings-network generation-workspace-controls shrink-0 border-b border-(--channel-line) p-4">
                     {isCgerUrl(selectedChannel.baseUrl) && <p className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                         粘贴个人 Key 自动查余额，手动输入后按回车。主账户可为每人开 Key、设限额和查询权限。
-                        <a className="inline-flex items-center gap-1 underline underline-offset-4" href="https://216.167.70.216/#keys" target="_blank" rel="noopener noreferrer">管理密钥<ExternalLink className="size-3" /></a>
+                        <a className="inline-flex items-center gap-1 underline underline-offset-4" href={CGER_SITE + "#keys"} target="_blank" rel="noopener noreferrer">管理密钥<ExternalLink className="size-3" /></a>
                     </p>}
                     <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto] sm:items-end">
                         <label className="grid min-w-0 gap-1.5 text-xs font-medium">渠道名称<Input className="settings-network-field text-sm! font-normal!" value={selectedChannel.name} onChange={(event) => updateChannel({ ...selectedChannel, name: event.target.value })} /></label>
@@ -134,7 +135,7 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
                     </div> : null}
                     <div className="min-h-0 min-w-0 flex-1">
                         {selectedChannel ? <ChannelEditorPanel key={`${selectedChannel.id}:${groupId ?? ""}`} channel={selectedChannel} groupId={groupId} onChange={updateChannel} newChannel={newChannel}
-                            sponsors={channelSponsors.length > 0 && newChannel ? <ChannelSponsorPicker onPick={applySponsor} /> : undefined} /> : <div className="flex h-full flex-col">
+                            sponsors={import.meta.env.MODE !== "personal" && newChannel ? <ChannelSponsorPicker onPick={applySponsor} /> : undefined} /> : <div className="flex h-full flex-col">
                             <h2 className="m-0 flex h-14 shrink-0 items-center border-b border-(--channel-line) px-4 text-sm font-semibold">模型</h2>
                             <div className="flex flex-1 items-center justify-center px-6 text-sm text-muted-foreground">选择渠道和分组，管理模型及调用方式。</div>
                         </div>}

@@ -8,6 +8,7 @@ import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
 import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
 import { uploadMediaFile } from "@workbench/services/file-storage";
 import { captureVideoFrame } from "@workbench/lib/canvas/canvas-video-frame";
+import type { Retake } from "./retake";
 import type { Piece } from "./media";
 
 type Add = { data: Blob; title: string };
@@ -17,6 +18,7 @@ export async function insertMedia(
     parent: string | undefined,
     next: boolean,
     signal: AbortSignal,
+    retake?: Retake & { note: string },
 ) {
     const made: CanvasNodeData[] = [];
     for (const item of items) {
@@ -62,17 +64,15 @@ export async function insertMedia(
         node.position = { x, y: top };
         prior.push(node);
         ops.push({ type: "add_node", node });
-        for (const id of upstream)
-            ops.push({ type: "connect_nodes", connection: { id: nanoid(), fromNodeId: id, toNodeId: node.id } });
+        for (const id of upstream) ops.push({ type: "connect_nodes", connection: { id: nanoid(), fromNodeId: id, toNodeId: node.id } });
     }
     for (const media of made) place(media, from && media.type === "image" ? [from.id] : []);
     let focus = made[0];
     if (next) {
         x += Math.max(...made.map((n) => n.width)) + 96;
         const prompt =
-            made
-                .map((n) => formatConfigReference(n.id) + (n.type === "image" ? " 作为下一镜的起始画面" : " 作为角色音色参考"))
-                .join("，") + "。";
+            made.map((n) => formatConfigReference(n.id) + (n.type === "image" ? " 作为下一镜的起始画面" : " 作为角色音色参考")).join("，") +
+            "。";
         focus = createCanvasNode(
             CanvasNodeType.Video,
             { x: 0, y: 0 },
@@ -89,7 +89,25 @@ export async function insertMedia(
                 videoMode: made.some((n) => n.type === "audio") ? "reference" : "frames",
             },
         );
-        focus.title = "下一镜";
+        if (retake) {
+            const { note, ...range } = retake;
+            focus.title = "局部重拍 · " + range.start.toFixed(2) + "–" + range.end.toFixed(2) + "s";
+            focus.metadata = {
+                ...focus.metadata,
+                retake: range,
+                videoMode: "frames",
+                seconds: String(Math.ceil(range.end - range.start)),
+                composerContent: [
+                    formatConfigReference(made[0].id) +
+                        " 作为起始画面，" +
+                        formatConfigReference(made[1].id) +
+                        " 作为结束画面。保持人物身份、光向和动作衔接。",
+                    note,
+                ]
+                    .filter(Boolean)
+                    .join("\n"),
+            };
+        } else focus.title = "下一镜";
         place(
             focus,
             made.map((n) => n.id),

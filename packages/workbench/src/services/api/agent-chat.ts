@@ -1,3 +1,9 @@
+import { checkedReferences } from "@workbench/stores/use-project-memory";
+import { referenceData, type Memory } from "@workbench/lib/agent/project-memory";
+import { collaborate, withReviewData, type ReviewMode } from "@workbench/lib/agent/collaboration";
+import { getAgentUsage, type AgentTokenUsage } from "@workbench/lib/agent/agent-chat-usage";
+import { agentWorkflow } from "@workbench/stores/use-agent-workflow";
+import { runDirect, type AgentRoute } from "./agent-direct";
 import { nanoid } from "nanoid";
 import type { ModelMessage } from "ai";
 import { formatChatImagePrompt } from "@infinite-canvas/shared/chat";
@@ -5,16 +11,16 @@ import { PluginError } from "@infinite-canvas/shared/plugins";
 
 import { useAgentStore } from "@workbench/stores/use-agent-store";
 import { useCanvasStore } from "@workbench/stores/canvas/use-canvas-store";
-import { agentHistoryReady, confirmChatSubmission, useAgentChatStore, type AgentChatImage, type AgentChatItem, type ChatSubmission } from "@workbench/stores/use-agent-chat-store";
+import { savingChat, agentHistoryReady, confirmChatSubmission, useAgentChatStore, type AgentChatImage, type AgentChatItem, type ChatSubmission } from "@workbench/stores/use-agent-chat-store";
 import { channelWrites, resolveModelRequestConfig, useConfigStore } from "@workbench/stores/use-config-store";
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
 import { createCanvasTools } from "@workbench/lib/agent/canvas-tools";
 import { runModelCall } from "./model-plugin";
 import type { TextAgentResult } from "./text-agent";
 
-const instructions = "你是 CGER 无限画布助手。先用 canvas_get_state 读取精简概览，需要完整内容时用 canvas_get_nodes 按 ID 查询；选中内容用 selectedOnly，批量修改用 canvas_apply_ops。写操作只返回本次变化，无需每次再读取全图。用 canvas_list_models 查询模型，不猜模型名；生成统一用 canvas_create_generation_flow，autoRun=true 提交生成，false 只创建流程。只操作当前项目，尊重节点原始内容与图片比例。需要分组时用 canvas_apply_ops 的 group_nodes 创建真实组，不要用文本标题代替；成员用 set_group_members 调整，ungroup_nodes 解散。移动组会带动成员，删除组会保留成员。用户上传的参考图可以直接查看；将原图或「我的素材」放入画布时用 canvas_insert_media（参考图传 storageKey，素材传 assetId），不要重画、编造图片地址或编码。需要早先的参考图时用 canvas_list_references；要判断图片内容或生成结果时用 canvas_view_image；插入后返回的节点 ID 可以用于生成流程的 referenceNodeIds。生成任务提交后使用 generation_get_status 查询结果，不要把已提交说成已完成。工具失败或操作中断后先确认画布实际状态，不重复提交付费生成。不要向用户暴露密钥、内部错误或工具的原始响应。使用中文回答。";
+const instructions = "你是 CGER 无限画布助手。先用 canvas_get_state 读取精简概览，需要完整内容时用 canvas_get_nodes 按 ID 查询；选中内容用 selectedOnly，批量修改用 canvas_apply_ops。写操作只返回本次变化，无需每次再读取全图。用 canvas_list_models 查询模型，不猜模型名；生成统一用 canvas_create_generation_flow，autoRun=true 提交生成，false 只创建流程。只操作当前项目，尊重节点原始内容与图片比例。需要分组时用 canvas_apply_ops 的 group_nodes 创建真实组，不要用文本标题代替；成员用 set_group_members 调整，ungroup_nodes 解散。移动组会带动成员，删除组会保留成员。对用户明确要求修改的画布图片，先从画布标题、提示词、选区和连线定位，再用 canvas_view_image 核对。用户附带的视频仅在本轮已实际接收视频文件时可分析，不得把文件名或封面当成视频内容。用户上传的参考图可以直接查看；将原图或「我的素材」放入画布时用 canvas_insert_media（参考图传 storageKey，素材传 assetId），不要重画、编造图片地址或编码。需要早先的参考图时用 canvas_list_references；要判断图片内容或生成结果时用 canvas_view_image；插入后返回的节点 ID 可以用于生成流程的 referenceNodeIds。生成任务提交后使用 generation_get_status 查询结果，不要把已提交说成已完成。工具失败或操作中断后先确认画布实际状态，不重复提交付费生成。不要向用户暴露密钥、内部错误或工具的原始响应。使用中文回答。";
 
-type AgentMessageOptions = { images?: AgentChatImage[]; compact?: boolean; submission?: ChatSubmission; signal?: AbortSignal; onSaved?: (state: "current" | "advanced" | "previous") => void; onSaveError?: (error: unknown) => void };
+type AgentMessageOptions = { references?: Memory[]; review?: ReviewMode; route?: AgentRoute; model?: string; images?: AgentChatImage[]; compact?: boolean; submission?: ChatSubmission; signal?: AbortSignal; onSaved?: (state: "current" | "advanced" | "previous") => void; onSaveError?: (error: unknown) => void };
 
 export function createChatSubmission(projectId: string, prompt: string, images?: AgentChatImage[], reservedThread?: string, previous?: ChatSubmission): ChatSubmission {
     const selected = useAgentChatStore.getState().activeThreadIds[projectId];
@@ -29,10 +35,9 @@ export function createChatSubmission(projectId: string, prompt: string, images?:
 }
 
 export async function stopAgentMessage(projectIds: readonly string[]) {
-    const run = useAgentChatStore.getState().run;
-    if (!run || !projectIds.includes(run.projectId)) return;
-    run.controller.abort();
-    await run.done;
+    const runs = [...useAgentChatStore.getState().runs.values()].filter((r) => projectIds.includes(r.projectId));
+    for (const run of runs) run.controller.abort();
+    await Promise.all(runs.map((r) => r.done));
 }
 
 export async function sendAgentMessage(projectId: string, prompt: string, options: AgentMessageOptions = {}) {
@@ -40,14 +45,15 @@ export async function sendAgentMessage(projectId: string, prompt: string, option
     const context = agent.canvasContext;
     const history = useAgentChatStore.getState();
     const selected = history.activeThreadIds[projectId];
-    if ((!prompt && !options.images?.length && !options.compact) || history.run || agent.runningThreadId || history.receiving.has(selected) || history.deletions.has(selected) || !useCanvasStore.getState().openProject(projectId)) return;
+    if ((!prompt && !options.images?.length && !options.compact) || history.runs.has(selected) || savingChat(history, projectId) || history.receiving.has(selected) || history.deletions.has(selected) || !useCanvasStore.getState().openProject(projectId)) return;
     if (!context || context.snapshot.projectId !== projectId || context.signal.aborted || options.signal?.aborted) return;
     const submission = options.compact ? undefined : options.submission ?? createChatSubmission(projectId, prompt, options.images);
     if (submission && (submission.started || submission.projectId !== projectId || submission.selected !== selected)) return;
     const controller = new AbortController();
     let finish!: () => void;
     const run = { projectId, threadId: submission?.threadId ?? selected, controller, done: new Promise<void>((resolve) => { finish = resolve; }) };
-    useAgentChatStore.setState({ run });
+    if (!run.threadId || history.runs.has(run.threadId)) return;
+    useAgentChatStore.setState({ runs: new Map(history.runs).set(run.threadId, run) });
     const stop = () => controller.abort(context.signal.reason);
     const leave = () => controller.abort(options.signal?.reason);
     options.signal?.addEventListener("abort", leave, { once: true });
@@ -55,11 +61,6 @@ export async function sendAgentMessage(projectId: string, prompt: string, option
     const unsubscribe = useAgentStore.subscribe((state) => {
         if (state.canvasContext?.signal !== context.signal || state.canvasContext.snapshot.projectId !== projectId) controller.abort();
     });
-    const watchThread = useAgentChatStore.subscribe((state, old) => {
-        const next = state.activeThreadIds[projectId];
-        if (next !== old.activeThreadIds[projectId] && !(submission?.started && !selected && next === submission.threadId)) controller.abort();
-    });
-    agent.setAgentState({ controller });
     try {
         await Promise.all([agentHistoryReady, callScriptsReady]);
         controller.signal.throwIfAborted();
@@ -77,7 +78,7 @@ export async function sendAgentMessage(projectId: string, prompt: string, option
             if (state !== "current") return;
         }
         if (!run.threadId) return;
-        await runAgentMessage(projectId, run.threadId, options, controller);
+        await runAgentMessage(projectId, run.threadId, { ...options, submission }, controller);
     } catch (error) {
         if (!controller.signal.aborted) {
             console.error("[agent] message failed", error);
@@ -91,17 +92,19 @@ export async function sendAgentMessage(projectId: string, prompt: string, option
         context.signal.removeEventListener("abort", stop);
         options.signal?.removeEventListener("abort", leave);
         unsubscribe();
-        watchThread();
-        if (useAgentChatStore.getState().run === run) {
-            useAgentChatStore.setState({ run: null });
-            if (useAgentStore.getState().controller === controller) agent.setAgentState({ runningThreadId: "", controller: null, liveItems: [], compacting: false });
-        }
+        useAgentChatStore.setState((state) => {
+            if (state.runs.get(run.threadId) !== run) return state;
+            const runs = new Map(state.runs);
+            const streams = new Map(state.streams);
+            runs.delete(run.threadId);
+            streams.delete(run.threadId);
+            return { runs, streams };
+        });
         finish();
     }
 }
 
 async function runAgentMessage(projectId: string, threadId: string, options: AgentMessageOptions, controller: AbortController) {
-    const agent = useAgentStore.getState();
     const history = useAgentChatStore.getState();
     const thread = useAgentChatStore.getState().threads.find((item) => item.id === threadId)!;
     let items: AgentChatItem[] = [...thread.items];
@@ -113,35 +116,95 @@ async function runAgentMessage(projectId: string, threadId: string, options: Age
     let assistantId = "";
     let compacted = false;
     let failureMessage = "请在渠道设置中选择可用的文本模型，再发送消息。";
-    agent.setAgentState({ runningThreadId: threadId, controller, liveItems: items, activeTab: "chat" });
+    function publish(compacting?: boolean) {
+        useAgentChatStore.setState((state) => {
+            if (state.runs.get(threadId)?.controller !== controller) return state;
+            const current = state.streams.get(threadId);
+            return { streams: new Map(state.streams).set(threadId, { items, compacting: compacting ?? current?.compacting ?? false }) };
+        });
+    }
+    publish();
     const updateItem = (id: string, patch: Partial<AgentChatItem>) => {
         items = items.map((item) => item.id === id ? { ...item, ...patch } : item);
-        agent.setAgentState({ liveItems: items });
+        publish();
     };
+    const reviewId = nanoid();
+    let reviewing = false;
     try {
-        await channelWrites.flush();
-        signal.throwIfAborted();
+        const route = options.route;
         const config = useConfigStore.getState().config;
-        const requestConfig = resolveModelRequestConfig(config, config.textModel);
-        requestConfig.reasoningEffort = requestConfig.agentSettings?.reasoningEffort ?? config.reasoningEffort;
+        const prompt = options.submission?.item.text ?? "";
+        const workflow = route && route.kind !== "text" ? "" : await agentWorkflow();
+        signal.throwIfAborted();
+        const original = contextMessages.at(-1);
+        if (!route) await channelWrites.flush();
+        const requestConfig = route ? null : resolveModelRequestConfig(config, options.model ?? config.textModel);
+        if (requestConfig) requestConfig.reasoningEffort = requestConfig.agentSettings?.reasoningEffort ?? config.reasoningEffort;
+        const direct = (target: AgentRoute, system: string, data: string, abort: AbortSignal) =>
+            runDirect(projectId, target, prompt + data, options.images ?? [], withReviewData(contextMessages, data), abort, system, config);
+        let system = workflow;
+        const memory = options.compact || (route && route.kind!=="text") ? "" : referenceData(checkedReferences(projectId, options.references??[]));
+        let data = memory;
+        if (options.review && !options.compact && (!route || route.kind === "text")) {
+            reviewing = true;
+            const usage: AgentTokenUsage[] = [];
+            items = [...items, { id: reviewId, role: "notice", status: "running", text: "", reviews: [] }];
+            const result = await collaborate(options.review, signal, async (instruction, material, abort) => {
+                const rules = [workflow, config.systemPrompt && !route ? config.systemPrompt : "", instruction].filter(Boolean).join("\n");
+                if (route) return (await direct(route, rules, memory + material, abort)).text;
+                const response = await runModelCall<TextAgentResult>({
+                    capability: "text", config: requestConfig!, script: requestConfig!.script,
+                    tools: {}, stopWhen: () => true, signal: abort,
+                    messages: [{ role: "system", content: rules }, ...withReviewData(contextMessages, memory + material)],
+                    onAgentStepEnd: ({ usage: u }) => {
+                        usage.push({ inputTokens: u.inputTokens, outputTokens: u.outputTokens,
+                            reasoningTokens: u.outputTokenDetails.reasoningTokens, cacheReadTokens: u.inputTokenDetails.cacheReadTokens });
+                    },
+                });
+                return response.text;
+            }, (label, reviews, done) => {
+                const next = options.review === "swarm" ? "并行评议 " + reviews.length + "/3" : reviews.length ? "红方质询" : "白方提案";
+                updateItem(reviewId, { reviews, text: label + " · " + (done ? reviews.length + " 份意见" : next),
+                    status: done ? "done" : "running", usage: usage.length ? getAgentUsage(usage) : undefined });
+            });
+            signal.throwIfAborted();
+            reviewing = false;
+            data = memory + result.data;
+            system = [workflow, result.instruction].filter(Boolean).join("\n");
+        }
+        if (route) {
+            const reply = await direct(route, system, data, signal);
+            signal.throwIfAborted();
+            const message = { role: "assistant" as const, content: reply.text };
+            history.updateThread(threadId, {
+                items: [...items, { id: nanoid(), role: "assistant", ...reply, status: "done" }],
+                messages: [...messages, message], contextMessages: [...contextMessages, message], contextTokens: undefined,
+            });
+            return;
+        }
+        if (!requestConfig) throw Error("缺少模型配置。");
         failureMessage = "本次回复未完成，请稍后重试，或在渠道设置中检查模型与调用方式。";
+        signal.throwIfAborted();
         const result = await runModelCall<TextAgentResult>({
             capability: "text",
             script: requestConfig.script,
             config: requestConfig,
             tools: await createCanvasTools(projectId, signal),
-            messages: [{ role: "system", content: `${instructions}\n当前项目：${projectId}\n${config.systemPrompt}` }, ...contextMessages],
+            messages: [{ role: "system", content: [instructions, "当前项目：" + projectId, system, config.systemPrompt].filter(Boolean).join("\n") }, ...withReviewData(contextMessages, data)],
             signal,
             contextTokens,
             compactContext: options.compact,
-            onAgentCompacting: (compacting) => agent.setAgentState({ compacting }),
+            onAgentCompacting: (compacting) => publish(compacting),
             onAgentContextCompacted: (compactedMessages, usage) => {
                 signal.throwIfAborted();
                 compacted = true;
                 contextMessages = compactedMessages.slice(1);
+                // Compaction preserves the most recent user turn. Keep only its original text and attachments in storage.
+                const index = contextMessages.findLastIndex((m) => m.role === "user");
+                if (data && original && index >= 0) contextMessages[index] = original;
                 contextTokens = undefined;
                 items = [...items, { id: nanoid(), role: "notice", text: "已总结较早内容，保留最近两轮原文。完整聊天记录仍可查看。", usage: { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, reasoningTokens: usage.outputTokenDetails.reasoningTokens, cacheReadTokens: usage.inputTokenDetails.cacheReadTokens } }];
-                agent.setAgentState({ liveItems: items });
+                publish();
                 history.updateThread(threadId, { items, contextMessages: [...contextMessages], contextTokens });
             },
             onAgentStepStart: () => {
@@ -156,7 +219,7 @@ async function runAgentMessage(projectId: string, threadId: string, options: Age
                 if (event.type === "start-step") {
                     assistantId = nanoid();
                     items = [...items, { id: assistantId, role: "assistant", text: "", status: "running" }];
-                    agent.setAgentState({ liveItems: items });
+                    publish();
                 } else if (event.type === "finish-step") {
                     contextTokens = event.usage.inputTokens !== undefined && event.usage.outputTokens !== undefined ? event.usage.inputTokens + event.usage.outputTokens : undefined;
                     updateItem(assistantId, {
@@ -178,7 +241,7 @@ async function runAgentMessage(projectId: string, threadId: string, options: Age
                     const id = nanoid();
                     toolItemIds.set(event.toolCallId, id);
                     items = [...items, { id, role: "tool", text: "正在操作画布", toolName: event.toolName, status: "running" }];
-                    agent.setAgentState({ liveItems: items });
+                    publish();
                 } else if (event.type === "tool-result") {
                     const failed = (event.output as { ok: boolean }).ok === false;
                     updateItem(toolItemIds.get(event.toolCallId)!, { status: failed ? "failed" : "done", text: failed ? "操作未完成，请检查画布后继续。" : "操作完成" });
@@ -205,6 +268,14 @@ async function runAgentMessage(projectId: string, threadId: string, options: Age
         if (error instanceof Error && error.message === "CHAT_CONTEXT_TOO_RECENT") failureMessage = "最近两轮内容需要保留，目前没有更早的内容可以压缩。请新建对话，或选择上下文容量更大的模型。";
         if (error instanceof Error && error.message === "CHAT_REFERENCE_MISSING") failureMessage = "参考图暂时无法读取，请重新添加图片后发送。";
         if (error instanceof Error && error.message === "TEXT_REASONING_UNSUPPORTED") failureMessage = "当前模型的调用方式不支持所选思考强度，请选择自动或其他档位。";
+        if (error instanceof Error && error.message === "VIDEO_INPUT_UNSUPPORTED") failureMessage = "当前对话协议不接收视频，请切换支持视频输入的 Gemini 原生协议或建立视频参考节点。";
+        if (options.route) failureMessage = (typeof error === "string" ? error : error instanceof Error ? error.message : "") || "本次任务未完成，请核对所选线路。";
+        if (reviewing) {
+            const row = items.find((item) => item.id === reviewId);
+            if (row) updateItem(reviewId, { text: (options.review === "swarm" ? "蜂群" : "红白对抗") + "已中断 · 已收到 " + row.reviews!.length + " 份意见" });
+            if (!options.route && error instanceof Error && !error.message.startsWith("TEXT_")) failureMessage = "评议未完成，请检查模型、网络或额度。";
+            failureMessage += " 已停止本轮协作，没有发起最终执行。";
+        }
         const text = signal.aborted ? "已停止本次回复，已完成的画布操作会保留。" : failureMessage;
         items = items.map((item) => item.status === "running" ? { ...item, status: "failed" } : item);
         items.push({ id: nanoid(), role: "error", text });

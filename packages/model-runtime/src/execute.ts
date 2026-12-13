@@ -1,3 +1,5 @@
+import { getModelErrorMessage } from "./error-message.js";
+export { getModelErrorMessage } from "./error-message.js";
 import axios from "axios";
 import { ModelExecutionError, modelErrorMessages, type ModelErrorCode } from "@infinite-canvas/shared/model-http";
 import type { CallScript, ModelCapability } from "@infinite-canvas/shared/models";
@@ -28,21 +30,12 @@ export type ModelResults = {
     "video-query": { status: "pending" } | { status: "completed"; result: VideoScriptResult } | { status: "failed"; message?: string };
 };
 
-/** 读取服务提供的错误说明；纯文本响应直接作为说明，HTML 错误页不展示。 */
-export function getModelErrorMessage(data: unknown): string | undefined {
-    if (typeof data === "string") return data && !data.startsWith("<") ? data : undefined;
-    if (!data || typeof data !== "object") return undefined;
-    const payload = data as { error?: { message?: unknown } | string; message?: unknown };
-    const message = typeof payload.error === "string" ? payload.error : payload.error?.message ?? payload.message;
-    return typeof message === "string" && message ? message : undefined;
-}
-
 function isAbort(error: unknown) {
     return axios.isCancel(error) || (error instanceof DOMException && error.name === "AbortError");
 }
 
 /** 尽量展示上游原始报错：服务错误说明 > 纯文本响应 > 请求失败原因；都拿不到时才用错误码的固定文案。 */
-export function toModelError(error: unknown, proxied?: ScriptHost["proxied"]) {
+export function toModelError(error: unknown, proxied?: ScriptHost["proxied"], apiKey?: string, lastReason?: string) {
     if (error instanceof ModelExecutionError || isAbort(error)) return error;
     if (axios.isAxiosError(error) && !error.response && error.code === "ERR_NETWORK" && error.config?.url && proxied?.(error.config.url)) return new ModelExecutionError("MODEL_PROXY");
     const response = axios.isAxiosError(error) ? error.response : error instanceof Error ? error.cause as { status?: number; data?: unknown } | undefined : undefined;
@@ -60,7 +53,12 @@ export function toModelError(error: unknown, proxied?: ScriptHost["proxied"]) {
     else if (status === 503) code = "MODEL_BUSY";
     else if (networkCode === "ECONNABORTED" || networkCode === "ETIMEDOUT") code = "MODEL_TIMEOUT";
     else if (axios.isAxiosError(error) && !error.response) code = "MODEL_NETWORK";
-    return new ModelExecutionError(code, getModelErrorMessage(response?.data) ?? (axios.isAxiosError(error) ? error.message : undefined));
+    const reason = getModelErrorMessage(response?.data, apiKey);
+    if (!reason && message === "TEXT_NETWORK_FAILED") code = "MODEL_NETWORK";
+    if (!reason && message === "TEXT_PROXY_FAILED") code = "MODEL_PROXY";
+    const fallback = !response && !axios.isAxiosError(error) && (code === "MODEL_FAILED" || code === "MODEL_RESULT_MISSING") ? lastReason : undefined;
+    const http = status && status >= 400 && !reason ? "HTTP " + status + " · " + modelErrorMessages[code] : undefined;
+    return new ModelExecutionError(code, reason ?? fallback ?? http);
 }
 
 export function assertCallScript(saved: SavedCallScripts, call: ModelRun["call"], capability: ModelCapability) {
@@ -79,6 +77,9 @@ export async function executeModel<A extends ModelAction>(run: ModelRun & { acti
     signal?.throwIfAborted();
     const onDelta = run.onDelta && ((text: string) => { signal?.throwIfAborted(); run.onDelta!(text); });
     let result: unknown;
+    // Scripts may discard the provider's failure reason when normalizing the response.
+    // Keep only a safe explanation for this call, never the model output or full response.
+    let lastReason: string | undefined;
     try {
         result = await runScript({
             ...inputs,
@@ -90,19 +91,28 @@ export async function executeModel<A extends ModelAction>(run: ModelRun & { acti
             signal,
             onDelta,
             onUpstream: run.onUpstream,
+            onResponse(data) {
+                lastReason = data && typeof data === "object" && !Array.isArray(data) ? getModelErrorMessage(data, run.config.apiKey) : undefined;
+            },
             taskId: action === "video-query" ? run.taskId : undefined,
         }, host);
     } catch (error) {
         if (action === "video-query" && axios.isAxiosError(error) && error.response?.status === 200 && error.response.data?.error) {
-            return { status: "failed", message: getModelErrorMessage(error.response.data) } as ModelResults[A];
+            if (error.response.data.review_required) throw new ModelExecutionError("CGER_REVIEW_REQUIRED");
+            return { status: "failed", message: getModelErrorMessage(error.response.data, run.config.apiKey) } as ModelResults[A];
         }
-        throw toModelError(error, host.proxied);
+        throw toModelError(error, host.proxied, run.config.apiKey, lastReason);
     }
     signal?.throwIfAborted();
-    return await normalizeResult(action, result, run, host) as ModelResults[A];
+    try {
+        return await normalizeResult(action, result, run, host, lastReason) as ModelResults[A];
+    } catch (error) {
+        if (error instanceof ModelExecutionError && error.code === "MODEL_RESULT_MISSING" && lastReason) throw new ModelExecutionError(error.code, lastReason);
+        throw error;
+    }
 }
 
-async function normalizeResult(action: ModelAction, result: unknown, run: ModelRun, host: ScriptHost): Promise<ModelResults[ModelAction]> {
+async function normalizeResult(action: ModelAction, result: unknown, run: ModelRun, host: ScriptHost, lastReason?: string): Promise<ModelResults[ModelAction]> {
     if (action === "image") return normalizePluginImages(result);
     if (action === "text") {
         if (typeof result !== "string" || !result) throw new ModelExecutionError("MODEL_RESULT_MISSING");
@@ -126,7 +136,7 @@ async function normalizeResult(action: ModelAction, result: unknown, run: ModelR
     }
     const state = result as { status?: string; result?: unknown };
     if (state?.status === "pending") return { status: "pending" };
-    if (state?.status === "failed") return { status: "failed", message: getModelErrorMessage(state) };
+    if (state?.status === "failed") return { status: "failed", message: getModelErrorMessage(state, run.config.apiKey) ?? lastReason };
     if (state?.status === "completed") return { status: "completed", result: videoPluginResult(state.result) };
     throw new ModelExecutionError("MODEL_RESULT_MISSING");
 }

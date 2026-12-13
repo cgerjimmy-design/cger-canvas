@@ -1,7 +1,9 @@
 import { modelCapabilityLabels } from "@workbench/constant/labels";
-import { CheckIcon, ChevronDownIcon } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { CheckIcon, ChevronDownIcon, Search, X } from "lucide-react";
+import { categories } from "@workbench/lib/cger-catalog";
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 
+import { ModelFamilyTabs, useModelFamilies } from "./model-families";
 import { ModelIcon } from "@workbench/components/model-icon";
 import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@infinite-canvas/plugin-sdk/ui/popover";
@@ -11,6 +13,7 @@ import { findGroupModel, modelOptionLabel, modelOptionName, selectableModelsByCa
 
 type ModelPickerProps = {
     id?: string;
+    groupId?: string;
     config: AiConfig;
     value?: string;
     onChange: (model: string) => void;
@@ -21,7 +24,7 @@ type ModelPickerProps = {
     onMissingConfig?: () => void;
 };
 
-export function ModelPicker({ id, config, value, onChange, capability, className, fullWidth = false, placeholder, onMissingConfig }: ModelPickerProps) {
+export function ModelPicker({ id, groupId, config, value, onChange, capability, className, fullWidth = false, placeholder, onMissingConfig }: ModelPickerProps) {
     const pickerId = useId();
     const triggerRef = useRef<HTMLButtonElement>(null);
     const searchInput = useRef<HTMLInputElement>(null);
@@ -31,11 +34,23 @@ export function ModelPicker({ id, config, value, onChange, capability, className
     const [align, setAlign] = useState<"start" | "end">("start");
     const [search, setSearch] = useState("");
     const [activeIndex, setActiveIndex] = useState(0);
-    const options = useMemo(() => Array.from(new Set([...(config.channelMode === "local" && !capability ? [value] : []), ...selectableModelsByCapability(config, capability)].filter((model): model is string => Boolean(model)))), [capability, config, value]);
-    const keyword = search.toLowerCase();
-    const visibleOptions = useMemo(() => keyword ? options.filter((model) => `${modelOptionName(model)} ${modelProviderLabel(config, model)}`.toLowerCase().includes(keyword)) : options, [config, keyword, options]);
+    const options = useMemo(() => {
+        const values = new Set(selectableModelsByCapability(config, capability));
+        if (config.channelMode === "local" && !capability && value) values.add(value);
+        return [...values].flatMap(id => {
+            const found = findGroupModel(config, id);
+            if (groupId && found?.group.id !== groupId) return [];
+            const provider = found ? `${found.channel.name} · ${found.group.name}` : "";
+            return [{ id, name: modelOptionName(id), provider, catalog: found?.model?.catalog }];
+        });
+    }, [capability, config, groupId, value]);
+    const { visible, tags, counts, family, setFamily } = useModelFamilies(options, search);
     const current = value || "";
-    const selected = current && options.includes(current) ? current : "";
+    const selected = options.some(item => item.id === current) ? current : "";
+    const resetList = () => {
+        setActiveIndex(0);
+        if (list.current) list.current.scrollTop = 0;
+    };
     const pickerPlaceholder = placeholder || "选择模型";
 
     useEffect(() => {
@@ -51,10 +66,11 @@ export function ModelPicker({ id, config, value, onChange, capability, className
         setOpen(false);
     };
     const moveActive = (delta: number) => {
-        if (!visibleOptions.length) return;
-        const next = Math.min(Math.max(activeIndex + delta, 0), visibleOptions.length - 1);
+        if (!visible.length) return;
+        const index = activeIndex < 0 ? visible.findIndex(item => item.id === current) : activeIndex;
+        const next = Math.min(Math.max(index + delta, 0), visible.length - 1);
         setActiveIndex(next);
-        (list.current?.children[next] as HTMLElement | undefined)?.scrollIntoView({ block: "nearest" });
+        (list.current?.querySelectorAll('[role="option"]')[next] as HTMLElement | undefined)?.scrollIntoView({ block: "nearest" });
     };
 
     return (
@@ -65,13 +81,14 @@ export function ModelPicker({ id, config, value, onChange, capability, className
                 if (nextOpen) {
                     window.dispatchEvent(new CustomEvent("model-picker-open", { detail: pickerId }));
                     setSearch("");
-                    setActiveIndex(Math.max(options.indexOf(current), 0));
+                    setFamily("");
+                    setActiveIndex(-1);
                     const rect = triggerRef.current?.getBoundingClientRect();
                     if (rect) {
                         // 打开时确定方向，之后筛选不再触发翻转。
                         const spaceBelow = window.innerHeight - rect.bottom;
-                        const width = Math.max(320, rect.width);
-                        setSide(spaceBelow >= 360 || spaceBelow >= rect.top ? "bottom" : "top");
+                        const width = Math.max(448, rect.width);
+                        setSide(spaceBelow >= 450 || spaceBelow >= rect.top ? "bottom" : "top");
                         setAlign(rect.left + width > window.innerWidth - 12 && rect.right - width >= 12 ? "end" : "start");
                     }
                 }
@@ -81,6 +98,7 @@ export function ModelPicker({ id, config, value, onChange, capability, className
             <PopoverTrigger asChild>
                 <button
                     id={id}
+                    aria-label={groupId ? "CGER 模型" : undefined}
                     ref={triggerRef}
                     type="button"
                     className={cn(
@@ -99,12 +117,12 @@ export function ModelPicker({ id, config, value, onChange, capability, className
             </PopoverTrigger>
             <PopoverContent
                 data-canvas-no-zoom
-                className="z-[1200] max-w-[calc(100vw-24px)] overflow-hidden rounded-md border bg-popover p-0 shadow-md"
-                style={{ width: "max(20rem, var(--radix-popover-trigger-width))" }}
+                className="z-[1200] flex max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border bg-popover p-0 shadow-lg"
+                style={{ width: "max(28rem, var(--radix-popover-trigger-width))" }}
                 align={align}
                 side={side}
                 sideOffset={6}
-                avoidCollisions={false}
+                collisionPadding={10}
                 onOpenAutoFocus={(event) => {
                     event.preventDefault();
                     searchInput.current?.focus();
@@ -112,52 +130,72 @@ export function ModelPicker({ id, config, value, onChange, capability, className
                 onPointerDown={(event) => event.stopPropagation()}
                 onMouseDown={(event) => event.stopPropagation()}
             >
-                <div className="border-b border-border/60 p-1.5">
-                    <Input
-                        ref={searchInput}
-                        value={search}
-                        onChange={(event) => {
-                            setSearch(event.target.value);
-                            setActiveIndex(0);
-                            if (list.current) list.current.scrollTop = 0;
-                        }}
-                        onKeyDown={(event) => {
-                            if (event.key === "ArrowDown") {
-                                event.preventDefault();
-                                moveActive(1);
-                            } else if (event.key === "ArrowUp") {
-                                event.preventDefault();
-                                moveActive(-1);
-                            } else if (event.key === "Enter" && visibleOptions[activeIndex]) {
-                                event.preventDefault();
-                                choose(visibleOptions[activeIndex]);
-                            }
-                        }}
-                        aria-label="搜索模型或渠道"
-                        placeholder="搜索模型或渠道"
-                        className="h-8 border-0 bg-transparent px-2 shadow-none focus-visible:ring-0 dark:bg-transparent"
-                    />
+                <div className="flex shrink-0 flex-col gap-1 border-b border-border/60 p-2">
+                    <div className="flex items-center gap-1 px-2">
+                        <Search className="size-4 shrink-0 text-muted-foreground" />
+                        <Input
+                            ref={searchInput}
+                            value={search}
+                            onChange={(event) => {
+                                setSearch(event.target.value);
+                                resetList();
+                            }}
+                            onKeyDown={(event) => {
+                                if (event.nativeEvent.isComposing) return;
+                                if (event.key === "ArrowDown") {
+                                    event.preventDefault();
+                                    moveActive(1);
+                                } else if (event.key === "ArrowUp") {
+                                    event.preventDefault();
+                                    moveActive(-1);
+                                } else if (event.key === "Enter" && visible[activeIndex]) {
+                                    event.preventDefault();
+                                    choose(visible[activeIndex].id);
+                                }
+                            }}
+                            aria-label="搜索模型或渠道"
+                            placeholder={capability === "video" ? "搜索模型、渠道、按条或按秒" : "搜索模型或渠道"}
+                            className="h-8 border-0 bg-transparent px-2 shadow-none focus-visible:ring-0 dark:bg-transparent"
+                        />
+                        {search && <button type="button" aria-label="清空搜索" className="rounded p-1 text-muted-foreground hover:bg-accent"
+                            onClick={() => { setSearch(""); resetList(); searchInput.current?.focus(); }}><X className="size-4" /></button>}
+                    </div>
+                    <ModelFamilyTabs tags={tags} family={family} onChange={name => {
+                        setFamily(name);
+                        resetList();
+                        searchInput.current?.focus({ preventScroll: true });
+                    }} />
                 </div>
-                <div ref={list} role="listbox" aria-label="模型列表" className="thin-scrollbar max-h-[min(18rem,calc(var(--radix-popover-content-available-height)_-_3rem))] overflow-y-auto overscroll-contain p-1">
-                    {visibleOptions.map((model, index) => (
+                <div ref={list} role="listbox" aria-label="模型列表" className="thin-scrollbar min-h-0 max-h-80 overflow-y-auto overscroll-contain p-1">
+                    {visible.map(({ id: model, name, provider, catalog: info }, index) => {
+                        const bucket = info?.bucket ?? 5;
+                        const heading = (info || counts.size > 1) && (!index || (visible[index-1].catalog?.bucket ?? 5) !== bucket);
+                        return <Fragment key={model}>
+                        {heading && <div className="sticky top-0 z-10 flex items-center gap-2 bg-popover/95 px-2 py-1.5 text-xs font-medium text-muted-foreground backdrop-blur">
+                            {categories[bucket]}<span className="tabular-nums">{counts.get(bucket)}</span>
+                        </div>}
                         <button
-                            key={model}
                             type="button"
                             role="option"
                             aria-selected={model === current}
-                            className={cn("flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-sm outline-none", index === activeIndex ? "bg-accent text-accent-foreground" : "hover:bg-accent hover:text-accent-foreground")}
+                            title={modelOptionLabel(config, model)}
+                            className={cn("flex w-full scroll-mt-8 items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-sm outline-none", (index === activeIndex || (activeIndex < 0 && model === current)) ? "bg-accent text-accent-foreground" : "hover:bg-accent hover:text-accent-foreground")}
                             onMouseEnter={() => setActiveIndex(index)}
                             onClick={() => choose(model)}
                         >
                             <ModelIcon model={model} />
                             <span className="min-w-0 flex-1">
-                                <span className="block truncate">{modelOptionName(model)}</span>
-                                {modelProviderLabel(config, model) ? <span className="block truncate text-xs text-muted-foreground">{modelProviderLabel(config, model)}</span> : null}
+                                <span className="block font-medium [overflow-wrap:anywhere]">{name}</span>
+                                {info?.summary && <span className="block whitespace-normal break-words text-xs leading-5 text-muted-foreground">{info.summary}</span>}
+                                {info?.warning && <span className="block text-xs text-amber-700 dark:text-amber-400">{info.warning}</span>}
+                                {provider && <span className="block truncate text-xs text-muted-foreground">{provider}</span>}
                             </span>
+                            {info && <span className="max-w-32 shrink-0 text-right text-xs font-semibold tabular-nums">{info.fee}</span>}
                             {model === current ? <CheckIcon className="size-4 shrink-0" /> : null}
                         </button>
-                    ))}
-                    {visibleOptions.length ? null : <div className="px-2 py-3 text-sm text-muted-foreground">{options.length ? "没有匹配的模型" : emptyModelLabel(config, capability)}</div>}
+                        </Fragment>;
+                    })}
+                    {visible.length ? null : <div className="px-2 py-3 text-sm text-muted-foreground">{options.length ? "没有匹配的模型" : emptyModelLabel(config, capability)}</div>}
                 </div>
             </PopoverContent>
         </Popover>
@@ -168,9 +206,4 @@ function emptyModelLabel(config: AiConfig, capability?: ModelCapability) {
     const label = capability ? modelCapabilityLabels[capability] : "";
     if (capability && config.models.length) return `请先在渠道里为${label}指定模型`;
     return config.models.length ? `暂无匹配的${label}模型` : "请先到配置里添加渠道和模型";
-}
-
-function modelProviderLabel(config: AiConfig, model: string) {
-    const found = findGroupModel(config, model);
-    return found ? `${found.channel.name}-${found.group.name}` : "";
 }

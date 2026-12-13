@@ -4,12 +4,16 @@ import { useMatch } from "react-router-dom";
 
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@infinite-canvas/plugin-sdk/ui/tooltip";
-import { History, MessageSquare, PanelRightClose, Plug, Plus } from "lucide-react";
+import { MemoryPanel } from "./project-memory";
+import { loadMemory } from "@workbench/stores/use-project-memory";
+import { Bookmark, History, MessageSquare, PanelRightClose, Plug, Plus, Workflow } from "lucide-react";
+import { AgentWorkflow } from "./agent-workflow";
+import { loadWorkflow } from "@workbench/stores/use-agent-workflow";
 import { AgentChat } from "./agent-chat";
 import { AgentHistoryView } from "./agent-history-view";
 import { ConfigExternalAgent } from "@workbench/components/layout/config-external-agent";
 import { AgentPanelTabs } from "./agent-panel-tabs";
-import { useAgentChatStore } from "@workbench/stores/use-agent-chat-store";
+import { savingChat, useAgentChatStore } from "@workbench/stores/use-agent-chat-store";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { CANVAS_AGENT_PANEL_MOTION_MS, useAgentStore } from "@workbench/stores/use-agent-store";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
@@ -20,7 +24,7 @@ const PANEL_MOTION_SECONDS = CANVAS_AGENT_PANEL_MOTION_MS / 1000;
 export function AgentPanel() {
     const projectId = useMatch("/canvas/:id")?.params.id;
     const activeTab = useAgentStore((state) => state.activeTab);
-    const busy = useAgentStore((state) => Boolean(state.runningThreadId));
+    const busy = useAgentChatStore((state) => Boolean(projectId && savingChat(state, projectId)));
     const historyReady = useAgentChatStore((state) => state.ready && !state.storageError);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const width = useAgentStore((state) => state.width);
@@ -28,6 +32,14 @@ export function AgentPanel() {
     const panelOpen = useAgentStore((state) => state.panelOpen);
     const panelClosing = useAgentStore((state) => state.panelClosing);
     const setAgentState = useAgentStore((state) => state.setAgentState);
+    useEffect(() => { if (panelOpen) void loadWorkflow(); }, [panelOpen]);
+    useEffect(() => {
+        if (!projectId) return;
+        void loadMemory(projectId);
+        const reload = () => void loadMemory(projectId, true);
+        window.addEventListener("focus", reload);
+        return () => window.removeEventListener("focus", reload);
+    }, [projectId]);
     // 进入或切换画布时收起助手面板，不在打开画布后自动占住右侧空间。
     useEffect(() => {
         if (useAgentStore.getState().panelOpen) useAgentStore.getState().closePanel();
@@ -69,13 +81,14 @@ export function AgentPanel() {
                 style={{ width, background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text }}
             >
                 <button type="button" className="absolute inset-y-0 left-0 z-40 w-4 -translate-x-1/2 cursor-col-resize" onPointerDown={startResize} aria-label="调整右侧面板宽度" />
-                <AgentPanelTabs value={activeTab} theme={theme} items={[{ value: "chat", label: "聊天", icon: <MessageSquare className="size-4" /> }, { value: "history", label: "历史", icon: <History className="size-4" /> }, { value: "mcp", label: "MCP", icon: <Plug className="size-4" /> }]} onChange={(activeTab) => setAgentState({ activeTab })}
+                <AgentPanelTabs value={activeTab} theme={theme} items={[{ value: "chat", label: "聊天", icon: <MessageSquare className="size-4" /> }, { value: "history", label: "历史", icon: <History className="size-4" /> }, { value: "memory", label: "记忆", icon: <Bookmark className="size-4" /> }, { value: "workflow", label: "工作流", icon: <Workflow className="size-4" /> }, { value: "mcp", label: "MCP", icon: <Plug className="size-4" /> }]} onChange={(activeTab) => setAgentState({ activeTab })}
                     right={<>
                         <PanelHeaderAction label="新对话" disabled={busy || !historyReady} onClick={() => { useAgentChatStore.getState().createThread(projectId); setAgentState({ activeTab: "chat" }); }}><Plus className="size-4" /></PanelHeaderAction>
                         <PanelHeaderAction label="收起面板" onClick={() => useAgentStore.getState().closePanel()}><PanelRightClose className="size-4" /></PanelHeaderAction>
                     </>}
                 />
-                {activeTab === "chat" ? <AgentChat key={projectId} /> : activeTab === "history" ? <AgentHistoryView /> : <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-5"><p className="text-center text-sm font-medium">让 Codex、Claude Code 等 Agent 连接并操作这张画布</p><ConfigExternalAgent /></div>}
+                <div className={activeTab==="chat"?"contents":"hidden"}><AgentChat key={projectId} /></div>
+                {activeTab==="chat"?null:activeTab === "history" ? <AgentHistoryView /> : activeTab === "memory" ? <MemoryPanel key={projectId} project={projectId}/> : activeTab === "workflow" ? <AgentWorkflow /> : <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-5"><p className="text-center text-sm font-medium">让 Codex、Claude Code 等 Agent 连接并操作这张画布</p><ConfigExternalAgent /></div>}
             </motion.aside>
         </motion.div>
     );

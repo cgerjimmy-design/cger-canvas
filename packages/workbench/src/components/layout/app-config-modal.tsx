@@ -18,7 +18,7 @@ import { ConfigChannels } from "./config-channels";
 import { ConfigExternalAgent } from "./config-external-agent";
 import { ConfigLocalProxy } from "./config-local-proxy";
 import { ConfigLocalStorage } from "./config-local-storage";
-import { ConfigObjectStorage } from "./config-object-storage";
+import { ActiveBucketLight, ConfigObjectStorage } from "./config-object-storage";
 import { ConfigPlugins } from "./config-plugins";
 import { ConfigPreferences } from "./config-preferences";
 import { ConfigPromptSources } from "./config-prompt-sources";
@@ -31,7 +31,7 @@ const allTabs: SettingsTab[] = [
     { id: "builtin:plugins", title: "插件", icon: <Puzzle className="size-[18px]" />, page: true, Content: ConfigPlugins },
     { id: "builtin:appearance", title: "外观", icon: <Palette className="size-[18px]" />, Content: ConfigAppearance },
     { id: "builtin:local-proxy", title: "本地代理", icon: <Network className="size-[18px]" />, hidden: network.kind !== "browser", Content: ConfigLocalProxy },
-    { id: "builtin:object-storage", title: "对象存储", icon: <Server className="size-[18px]" />, Content: ConfigObjectStorage },
+    { id: "builtin:object-storage", title: "对象存储", icon: <span className="relative"><Server className="size-[18px]" /><ActiveBucketLight /></span>, Content: ConfigObjectStorage },
     { id: "builtin:preferences", title: "偏好设置", icon: <Settings2 className="size-[18px]" />, Content: ConfigPreferences },
     { id: "builtin:prompt-sources", title: "提示词来源", icon: <MessageSquareText className="size-[18px]" />, Content: ConfigPromptSources },
     { id: "builtin:local-storage", title: "本地存储", icon: <HardDrive className="size-[18px]" />, Content: ConfigLocalStorage },

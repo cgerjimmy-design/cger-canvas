@@ -1,4 +1,4 @@
-import { archiveThreadSchema, chatImageKeys } from "./chat.js";
+import { archiveThreadSchema, chatResources } from "./chat.js";
 import { canvasDocumentSchema, pluginStandaloneWorkSchema, type CanvasNodeData } from "./canvas/schema/canvas.js";
 import { canvasNodeMedia } from "./canvas/ops/archive-resources.js";
 import { extensionIdSchema } from "./plugins.js";
@@ -24,7 +24,7 @@ export function projectMediaResources(doc: { readonly nodes: readonly CanvasNode
 export function referenceCollections(resource: ArchiveResource): string[] {
     if (!archiveResourceSchema.safeParse(resource).success) throw new StorageError("STORAGE_INVALID");
     if (resource.collection === "plugin-files") return ["projects", "works", "plugin:" + resource.owner];
-    if (resource.collection === "media") return ["projects", "library", "videoRecords", "audioRecords"];
+    if (resource.collection === "media") return ["projects", "chats", "library", "videoRecords", "audioRecords"];
     return ["projects", "chats", "library", "imageRecords", "videoRecords"];
 }
 
@@ -50,7 +50,7 @@ export function collectStorageReferences(resource: ArchiveResource, collection: 
             case "chats": {
                 const thread = archiveThreadSchema.parse(value);
                 if (key !== thread.id) throw new StorageError("STORAGE_INVALID");
-                return chatImageKeys(thread).has(resource.key) ? [{ kind: "chat", id: key, projectId: thread.projectId, title: thread.title }] : [];
+                return chatResources(thread).some(matches) ? [{ kind: "chat", id: key, projectId: thread.projectId, title: thread.title }] : [];
             }
             case "library": {
                 if (key !== "state") return [];

@@ -230,3 +230,10 @@
     min-height: 28px;
     overflow-wrap: anywhere;
 }
+.cger-cut .cut-retake{border:1px solid var(--line);border-radius:9px;padding:8px}
+.cut-retake summary{cursor:pointer;font-weight:600}
+.cut-retake p{font-size:11px;line-height:1.55;opacity:.76;margin:8px 0}
+.cut-retake .cut-row{flex-wrap:wrap;margin:6px 0}
+.cut-retake input{min-width:0;flex:1}
+.cut-retake textarea,.cut-retake select{width:100%;min-width:0;background:var(--tile);border:1px solid var(--line);color:inherit;border-radius:6px;padding:6px;margin-bottom:6px}
+.cut-retake textarea{resize:vertical}

@@ -8,11 +8,14 @@
   },
   "dependencies": {
     "@infinite-canvas/shared": "workspace:*",
-    "axios": "^1.16.0",
-    "eventsource-parser": "^3.1.0",
-    "marked": "18.1.0",
+    "ali-oss": "6.23.0",
     "aws4fetch": "^1.0.20",
+    "axios": "^1.16.0",
+    "cos-js-sdk-v5": "1.10.1",
+    "eventsource-parser": "^3.1.0",
     "ipaddr.js": "^2.5.0",
+    "js-md5": "0.8.3",
+    "marked": "18.1.0",
     "mime": "^4.1.1",
     "nanoid": "^5.1.11"
   }

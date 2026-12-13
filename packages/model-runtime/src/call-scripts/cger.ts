@@ -44,10 +44,11 @@ while (id && ["queued", "processing"].includes(state.status)) {
     await utils.sleep((Number(state.poll_after) || 5) * 1000);
     state = await utils.http.get("/images/" + encodeURIComponent(id));
 }
-if (state.error || state.status === "failed") throw new Error("image request failed");
+if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
+if (state.error || state.status === "failed") throw new Error("image request failed", { cause: { data: state } });
 if (state.data?.length) return state.data;
 if (state.url) return [{ url: state.url }];
-throw new Error("image request failed");`),
+throw new Error("MODEL_RESULT_MISSING", { cause: { data: state } });`),
     },
     {
         id: "cger-text", capability: "text", name: "CGER · 文本",
@@ -66,7 +67,8 @@ const data = {
 };
 const result = await utils.http.post("/chat/completions", data, order);
 const answer = result.choices?.[0]?.message?.content;
-if (!answer || result.error) throw new Error("text request failed");
+if (!answer && result.choices?.[0]?.finish_reason === "content_filter") throw new Error("MODEL_FAILED", { cause: { data: { message: "服务返回 content_filter，文本输出被内容过滤器拦截。" } } });
+if (!answer || result.error) throw new Error("text request failed", { cause: { data: result } });
 return answer;`),
     },
     {
@@ -75,10 +77,11 @@ return answer;`),
         source: createCallScriptSource("video", String.raw`const { model, prompt, images, videos, audios, options, taskId, utils } = params;
 if (taskId) {
     const state = await utils.http.get("/videos/" + encodeURIComponent(taskId));
-    if (state.review_required) return { status: "failed", message: "此单待核对，请先在 CGER 查单，避免重复提交。" };
+    if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
     if (state.status === "completed" && state.url) return { status: "completed", result: { url: state.url } };
     if (["queued", "processing"].includes(state.status)) return { status: "pending" };
-    return { status: "failed", message: state.message };
+    if (["failed", "cancelled", "canceled"].includes(state.status)) return { ...state, status: "failed" };
+    throw new Error("MODEL_TASK_PAUSED");
 }
 ${references}
 ${submit}
@@ -122,11 +125,15 @@ try {
     // When a reply was lost, look up the existing order. Never resubmit automatically.
     if (error.code !== "ERR_NETWORK" && ![502, 504].includes(error.response?.status)) throw error;
     try { state = await utils.http.get("/video-receipts", order); }
-    catch { throw new Error("CGER_REVIEW_REQUIRED"); }
+    catch (receiptError) {
+        if (receiptError.response?.data?.status === "failed") throw receiptError;
+        throw new Error("CGER_REVIEW_REQUIRED");
+    }
 }
 if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
 if (state.status === "completed" && state.url) return state.url;
-if (state.status === "failed" || !state.id) throw new Error("MODEL_TASK_FAILED");
+if (state.status === "failed") throw new Error("MODEL_TASK_FAILED", { cause: { data: state } });
+if (!state.id) throw new Error("CGER_REVIEW_REQUIRED");
 return { id: state.id };`),
     },
 ];

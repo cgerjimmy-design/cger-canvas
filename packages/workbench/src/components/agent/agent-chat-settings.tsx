@@ -13,7 +13,7 @@ import { reasoningEffortLabel } from "@workbench/components/text-settings-panel"
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { sendAgentMessage } from "@workbench/services/api/agent-chat";
-import { useAgentChatStore } from "@workbench/stores/use-agent-chat-store";
+import { savingChat, useAgentChatStore } from "@workbench/stores/use-agent-chat-store";
 import { useAgentStore } from "@workbench/stores/use-agent-store";
 import { findGroupModel, updateChannels, useConfigStore } from "@workbench/stores/use-config-store";
 import type { AgentModelSettings, ReasoningEffort } from "@infinite-canvas/shared/model-execution";
@@ -26,11 +26,11 @@ export function AgentChatSettings() {
     const target = findGroupModel(config, config.textModel);
     const settings = target?.model?.agentSettings;
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const busy = useAgentStore((state) => Boolean(state.runningThreadId));
+    const busy = useAgentChatStore((state) => state.runs.has(state.activeThreadIds[projectId]) || Boolean(savingChat(state, projectId)));
     const panelOpen = useAgentStore((state) => state.panelOpen);
     const canCompact = useAgentChatStore((state) => {
         const thread = state.threads.find((thread) => thread.id === state.activeThreadIds[projectId]);
-        return !state.storageError && Boolean(thread && !state.receiving.has(thread.id) && (thread.contextMessages ?? thread.messages).filter((message) => message.role === "user").length > 2);
+        return !state.storageError && Boolean(thread && !thread.items.findLast(item=>item.role==="user")?.lane && !state.receiving.has(thread.id) && (thread.contextMessages ?? thread.messages).filter((message) => message.role === "user").length > 2);
     });
     const update = (patch: Partial<AgentModelSettings>) => {
         const current = useConfigStore.getState().config;

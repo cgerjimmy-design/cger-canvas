@@ -18,7 +18,7 @@ const defaultParams: ImageAngleParams = {
     wideAngle: false,
 };
 
-export function CanvasNodeAngleDialog({ nodeId, scope, dataUrl, loadingPreview, open, onClose, onLoadPreview }: ImageNodeEditorProps) {
+export function CanvasNodeAngleDialog({ nodeId, scope, dataUrl, loadingPreview, open, onClose, onLoadPreview, price }: ImageNodeEditorProps) {
     const [submitting, setSubmitting] = useState(false);
     const [failedPreview, setFailedPreview] = useState<string>();
     const hasPreview = Boolean(dataUrl && dataUrl !== failedPreview);
@@ -74,7 +74,7 @@ export function CanvasNodeAngleDialog({ nodeId, scope, dataUrl, loadingPreview, 
                 </div>
                 <div className="flex justify-end">
                     <Button size="lg" aria-busy={submitting} disabled={submitting} onClick={() => { void confirm(); }}>
-                        {submitting ? <LoaderCircle aria-hidden className="size-4 animate-spin" /> : <WandSparkles className="size-4" />}AI 生成
+                        {submitting ? <LoaderCircle aria-hidden className="size-4 animate-spin" /> : <WandSparkles className="size-4" />}AI 生成<span title={price?.title} className="text-[11px]">{price?.label}</span>
                     </Button>
                 </div>
             </div>

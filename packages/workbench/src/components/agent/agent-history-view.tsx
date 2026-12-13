@@ -6,7 +6,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@infinite-canvas/plugin
 import { CircleAlert, Trash2 } from "lucide-react";
 import dayjs from "dayjs";
 
-import { useAgentChatStore } from "@workbench/stores/use-agent-chat-store";
+import { savingChat, useAgentChatStore } from "@workbench/stores/use-agent-chat-store";
 import { useAgentStore } from "@workbench/stores/use-agent-store";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
@@ -23,7 +23,8 @@ export function AgentHistoryView() {
     const [notice, setNotice] = useState<{ id: string; text: string } | null>(null);
     const [confirmation, setConfirmation] = useState<{ id: string } | null>(null);
     const list = useRef<HTMLDivElement>(null);
-    const busy = useAgentStore((state) => Boolean(state.runningThreadId));
+    const busy = useAgentChatStore((state) => Boolean(savingChat(state, projectId)));
+    const runs = useAgentChatStore((state) => state.runs);
     const panelOpen = useAgentStore((state) => state.panelOpen);
     const items = threads.filter((thread) => thread.projectId === projectId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     if (confirmation && (!panelOpen || !items.some((thread) => thread.id === confirmation.id))) setConfirmation(null);
@@ -35,13 +36,13 @@ export function AgentHistoryView() {
                 const close = () => setConfirmation((current) => current?.id === thread.id && current === confirmation ? null : current);
                 return <div key={thread.id} className="group flex items-center gap-1 rounded-lg px-2 hover:bg-black/5 dark:hover:bg-white/10" style={{ background: thread.id === activeThreadId ? theme.toolbar.activeBg : undefined }}>
                     <button type="button" disabled={disabled || Boolean(deletion)} aria-current={thread.id === activeThreadId} className="min-w-0 flex-1 py-3 text-left disabled:opacity-50" onClick={() => { useAgentChatStore.getState().selectThread(projectId, thread.id); useAgentStore.getState().setAgentState({ activeTab: "chat" }); }}>
-                        <div className="truncate text-sm">{thread.title}</div>
+                        <div className="truncate text-sm">{runs.has(thread.id) ? "回复中 · " : ""}{thread.title}</div>
                         <div className="mt-1 text-xs" style={{ color: theme.node.muted }}>{dayjs(thread.updatedAt).format("YYYY-MM-DD HH:mm:ss")}</div>
                         {deletion || notice?.id === thread.id ? <div role="status" className="mt-1 text-xs">{deletion === "pending" ? "正在删除对话…" : deletion ? "删除未完成，请重试。" : notice?.text}</div> : null}
                     </button>
                     <Popover open={panelOpen && confirmation?.id === thread.id} onOpenChange={(open) => open ? setConfirmation({ id: thread.id }) : close()}>
                         <PopoverTrigger asChild>
-                            <Button type="button" size="icon-sm" variant="ghost" className="agent-panel-action" disabled={disabled || deletion === "pending"} aria-label={`${deletion === "error" ? "重试删除对话" : "删除对话"}：${thread.title}`}><Trash2 className="size-3.5" /></Button>
+                            <Button type="button" size="icon-sm" variant="ghost" className="agent-panel-action" disabled={disabled || runs.has(thread.id) || deletion === "pending"} aria-label={`${deletion === "error" ? "重试删除对话" : "删除对话"}：${thread.title}`}><Trash2 className="size-3.5" /></Button>
                         </PopoverTrigger>
                         <PopoverContent side="top" sideOffset={5} role="alertdialog" aria-label="删除这段对话？" aria-describedby={`history-confirm-${thread.id}`} data-canvas-shortcuts-ignore className="agent-history-confirm generation-workspace-controls workbench-dialog" onCloseAutoFocus={(event) => {
                             const ui = useAgentStore.getState();
@@ -59,7 +60,7 @@ export function AgentHistoryView() {
                             </div>
                             <div className="mt-2 flex justify-end gap-2">
                                 <Button type="button" variant="outline" size="xs" aria-label="取消" onClick={close}>取 消</Button>
-                                <Button type="button" size="xs" aria-label="删除" disabled={disabled || deletion === "pending"} onClick={async () => {
+                                <Button type="button" size="xs" aria-label="删除" disabled={disabled || runs.has(thread.id) || deletion === "pending"} onClick={async () => {
                                     if (useAgentStore.getState().canvasContext?.snapshot.projectId !== projectId) return;
                                     setNotice(null);
                                     try { await useAgentChatStore.getState().deleteThread(thread.id); }

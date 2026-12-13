@@ -21,7 +21,7 @@ const defaultBrushSize = 100;
 const maskOverlayColor = "#2563eb";
 const maskOverlayAlpha = 0.4;
 
-export function CanvasNodeMaskEditDialog({ nodeId, scope, dataUrl, loadingPreview, open, onClose, onLoadPreview }: ImageNodeEditorProps) {
+export function CanvasNodeMaskEditDialog({ nodeId, scope, dataUrl, loadingPreview, open, onClose, onLoadPreview, price }: ImageNodeEditorProps) {
     const maskCanvasRef = useRef<HTMLCanvasElement>(null);
     const previewCanvasRef = useRef<HTMLCanvasElement>(null);
     const imageRef = useRef<HTMLImageElement>(null);
@@ -311,7 +311,7 @@ export function CanvasNodeMaskEditDialog({ nodeId, scope, dataUrl, loadingPrevie
                         <div className="text-sm font-medium opacity-75">修改要求</div>
                         <Textarea
                             aria-label="修改要求"
-                            className="min-h-0 [field-sizing:fixed]"
+                            className="min-h-16 resize-y [field-sizing:fixed]"
                             rows={6}
                             value={prompt}
                             aria-invalid={Boolean(error && !prompt)}
@@ -324,7 +324,7 @@ export function CanvasNodeMaskEditDialog({ nodeId, scope, dataUrl, loadingPrevie
                         {error ? <div className="text-xs font-medium text-[#ef4444]">{error}</div> : null}
                     </div>
 
-                    <div className="mt-auto flex items-center justify-between gap-2">
+                    <div className="mt-auto flex flex-wrap items-center justify-between gap-2">
                         <Button type="button" size="sm" variant="outline" onClick={resetMask}>
                             <RotateCcw className="size-4" />重置
                         </Button>
@@ -333,7 +333,7 @@ export function CanvasNodeMaskEditDialog({ nodeId, scope, dataUrl, loadingPrevie
                                 {submitting === false ? <LoaderCircle className="size-4 animate-spin" /> : <ImagePlus className="size-4" />}导出到画布
                             </Button>
                             <Button type="button" size="sm" aria-busy={submitting === true} disabled={!image || submitting !== null} onClick={() => { void submit(true); }}>
-                                {submitting === true ? <LoaderCircle className="size-4 animate-spin" /> : <WandSparkles className="size-4" />}立刻生成
+                                {submitting === true ? <LoaderCircle className="size-4 animate-spin" /> : <WandSparkles className="size-4" />}立刻生成<span title={price?.title} className="text-[11px]">{price?.label}</span>
                             </Button>
                         </div>
                     </div>

@@ -21,6 +21,7 @@ import { readNodeResource } from "@workbench/lib/canvas/node-registry";
 import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
 import { arrange, fresh, loadAsset, mono, stamp, wav, type Asset, type Clip, type Source } from "./media";
 import { insertMedia, frameAt } from "./nodes";
+import {RetakePanel,readRetake,spliceShot} from "./retake";
 import { renderTimeline } from "./render";
 import { separateVoice } from "./voice";
 import { sendToJianying } from "./jianying";
@@ -152,7 +153,10 @@ export function Timeline({ session, start, close }: Props) {
             const saved = sequence?.clips ?? [];
             const clipsToLoad = saved.slice();
             const list = mediaList(session);
-            const target = list.find((s) => s.id === initial.current.node);
+            const requested=list.find(s=>s.id===initial.current.node);
+            const range=requested&&readRetake(session.getSnapshot().nodes.find(n=>n.id===requested.id)?.metadata?.retake);
+            const previous=range&&saved.find(c=>c.id===range.clip&&c.start<=range.start&&c.end>=range.end&&sequence?.sources.some(s=>s.id===range.source&&identity(s)===c.asset));
+            const target=previous?undefined:requested;
             const additions = (initial.current.append ?? []).map(id=>{
                 const src=list.find(s=>s.id===id && s.kind==="video");
                 if(!src)throw Error("选中视频已发生变化，请重新选片。");
@@ -167,7 +171,7 @@ export function Timeline({ session, start, close }: Props) {
                 pool.set(id, asset);
             }
             signal.throwIfAborted();
-            let current = clipsToLoad[0];
+            let current = previous??clipsToLoad[0];
             if (target) {
                 const id = identity(target),
                     media = pool.get(id)!;
@@ -185,7 +189,7 @@ export function Timeline({ session, start, close }: Props) {
             }
             setClips(clipsToLoad);
             select(current?.id ?? "");
-            setPosition(initial.current.time ?? current?.start ?? 0);
+            setPosition(previous&&range?range.start:initial.current.time ?? current?.start ?? 0);
             setReady(true);
         })()
             .catch((e) => {
@@ -323,6 +327,11 @@ export function Timeline({ session, start, close }: Props) {
     const index = videoTrack.findIndex((p) => p.id === active);
     const within = focus && position >= focus.start - 0.0001 && position <= focus.end;
     const pickText = focus?.media.title;
+    const candidates=useMemo(()=>{
+         const ranges=new Map(session.getSnapshot().nodes.map(n=>[n.id,readRetake(n.metadata?.retake)]));
+         return mediaList(session).filter(s=>s.kind==="video"&&s.id!==focus?.media.id).map(s=>({...s,range:ranges.get(s.id)}))
+    },[session,focus?.media.id,clips]);
+
 
     return (
         <CanvasDialog
@@ -620,6 +629,23 @@ export function Timeline({ session, start, close }: Props) {
                                             >
                                                 尾帧接下一镜
                                             </button>
+                                            <RetakePanel key={[focus.id,focus.start,focus.end].join("/")} piece={focus} choices={candidates} position={position} busy={!!busy}
+                                             prepare={(range,note)=>work("提取选段首尾帧…",async signal=>{
+                                               const first=await frameAt(focus,range.start,signal);
+                                               const last=await frameAt(focus,range.end-Math.min(.001,(range.end-range.start)/2),signal);
+                                               const made=await insertMedia(session,[first,last],focus.media.id,true,signal,{...range,note});
+                                               close(made.id);
+                                             })}
+                                             replace={(start,end,source)=>work("核对替换片段…",async signal=>{
+                                               const key=identity(source);
+                                               const asset=pool.get(key)??await loadAsset(source,signal);
+                                               pool.set(key,asset);
+                                               signal.throwIfAborted();
+                                               if(asset.duration<end-start-1e-6)throw Error("视频短于选段，请缩短选段或使用更长的视频。");
+                                               const {updated,part}=spliceShot(clips,focus,start,end,key);
+                                               edit(updated,part.id);
+                                               tell("已替换选段，前后时间不变。可撤销。");
+                                             })}/>
                                         </>
                                     )}
                                     <button

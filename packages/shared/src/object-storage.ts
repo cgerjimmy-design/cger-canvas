@@ -1,10 +1,11 @@
 import { z } from "zod";
 
-export type ObjectStorageConfig = {
+type BucketConfig = {
     /**
      * S3 兼容上传服务的根地址。
      */
     endpoint: string;
+    securityToken?: string;
     /**
      * 服务要求的签名区域。
      */
@@ -34,8 +35,20 @@ export type ObjectStorageConfig = {
     expiresSeconds?: string;
 };
 
-export const objectStorageConfigSchema: z.ZodType<ObjectStorageConfig> = z.object({
+export type ObjectStorageConfig = BucketConfig & {
+    provider?: "s3" | "oss";
+    alternate?: BucketConfig;
+};
+
+const bucketSchema = z.object({
+    securityToken: z.string().optional(),
     endpoint: z.string(), region: z.string(), bucket: z.string(), accessKeyId: z.string(),
     prefix: z.string().optional(), signedRead: z.boolean().optional(), expiresSeconds: z.string().optional(),
     secretAccessKey: z.string(), publicBaseUrl: z.string(), forcePathStyle: z.boolean(),
+});
+
+
+export const objectStorageConfigSchema: z.ZodType<ObjectStorageConfig> = bucketSchema.extend({
+    provider: z.enum(["s3", "oss"]).optional(),
+    alternate: bucketSchema.optional(),
 });

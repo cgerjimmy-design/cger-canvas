@@ -1,3 +1,5 @@
+/// <reference path="./ali-oss.d.ts" />
+import OSS from "ali-oss";
 import { AwsClient } from "aws4fetch";
 import ipaddr from "ipaddr.js";
 import mime from "mime/lite";
@@ -25,6 +27,12 @@ function rootUrl(value: string) {
     return url;
 }
 
+export function ossEndpoint(region: string) {
+    const location = region.trim().replace(/^oss-/, "");
+    return /^[a-z0-9]+(-[a-z0-9]+)+$/.test(location) && !location.endsWith("-internal")
+        ? "https://oss-" + location + ".aliyuncs.com" : "";
+}
+
 export function storagePaths(storage: ObjectStorageConfig, filename: string) {
     const bucket = storage.bucket.trim();
     const region = storage.region.trim();
@@ -35,6 +43,10 @@ export function storagePaths(storage: ObjectStorageConfig, filename: string) {
     }
     const key = [...prefix, filename].map(encodeURIComponent).join("/");
     const target = rootUrl(storage.endpoint);
+    if (storage.provider === "oss" && (
+        !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket) ||
+        storage.forcePathStyle || target.href !== ossEndpoint(region) + "/"
+    )) throw new Error("SCRIPT_STORAGE_PATH_INVALID");
     if (!storage.forcePathStyle) target.hostname = bucket + "." + target.hostname;
     target.pathname = target.pathname.replace(/\/+$/, "") + "/" + (storage.forcePathStyle ? bucket + "/" : "") + key;
     if (storage.signedRead) {
@@ -48,7 +60,7 @@ export function storagePaths(storage: ObjectStorageConfig, filename: string) {
     return { target, read };
 }
 
-export async function uploadPublicMedia(source: string | Blob, storage: ObjectStorageConfig, toBlob: (source: string | Blob) => Promise<Blob>, mapUrl: (url: string) => string, signal?: AbortSignal) {
+export async function uploadPublicMedia(source: string | Blob, storage: ObjectStorageConfig, toBlob: (source: string | Blob) => Promise<Blob>, mapUrl: (url: string) => string, signal?: AbortSignal, send: (url: string, init: RequestInit) => Promise<Response> = fetch) {
     signal?.throwIfAborted();
     if (typeof source === "string" && isPublicMediaUrl(source)) return source;
     if (!storage.accessKeyId || !storage.secretAccessKey) throw new Error("SCRIPT_STORAGE_REQUIRED");
@@ -56,6 +68,28 @@ export async function uploadPublicMedia(source: string | Blob, storage: ObjectSt
     const extension = blob.type === "audio/mpeg" ? "mp3" : mime.getExtension(blob.type);
     const { target, read } = storagePaths(storage, nanoid() + (extension ? "." + extension : ""));
     try {
+        if (storage.provider === "oss") {
+            const client = new OSS({
+                bucket: storage.bucket.trim(),
+                region: "oss-" + storage.region.trim().replace(/^oss-/, ""),
+                endpoint: storage.endpoint.trim(),
+                accessKeyId: storage.accessKeyId.trim(),
+                accessKeySecret: storage.secretAccessKey.trim(),
+                ...(storage.securityToken?.trim() ? { stsToken: storage.securityToken.trim() } : {}),
+                authorizationV4: true,
+                secure: true,
+            });
+            const key = decodeURIComponent(target.pathname.slice(1));
+            const headers = { "Content-Type": blob.type || "application/octet-stream" };
+            const url = await client.signatureUrlV4("PUT", Number(storage.expiresSeconds) || 3600, { headers }, key);
+            if (new URL(url).origin !== target.origin) throw Error("OSS endpoint mismatch");
+            const response = await send(mapUrl(url), {
+                method: "PUT", headers, body: blob, signal, credentials: "omit", redirect: "error",
+            });
+            if (!response.ok) throw Error("OSS upload failed");
+            if (!storage.signedRead) return read.href;
+            return await client.signatureUrlV4("GET", Number(storage.expiresSeconds), {}, key);
+        }
         const client = new AwsClient({
             accessKeyId: storage.accessKeyId,
             secretAccessKey: storage.secretAccessKey,
@@ -69,7 +103,7 @@ export async function uploadPublicMedia(source: string | Blob, storage: ObjectSt
             body,
             signal,
         });
-        const response = await fetch(mapUrl(signed.url), {
+        const response = await send(mapUrl(signed.url), {
             method: "PUT",
             headers: signed.headers,
             body,

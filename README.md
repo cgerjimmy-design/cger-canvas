@@ -3,19 +3,36 @@
 <h1 align="center">CGER 无限画布</h1>
 <p align="center">把文字、参考图、分镜和视频连成一张可编辑的画布。</p>
 
-## 下载 v1.3.0
+## 下载 v1.4.0
 
 | 平台 | 下载 | 打开方式 |
 | --- | --- | --- |
-| Windows | [安装程序](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-Canvas-Windows-Setup.exe) | 为当前用户创建桌面和开始菜单快捷方式。默认浏览器建议使用新版 Edge 或 Chrome。 |
+| Windows | [安装程序](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-Canvas-Windows-Setup.exe) | x64 桌面应用。请打开桌面「CGER 无限画布」，旧版网页入口保留在开始菜单。 |
 | macOS 15 及以上 | [通用磁盘映像](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-Canvas-macOS-universal.dmg) | 支持 Apple 芯片和 Intel。将应用拖入「应用程序」，再从那里启动。 |
-| 浏览器 | [单文件 HTML](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-Canvas.html) | 保存在固定位置，用新版 Chrome 或 Edge 双击打开。 |
+| 浏览器 | [单文件 HTML](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-Canvas.html) | 用 Chrome 或 Edge 打开。桌面订阅、首次配置跨域请用安装包。 |
 
 [全部安装包与 SHA-256 校验清单](https://github.com/cgerjimmy-design/cger-canvas/releases/latest) · [问题反馈](https://github.com/cgerjimmy-design/cger-canvas/issues)
+
+带更新提醒的版本会在启动及运行期间查询本仓库的 GitHub 正式发布页，只读取公开版本信息。发现新版时，点击顶部「新版本」可查看说明并下载对应安装包，也可以点当前版本号手动检查。不会自动安装。升级前请导出重要画布备份。v1.3.0 及以前的正式版需先从发布页手动升级一次。
 
 Windows 安装包没有发行者签名。Mac 应用采用本地签名，未经 Apple 公证，系统可能阻止打开。遇到拦截可以直接使用 HTML 版。画布本身无需 Node.js，无需启动本地服务器。在线查询与生成需要联网，费用按所选线路计收。
 
 ![CGER 画布库](docs/preview.png)
+
+旧版浏览器数据不会自动合并。Windows 可通过开始菜单「CGER 网页版（原画布数据）」找回旧入口，请使用原浏览器和原用户资料导出项目，再导入桌面版。
+
+## 桌面订阅与分享
+
+- 进入「Agent → 聊天 → 官方订阅」，选择客户端、刷新订阅。Codex 用 ChatGPT 登录，反重力需要官方 agy，MiniMax Code 需登录 Token Plan。豆包需要在官方电脑版连接 cger_canvas 并在本地电脑专用对话接单。Claude 与 DeepSeek 提供桌面转交。
+- 「Agent → MCP」负责让客户端操作画布。Windows 连接 Codex 有检测、确认安装缺失组件和回执。
+- 「配置 → 对象存储」填自己的腾讯云 COS 或阿里云 OSS，测试上传和回读后亮绿灯。点「一键配置跨域」检查分享权限，已有规则不会重复添加。新建规则需要当前桶的跨域读写权限，私有桶仍保持私有。
+
+## 短剧与剪辑
+
+- 「分镜表 → 短剧制作」支持多造型、三视图、服装妆造、专属音色、出场集数和场景多机位。可导入 DOCX、TXT、MD、TSV 或 Fountain 文本，按行拆解。关系提取基于显式句式，勾选确认后才带入同场镜头。
+- 逐镜选造型与机位，按时长预演整组分镜或视频，生成相连的文字、图片和视频节点，支持连戏检查、尾帧接镜、剪辑和节点组合模板。
+- 「剪辑 → 片段局部重拍」选定起止时间，提取首尾帧并建重拍节点。请确认模型支持首尾帧，核对时长和费用后再点生成。出片后在原片段选择候选替换，可撤销。
+- Agent 可按项目整理跨对话进度、查阅原话并选择要引用的内容。新增并行会话、语音入口、图片标注、项目文件夹和更新提示。
 
 ## 第一个镜头
 
@@ -43,17 +60,18 @@ Windows 安装包没有发行者签名。Mac 应用采用本地签名，未经 A
 
 ## 可选的官方桌面客户端连接器
 
-正常使用画布无需安装下列文件。需要从桌面 AI 操作画布时，准备 Node.js 22 或更高版本，只下载自己所用客户端对应的一项。也可在画布中点「MCP」选择客户端。两种方式任选一种。
+正常使用画布无需安装下列文件。桌面安装包内置 Node.js 和 MiniMax Code 运行组件。单独使用下载的连接器时，准备 Node.js 22 或更高版本，只下载自己使用的客户端对应的一项。也可在画布中点「MCP」选择客户端。两种方式任选一种。
 
 | 官方客户端 | Windows | macOS | 完成连接 |
 | --- | --- | --- | --- |
 | Codex | [下载 .cmd](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-codex.cmd) | [下载 .command](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-codex.command) | 安装后重启客户端 |
 | Claude Desktop | [下载 .cmd](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-claude.cmd) | [下载 .command](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-claude.command) | 安装后重启客户端 |
 | Antigravity（反重力） | [下载 .cmd](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-antigravity.cmd) | [下载 .command](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-antigravity.command) | 安装后重启客户端 |
+| MiniMax Code | [下载 .cmd](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-minimax.cmd) | [下载 .command](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-minimax.command) | 安装后重启客户端 |
 | 豆包桌面版 | [下载 .cmd](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-doubao.cmd) | [下载 .command](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-doubao.command) | 在「本地电脑」添加自定义 STDIO 连接器 |
 | DeepSeek Harness | [下载 .cmd](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-deepseek.cmd) | [下载 .command](https://github.com/cgerjimmy-design/cger-canvas/releases/latest/download/CGER-deepseek.command) | 在「插件」的「连接器」中添加 MCP 服务器 |
 
-Windows 运行对应的 `.cmd`。macOS 可在终端输入 `sh` 和空格，再拖入下载的 `.command` 文件并回车。前三种安装器会备份已有配置，遇到同名冲突会停止。豆包和 DeepSeek 的安装器准备命令与参数，请在官方客户端逐项确认。
+Windows 运行对应的 `.cmd`。macOS 可在终端输入 `sh` 和空格，再拖入下载的 `.command` 文件并回车。前四种安装器会备份已有配置，遇到同名冲突会停止。豆包和 DeepSeek 的安装器准备命令与参数，请在官方客户端逐项确认。
 
 打开画布并保持运行。浏览器版还需点「连接 MCP 文件夹」，选择个人目录下的 `CGER-Canvas-MCP`。只向可信客户端开放画布。可先用只读模式列出项目，再授权编辑。提交付费生成前还需要在画布内确认。
 
@@ -68,8 +86,10 @@ pnpm install --frozen-lockfile --ignore-scripts
 pnpm build
 pnpm test
 # 需要 NSIS 3
+node scripts/cger/prepare-runtime.mjs win
 pnpm build:windows
 # 仅 macOS
+node scripts/cger/prepare-runtime.mjs mac
 pnpm build:mac
 ```
 

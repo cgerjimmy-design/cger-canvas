@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src blob:; img-src blob:; connect-src https:; base-uri 'none'; form-action 'none'">
+<title>CGER · 画布分享</title>
+<style>
+:root{color-scheme:dark;--bg:#111215;--panel:#1a1c20;--muted:#a1a6b2;--line:#33363e;--accent:#95c8ff;--fg:#f7f8fa;--soft:#252930}
+*{box-sizing:border-box}body{margin:0;font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--fg);height:100vh;height:100dvh;display:grid;grid-template-rows:60px minmax(0,1fr) 68px}
+button,input{font:inherit}button{background:transparent;border:1px solid transparent;border-radius:9px;padding:7px 12px;color:inherit;cursor:pointer;white-space:nowrap}button:hover{background:var(--soft)}button:disabled{opacity:.34;cursor:default}button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+header,footer,.row{display:flex;align-items:center;gap:10px}header,footer{background:var(--panel);padding:0 22px;border-bottom:1px solid var(--line)}.brand{font-size:16px;font-weight:750;letter-spacing:.06em}.logo{flex-shrink:0}h1{font-size:16px;margin:0 4px 0 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:560}.pill{white-space:nowrap;background:var(--soft);padding:3px 10px;border-radius:6px;font-size:12px;color:var(--muted)}#meta{margin-left:auto;white-space:nowrap;font-size:13px;color:var(--muted)}
+main{display:grid;min-height:0;grid-template-columns:minmax(0,1fr) clamp(300px,29vw,408px)}
+#stage{position:relative;overflow:hidden;touch-action:none;cursor:grab;background-image:radial-gradient(#ffffff1a 1px,transparent 1px);background-size:20px 20px;user-select:none}
+#stage:active{cursor:grabbing}#world{position:absolute;transform-origin:0 0}#wires{position:absolute;overflow:visible;pointer-events:none}path.link{stroke:#666f80;fill:none;stroke-width:2;vector-effect:non-scaling-stroke}path.hot{stroke:var(--accent);stroke-width:3}
+.card{position:absolute;display:flex;flex-direction:column;background:var(--panel);border:2px solid #474c57;box-shadow:0 10px 24px #0002;border-radius:14px;transition:border .15s,opacity .15s;overflow:hidden;cursor:pointer}
+.card.selected{border-color:var(--accent);box-shadow:0 0 0 5px #7db9ff22}.card.faint{opacity:.45}.group{background:#ffffff04;position:absolute;border:2px dashed #ffffff40;color:var(--muted);border-radius:18px;padding:8px 12px;pointer-events:none}.title{font-weight:600;overflow:hidden;text-overflow:ellipsis;padding:10px 14px;white-space:nowrap;flex-shrink:0}.num{color:var(--accent);margin-right:9px;font-variant-numeric:tabular-nums}
+.surface{flex:1;min-height:0;display:grid;place-items:center;overflow:hidden;background:#111318;color:var(--muted)}.surface .copy{padding:12px;align-self:start;justify-self:start;color:var(--fg)}.copy{white-space:pre-wrap;overflow-wrap:anywhere}.surface img,.surface video{width:100%;height:100%;min-height:0;object-fit:contain;pointer-events:none}.surface audio{max-width:100%;pointer-events:none}
+.listen{display:grid;justify-items:center;gap:8px;font-size:13px}.symbol{height:42px;display:flex;align-items:center;justify-content:center}.symbol.video{width:42px;border-radius:50%;background:#9bc4f51f}.symbol.video:after{content:"";border:9px solid transparent;border-left:14px solid var(--accent);margin-left:13px}.symbol.audio{gap:4px}.symbol.audio i{width:3px;background:#9edcc3;border-radius:3px}
+#tools{position:absolute;bottom:16px;left:16px;display:flex;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:3px;box-shadow:0 4px 20px #0002}#tools output{text-align:center;width:56px;font-size:12px}#tools button{padding:6px 10px}
+aside{min-height:0;overflow:auto;border-left:1px solid var(--line);background:var(--panel);padding:22px 20px 40px;overscroll-behavior:contain}h2{font-size:21px;margin:7px 0 12px;line-height:1.35;overflow-wrap:anywhere}h3{font-size:13px;color:var(--muted);font-weight:500;margin:22px 0 8px}p{margin:6px 0}.eyebrow{color:var(--accent);font-size:12px;font-weight:630;letter-spacing:.045em}.note{font-size:13px;color:var(--muted)}
+.entry{display:flex;width:100%;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding:12px 6px;border-radius:0;text-align:left}.entry span:nth-child(2){flex:1;text-overflow:ellipsis;overflow:hidden}.entry small{color:var(--muted)}.media{width:100%;margin:10px 0;background:var(--bg);border-radius:9px;min-height:64px;display:grid;place-items:center;overflow:hidden}.media img,.media video{display:block;max-width:100%;max-height:44vh;object-fit:contain}.media img{cursor:zoom-in}.media audio{width:100%}.note.error{color:#ffa38b;padding:10px}.textblock{padding:12px 14px;border-radius:10px;background:var(--soft);font-size:14px;line-height:1.75}
+footer{gap:14px;border:0;border-top:1px solid var(--line)}footer input{accent-color:var(--accent);min-width:40px;flex:1;cursor:pointer}#count{min-width:64px;font-size:13px;text-align:center;font-variant-numeric:tabular-nums}#next{background:var(--accent);color:#11253f;font-weight:650}#status{position:fixed;inset:0;display:grid;place-items:center;background:var(--bg);z-index:10}#status section{max-width:min(86vw,430px);padding:30px;border:1px solid var(--line);border-radius:18px;background:var(--panel)}[hidden]{display:none!important}dialog{margin:auto;background:var(--panel);border:1px solid var(--line);border-radius:15px;color:var(--fg);padding:10px;max-width:98vw}dialog::backdrop{background:#000c}dialog img{display:block;max-width:94vw;max-height:78vh;object-fit:contain}
+@media(max-width:740px){body{grid-template-rows:48px minmax(0,1fr) 58px}header,footer{padding:0 10px;gap:5px}.brand,#meta{display:none}header .pill{margin-left:auto}h1{font-size:15px}main{grid-template-columns:100%;grid-template-rows:minmax(0,55fr) minmax(0,45fr)}aside{border:0;border-top:1px solid var(--line);padding:14px 16px 30px}#tools{bottom:8px;left:8px}footer button{padding:6px}#count{min-width:43px}.media img,.media video{max-height:30vh}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header><svg class="logo" width="27" height="27" viewBox="0 0 32 32" aria-hidden="true"><path d="M27 10A12 12 0 1 0 27 22" fill="none" stroke="#ff784d" stroke-width="6" stroke-linecap="round"/><path d="M14 10L24 16L14 22Z" fill="#fafafa"/></svg><span class="brand">CGER</span><h1 id="name">画布分享</h1><span class="pill">只读</span><span id="meta"></span></header>
+<main>
+<div id="stage" aria-label="可拖动的画布">
+<div id="world"><svg id="wires" width="1" height="1"></svg></div>
+<div id="tools"><button id="minus" aria-label="缩小">−</button><output id="zoom">100%</output><button id="plus" aria-label="放大">＋</button><button id="fit">适应画布</button></div>
+</div>
+<aside id="detail" aria-label="制作步骤"></aside>
+</main>
+<footer><button id="all">总览</button><button id="prev">上一步</button><input aria-label="制作步骤" id="slider" type="range" min="0" value="0"><output id="count" aria-live="polite"></output><button id="next">下一步</button></footer>
+<div id="status" role="status"><section><span class="eyebrow">CGER · 画布分享</span><h2 id="headline">正在打开画布…</h2><p id="help" class="note"></p><button id="retry" hidden>重新加载</button></section></div>
+<dialog id="enlarge"><button id="close">关闭大图</button><img id="large" alt="查看大图"></dialog>
+<!--CGER_DATA-->
+<script>
+"use strict";
+const $=id=>document.getElementById(id), make=(tag,cls="",text="")=>{const el=document.createElement(tag);el.className=cls;el.textContent=text;return el};
+const bytes=s=>Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")),v=>v.charCodeAt(0));
+const fail=(title,msg,retry=false)=>{$("status").hidden=false;$("headline").textContent=title;$("help").textContent=msg;$("retry").hidden=!retry};
+$("retry").onclick=()=>location.reload();
+const embedded=$("snapshot"), cache=new Map();
+let key;
+if(!embedded)window.addEventListener("hashchange",()=>location.reload());
+async function decrypt(address,tag){
+    const url=new URL(address);
+    if(url.protocol!=="https:"||url.username||url.password||!url.hostname.includes(".")||/(^|\.)(localhost|local|internal|lan|test)$|^\d+\./.test(url.hostname))throw Error();
+    const r=await fetch(url,{credentials:"omit",mode:"cors",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
+    if(!r.ok)throw Error();
+    const data=new Uint8Array(await r.arrayBuffer());
+    return crypto.subtle.decrypt({name:"AES-GCM",iv:data.subarray(0,12),additionalData:new TextEncoder().encode(tag)},key,data.subarray(12));
+}
+async function openPage(){
+    if(embedded)return JSON.parse(embedded.textContent);
+    const parts=location.hash.slice(1).split(".");
+    if(parts.length!==3||parts[0]!=="v1")return;
+    key=await crypto.subtle.importKey("raw",bytes(parts[1]),"AES-GCM",false,["decrypt"]);
+    const manifest=await decrypt(new TextDecoder().decode(bytes(parts[2])),"manifest");
+    return JSON.parse(new TextDecoder().decode(manifest));
+}
+function render(data){
+    const {items,steps,edges,assets}=data;
+    if(data.version!==1||!steps.length||!Array.isArray(items))throw Error();
+    $("name").textContent=data.title||"画布分享";document.title=$("name").textContent+" · CGER";
+    $("meta").textContent=steps.length+" 个步骤  ·  "+edges.length+" 条连线";
+    const names={image:"图片",video:"视频",audio:"音频",text:"文本",group:"分组",other:"扩展节点"};
+    const title=i=>items[i].title||names[items[i].kind]||"节点";
+    const number=new Map(steps.map((n,i)=>[n,i+1])), tag=i=>String(number.get(i)||0).padStart(2,"0");
+    const stage=$("stage"),world=$("world"),detail=$("detail"),cards=[],paths=[];
+    let x=0,y=0,k=1,step=0;
+    async function load(index){
+        const a=assets[index],parts=[];
+        if(!/^(image|video|audio)\/[a-zA-Z0-9.-]+$/.test(a.type))throw Error();
+        for(const [i,c] of a.chunks.entries())parts.push(embedded?bytes($(c).textContent):await decrypt(c,index+":"+i));
+        return URL.createObjectURL(new Blob(parts,{type:a.type}));
+    }
+    function media(el,i,small=false){
+        const type=assets[i].type.split("/")[0],label=names[type];
+        if(small&&type!=="image"){
+            const mark=make("div","symbol "+type);
+            if(type==="audio")for(const v of [9,16,23,14,32,24,14,19,8]){const bar=make("i");bar.style.height=v+"px";mark.append(bar)}
+            const wrap=make("div","listen");wrap.append(mark,make("span","","点击查看"+label));el.append(wrap);return
+        }
+        const begin=async()=>{
+            el.textContent="正在读取"+label+"…";
+            try{
+                if(!cache.has(i))cache.set(i,load(i));
+                const url=await cache.get(i);
+                const view=make(type==="image"?"img":type==="video"?"video":"audio");
+                if(type==="image"){
+                    view.alt="画布图片";
+                    if(!small)view.onclick=()=>{$("large").src=url;$("enlarge").showModal()};
+                }else{view.controls=true;view.playsInline=true;view.preload="metadata"}
+                view.onerror=()=>el.replaceChildren(make("p","note error","浏览器无法解码此素材，请换用支持该格式的浏览器。"));
+                view.src=url;el.replaceChildren(view);
+            }catch{
+                cache.delete(i);
+                el.replaceChildren(make("p","note error","素材不可用，请检查网络、访问权限或链接有效期。"));
+                if(!small){const retry=make("button","","重新读取");retry.onclick=begin;el.append(retry)}
+            }
+        };
+        if(small&&!embedded&&"IntersectionObserver"in window){
+            const obs=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting)){obs.disconnect();begin()}});
+            obs.observe(el);
+        }else begin();
+    }
+    const transform=()=>{world.style.transform="translate("+x+"px,"+y+"px) scale("+k+")";$("zoom").textContent=Math.round(k*100)+"%"};
+    function frame(ids,limit){
+        let l=Infinity,t=Infinity,r=-Infinity,b=-Infinity;
+        for(const i of ids){const n=items[i];l=Math.min(l,n.x);t=Math.min(t,n.y);r=Math.max(r,n.x+n.w);b=Math.max(b,n.y+n.h)}
+        k=Math.min(limit,Math.max(1,stage.clientWidth-60)/Math.max(1,r-l),Math.max(1,stage.clientHeight-95)/Math.max(1,b-t));
+        x=(stage.clientWidth-(r+l)*k)/2;y=(stage.clientHeight-(b+t)*k)/2-16;transform();
+    }
+    const fit=()=>frame(items.keys(),1.35);
+    const zoom=(factor,a=stage.clientWidth/2,b=stage.clientHeight/2)=>{
+        const next=Math.max(Math.min(k,.01),Math.min(6,k*factor));
+        x=a-(a-x)*next/k;y=b-(b-y)*next/k;k=next;transform()
+    };
+    const entry=i=>{
+        const btn=make("button","entry");
+        btn.append(make("span","num",tag(i)),make("span","",title(i)),make("small","",names[items[i].kind]));
+        btn.onclick=()=>show(number.get(i));detail.append(btn)
+    };
+    function show(pos,center=true){
+        if(pos<0||pos>steps.length)return;
+        step=pos;
+        const selected=steps[pos-1], current=items[selected];
+        $("slider").value=pos;$("count").textContent=pos+" / "+steps.length;
+        $("prev").disabled=!pos;$("next").disabled=pos===steps.length;$("next").textContent=pos?"下一步":"看步骤";
+        detail.querySelectorAll("video,audio").forEach(n=>n.pause());detail.replaceChildren();detail.scrollTop=0;
+        const upstream=[],downstream=[];
+        edges.forEach(([a,b],i)=>{
+            paths[i].classList.toggle("hot",selected===a||selected===b);
+            if(b===selected){if(number.has(a))upstream.push(a);else items.forEach((n,j)=>{if(n.group===a&&number.has(j))upstream.push(j)})}
+            if(a===selected&&number.has(b))downstream.push(b)
+        });
+        const nearby=new Set([selected,...upstream,...downstream]);
+        for(const [i,c]of cards.entries())if(c){c.classList.toggle("selected",i===selected);c.classList.toggle("faint",!!pos&&!nearby.has(i));c.setAttribute("aria-pressed",String(i===selected))}
+        if(!pos){
+            detail.append(make("span","eyebrow","创作路径  /  "+steps.length+" 步"),make("h2","","制作过程"),
+                make("p","note",data.cycle?"画布存在循环连线。以下按依赖关系和画布顺序展示，不代表实际时间。":"根据当前节点和连线整理，可逐步查看素材与结果。"));
+            detail.append(make("h3","","步骤目录"));steps.forEach(entry);if(center)fit();return;
+        }
+        if(center)frame([selected],1.6);
+        detail.append(make("span","eyebrow","第 "+tag(selected)+" 步   /   "+names[current.kind]),make("h2","",title(selected)));
+        const addAsset=i=>{const el=make("div","media");detail.append(el);media(el,i)};
+        current.output.forEach(addAsset);
+        if(current.text)detail.append(make("div","textblock copy",current.text));
+        if(!current.text&&!current.output.length)detail.append(make("p","note",current.kind==="text"?"没有公开的正文":"此节点没有可展示的输出"));
+        if(upstream.length){detail.append(make("h3","","来自这些节点"));[...new Set(upstream)].forEach(entry)}
+        if(current.refs.length){detail.append(make("h3","","参考素材"));current.refs.forEach(addAsset)}
+        if(current.prompt)detail.append(make("h3","","提示词"),make("div","textblock copy",current.prompt));
+        if(current.params.length){detail.append(make("h3","","生成参数"));for(const [key,val]of current.params)detail.append(make("p","copy",key+"  ·  "+val))}
+        if(downstream.length){detail.append(make("h3","","用于后续步骤"));downstream.forEach(entry)}
+    }
+    items.forEach((n,i)=>{
+        const group=n.kind==="group",el=make("div",group?"group":"card");
+        for(const [prop,v]of Object.entries({left:n.x,top:n.y,width:n.w,height:n.h}))el.style[prop]=v+"px";
+        if(group){el.textContent=title(i);world.prepend(el);return}
+        el.setAttribute("role","button");el.setAttribute("aria-label",tag(i)+" "+title(i));el.tabIndex=0;
+        const heading=make("div","title");heading.append(make("span","num",tag(i)),document.createTextNode(title(i)));
+        const body=make("div","surface");el.append(heading,body);
+        if(n.output.length)media(body,n.output[0],true);
+        else if(n.text)body.append(make("div","copy",n.text));
+        else body.textContent=names[n.kind];
+        el.onclick=()=>{if(!moved)show(number.get(i),false)};
+        el.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();show(number.get(i))}};
+        cards[i]=el;world.append(el)
+    });
+    for(const [a,b]of edges){
+        const f=items[a],t=items[b],x1=f.x+f.w,y1=f.y+f.h/2,x2=t.x,y2=t.y+t.h/2,dist=Math.max(45,Math.abs(x2-x1)*.48);
+        const path=document.createElementNS("http://www.w3.org/2000/svg","path");
+        path.setAttribute("class","link");path.setAttribute("d","M"+x1+" "+y1+"C"+(x1+dist)+" "+y1+" "+(x2-dist)+" "+y2+" "+x2+" "+y2+"m-11 -6l10 6 -10 6");
+        $("wires").append(path);paths.push(path)
+    }
+    $("slider").max=steps.length;$("slider").oninput=e=>show(Number(e.target.value));
+    $("prev").onclick=()=>show(step-1);$("next").onclick=()=>show(step+1);$("all").onclick=()=>show(0);
+    $("fit").onclick=fit;$("plus").onclick=()=>zoom(1.25);$("minus").onclick=()=>zoom(.8);
+    $("close").onclick=()=>$("enlarge").close();
+    document.onkeydown=e=>{
+        if($("enlarge").open||e.target.tagName==="INPUT")return;
+        if(e.key==="ArrowLeft")show(step-1);if(e.key==="ArrowRight")show(step+1)
+    };
+    let drag,moved=false;
+    stage.onpointerdown=e=>{
+        if(e.target.closest("#tools")||e.button!==0)return;
+        drag={a:e.clientX,b:e.clientY,x,y,id:e.pointerId};moved=false
+    };
+    stage.onpointermove=e=>{
+        if(!drag||drag.id!==e.pointerId)return;
+        const dx=e.clientX-drag.a,dy=e.clientY-drag.b;
+        if(Math.hypot(dx,dy)>4&&!moved){moved=true;stage.setPointerCapture(e.pointerId)}
+        if(moved){x=drag.x+dx;y=drag.y+dy;transform()}
+    };
+    stage.onpointerup=stage.onpointercancel=()=>{drag=null};
+    stage.onwheel=e=>{e.preventDefault();const rect=stage.getBoundingClientRect();zoom(Math.exp(-e.deltaY*.0015),e.clientX-rect.left,e.clientY-rect.top)};
+    // An inline preview can mount before its dialog has a measurable viewport.
+    const layout=()=>{if(stage.clientWidth>60&&stage.clientHeight>95){if(step)frame([steps[step-1]],1.6);else fit()}};
+    if("ResizeObserver" in window)new ResizeObserver(layout).observe(stage);
+    else window.onresize=layout;
+    requestAnimationFrame(layout);
+    $("status").hidden=true;show(0)
+}
+openPage().then(page=>page?render(page):fail("请打开完整的分享链接","在 CGER 画布右上角选择「分享」，复制完整链接。离线文件可直接用浏览器打开。"))
+.catch(()=>fail("无法打开这份画布","请检查链接是否完整、签名是否过期，或请分享者为查看页开放存储桶的跨域 GET 读取。也可以请对方提供离线文件。",true));
+</script>
+</body></html>

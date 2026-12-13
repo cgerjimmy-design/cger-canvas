@@ -652,7 +652,7 @@ test("导演台和同步插件可分别停用，旧实例不能读写文件，�
     const director = { ...pkg, name: "canvas-plugin-director-desk", infiniteCanvas: { ...pkg.infiniteCanvas, id: "director-desk" } };
     const sync = { ...pkg, name: "canvas-plugin-webdav-sync", infiniteCanvas: { ...pkg.infiniteCanvas, id: "webdav-sync" } };
     const studio = 'export default {contributions:[{point:globalThis.pluginTestPoints.panels,id:"director-desk:studio",value:{id:"director-desk:studio",title:"工作室",Content(){return null}}}]}';
-    const { webdavTransport } = await import("../../../plugins/webdav-sync/src/transports/webdav");
+    const { webdavTransport } = await import("./helpers/webdav");
     Object.assign(globalThis, { testWebdavTransport: webdavTransport });
     t.after(() => Reflect.deleteProperty(globalThis, "testWebdavTransport"));
     const syncSource = 'export default {contributions:[{point:globalThis.pluginTestPoints.syncTransports,id:"webdav-sync:transport",value:globalThis.testWebdavTransport}]}';

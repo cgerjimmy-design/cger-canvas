@@ -5,6 +5,7 @@ import { CircleX, Search, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useRef, useState } from "react";
 
+import { ModelFamilyTabs, useModelFamilies } from "../model-families";
 import { ModelIcon } from "@workbench/components/model-icon";
 import styles from "./app-config-modal.module.css";
 
@@ -17,8 +18,8 @@ export function ModelSelectModal({ group, models, trigger, signal, onConfirm, on
     const [selected, setSelected] = useState(() => new Set<string>());
     const [search, setSearch] = useState("");
     const existing = new Set(group.models.map((model) => model.name));
-    const visible = models.filter((name) => name.toLowerCase().includes(search.toLowerCase()));
-    const selectable = visible.filter((name) => !existing.has(name));
+    const { visible, tags, family, setFamily } = useModelFamilies(models.map(name => ({ name })), search);
+    const selectable = visible.map(item => item.name).filter((name) => !existing.has(name));
     const selectedCount = selectable.filter((name) => selected.has(name)).length;
 
     const dismiss = () => {
@@ -63,6 +64,7 @@ export function ModelSelectModal({ group, models, trigger, signal, onConfirm, on
                                 <Input ref={searchInput} aria-label="搜索拉取到的模型" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索模型" />
                                 <button type="button" className={search ? undefined : "invisible"} aria-label="清空搜索" onClick={() => { setSearch(""); searchInput.current?.focus(); }}><CircleX aria-hidden className="size-3" /></button>
                             </div>
+                            <ModelFamilyTabs tags={tags} family={family} onChange={setFamily} />
                             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
                                 <span className="text-xs text-(--channel-secondary)">共 {models.length} 个模型 · 待添加 {selected.size} 个</span>
                                 <div className="flex gap-2">
@@ -70,9 +72,9 @@ export function ModelSelectModal({ group, models, trigger, signal, onConfirm, on
                                     <Button type="button" variant="ghost" size="xs" disabled={!selectedCount} onClick={() => selectVisible(false)}>取消当前列表</Button>
                                 </div>
                             </div>
-                            <div className="min-h-0 overflow-y-auto overscroll-contain">
+                            <div key={family} className="min-h-0 overflow-y-auto overscroll-contain">
                                 {visible.length ? <div className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
-                                    {visible.map((name) => <label key={name} className="flex min-h-6 min-w-0 cursor-pointer items-start gap-2 pr-2 has-disabled:cursor-not-allowed">
+                                    {visible.map(({ name }) => <label key={name} className="flex min-h-6 min-w-0 cursor-pointer items-start gap-2 pr-2 has-disabled:cursor-not-allowed">
                                         <input type="checkbox" className="workbench-checkbox size-4 shrink-0 self-center" checked={existing.has(name) || selected.has(name)} disabled={existing.has(name)} onChange={(event) => toggle(name, event.target.checked)} />
                                         <span className="flex min-w-0 items-start gap-2"><ModelIcon model={name} className="mt-0.5" />
                                             <span className="min-w-0 [overflow-wrap:anywhere]">{name}{existing.has(name) && <span className="ml-2 text-xs text-(--channel-tertiary)">已添加</span>}</span>

@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 export const home = homedir();
@@ -20,19 +20,32 @@ export function atomic(file: string, value: string) {
 }
 
 export function install(client: string, source: string) {
-    const node = process.platform === "darwin" && existsSync("/opt/homebrew/bin/node") ? "/opt/homebrew/bin/node" : process.execPath;
-    const appdata = process.platform === "win32" ? process.env.APPDATA || join(home, "AppData/Roaming") : join(home, "Library/Application Support");
+    const node =
+        process.execPath;
+    const appdata =
+        process.platform === "win32"
+            ? process.env.APPDATA || join(home, "AppData/Roaming")
+            : join(home, "Library/Application Support");
+    const codexHome = process.env.CODEX_HOME || join(home, ".codex");
+    if (client === "codex" && !isAbsolute(codexHome)) throw Error("CODEX_HOME 必须是绝对路径，未写入配置。");
     const configs = new Map([
-        ["codex", join(home, ".codex/config.toml")],
+        ["codex", join(codexHome, "config.toml")],
         ["claude", join(appdata, "Claude/claude_desktop_config.json")],
         ["antigravity", join(home, ".gemini/config/mcp_config.json")],
+        ["minimax", join(home, ".minimax/mcp.json")],
     ]);
     directory(channel);
     directory(join(channel, "inbox"));
     directory(join(channel, "outbox"));
-    const entry = { command: node, args: [source] };
+    const entry =
+        client === "minimax"
+            ? { type: "stdio", command: node, args: [source], enabled: true, description: "CGER 无限画布" }
+            : { command: node, args: [source] };
     if (client === "doubao" || client === "deepseek") {
-        const title = client === "doubao" ? "豆包桌面版 → 本地电脑 → 新建自定义连接器" : "DeepSeek Harness → 插件 → 连接器 → 添加 MCP 服务器";
+        const title =
+            client === "doubao"
+                ? "豆包桌面版 → 插件 · 技能 → 添加 → 新建自定义连接器。保存后在工作任务中选择「本地电脑」。"
+                : "DeepSeek Harness → 插件 → 连接器 → 添加 MCP 服务器";
         const file = join(channel, "cger-connection.json");
         atomic(file, JSON.stringify(entry));
         return [
@@ -47,10 +60,11 @@ export function install(client: string, source: string) {
     const file = configs.get(client);
     if (!file) throw Error("不支持此客户端");
     mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
+    if (client === "minimax" && !lstatSync(join(file, "..")).isDirectory()) throw Error("MiniMax 配置目录异常，未写入。");
     const present = existsSync(file);
     if (present && !lstatSync(file).isFile()) throw Error("配置路径异常，未写入");
     const before = present ? readFileSync(file, "utf8") : "";
-    const same = "已连接，无需重复安装。";
+    const same = "配置已存在，无需重复安装。";
     const conflict = "已有同名连接或配置格式异常，未覆盖。";
     let next: string;
     if (client === "codex") {
@@ -60,9 +74,13 @@ export function install(client: string, source: string) {
             "\nargs = " +
             JSON.stringify(entry.args) +
             "\ntool_timeout_sec = 120\n";
-        if (before.includes(block)) return same;
-        if (/\bcger_canvas\b/.test(before)) throw Error(conflict);
-        next = before + "\n" + block;
+        const normalized = before.replace(/\r\n/g, "\n");
+        const sections = normalized.split(/(?=^[ \t]*\[)/m).map((v) => v.trim());
+        const presentBlocks = sections.filter((v) => /^\[\s*mcp_servers\s*\.\s*["']?cger_canvas["']?\s*\]/.test(v));
+        if (presentBlocks.length === 1 && presentBlocks[0] === block.trim()) return same;
+        if (presentBlocks.length || /^(?!\s*#).*\bcger_canvas\b/m.test(before)) throw Error(conflict);
+        const newline = before.includes("\r\n") ? "\r\n" : "\n";
+        next = before + newline + block.replace(/\n/g, newline);
     } else {
         let obj;
         try {
@@ -76,6 +94,15 @@ export function install(client: string, source: string) {
         if (!servers || typeof servers !== "object" || Array.isArray(servers)) throw Error(conflict);
         if (Object.hasOwn(servers, "cger_canvas")) {
             if (JSON.stringify(servers.cger_canvas) === JSON.stringify(entry)) return same;
+            const previous = servers.cger_canvas;
+            if (
+                client === "minimax" &&
+                previous?.type === "stdio" &&
+                previous.command === node &&
+                JSON.stringify(previous.args) === JSON.stringify(entry.args)
+            ) {
+                return previous.enabled === false ? "已有该连接，请在 MiniMax Code 的插件 → MCP 服务器中启用 cger_canvas。" : same;
+            }
             throw Error(conflict);
         }
         servers.cger_canvas = entry;
@@ -84,5 +111,6 @@ export function install(client: string, source: string) {
     if (present) writeFileSync(file + ".cger-" + Date.now() + ".bak", before, { flag: "wx", mode: 0o600 });
     if (existsSync(file) !== present || (present && readFileSync(file, "utf8") !== before)) throw Error("配置正在修改，已停止。");
     atomic(file, next);
+    if (readFileSync(file, "utf8") !== next) throw Error("配置写入后校验失败，请检查文件权限。");
     return (present ? "已备份并添加" : "已添加") + " cger_canvas。请完整退出并重启对应客户端。";
 }

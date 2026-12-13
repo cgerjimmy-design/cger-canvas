@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
     ArrowDown,
+    PanelsTopLeft,
     ArrowUp,
     Clapperboard,
     CopyPlus,
@@ -19,8 +20,9 @@ import { CanvasDialog } from "../canvas-dialog";
 import { Compare } from "./compare";
 import { addShots, availableMedia, branch, imageToVideo, lastShot, markedRefs, parseShots, shotName, type Media } from "./graph";
 import "./shots.css";
+import { DramaStudio } from "./drama-studio";
 
-type Tab = "list" | "build" | "compare";
+type Tab = "drama" | "list" | "build" | "compare";
 type Params = {
     session: CanvasSession;
     center: () => { x: number; y: number };
@@ -182,6 +184,7 @@ export function Shots({ session, center, start, close, locate, append }: Params)
                         [
                             ["list", ListVideo, "镜头清单"],
                             ["build", Clapperboard, "批量分镜"],
+                            ["drama", PanelsTopLeft, "短剧制作"],
                             ["compare", SplitSquareHorizontal, "素材对比"],
                         ] as const
                     ).map(([id, Icon, title]) => (
@@ -207,6 +210,7 @@ export function Shots({ session, center, start, close, locate, append }: Params)
                         {problem}
                     </div>
                 )}
+                {tab === "drama" && <DramaStudio key={session.projectId} session={session} locate={locate} center={center} append={append} />}
                 {tab === "build" && (
                     <>
                         <div className="sb-build">
@@ -438,7 +442,7 @@ export function Shots({ session, center, start, close, locate, append }: Params)
                         </div>
                     </>
                 )}
-                {tab !== "build" && (
+                {(tab === "list" || tab === "compare") && (
                     <div className="sb-row sb-footer">
                         <span>已选 {ordered.length} 段</span>
                         <div className="sb-queue">

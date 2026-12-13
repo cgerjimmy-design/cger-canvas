@@ -17,7 +17,8 @@ export type HostActionMap = {
     nodeCopyPrompt: [Nodes, void];
     nodeCreateImageReversePrompt: [Nodes, CanvasSnapshot];
     nodeSetImageFreeResize: [Nodes & { freeResize: boolean }, CanvasSnapshot];
-    nodeOpenImageEditor: [Nodes & { tool: "crop" | "split" | "upscale" | "angle" | "mask" }, void];
+    nodeOpenImageEditor: [Nodes & { tool: "crop" | "split" | "upscale" | "angle" | "mask" | "mark" }, void];
+    nodeSaveMarks: [Nodes & {blob:Blob}, CanvasSnapshot];
     nodeCropImage: [Nodes & { crop: ImageCropRect }, CanvasSnapshot];
     nodeSplitImage: [Nodes & { params: ImageSplitParams }, CanvasSnapshot];
     nodeUpscaleImage: [Nodes & { params: ImageUpscaleParams }, CanvasSnapshot];

@@ -1,0 +1,15 @@
+.canvas-top-bar { container-type: inline-size; }
+.canvas-relay { color: var(--color-orange-700); }
+.dark .canvas-relay { color: var(--color-orange-300); }
+@container (max-width: 860px) {
+    .canvas-relay span:first-child { display:none; }
+}
+@container (max-width: 715px) {
+    .canvas-top-tools .canvas-relay {
+        position:absolute;
+        top:100%;
+        right:12px;
+        background:var(--workbench-elevated-panel);
+    }
+    .canvas-top-tools .canvas-relay span:first-child { display:inline; }
+}

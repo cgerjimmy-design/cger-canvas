@@ -67,7 +67,7 @@ private final class MCPFile {
     #else
     private let box = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("CGER-Canvas-MCP")
     #endif
-    private let clients = ["codex":"Codex","claude":"Claude Desktop","antigravity":"Antigravity"]
+    private let clients = ["codex":"Codex","claude":"Claude Desktop","antigravity":"Antigravity","minimax":"MiniMax Code"]
     private var streams = [String:MCPFile]()
     private let extensions:Set<String>=["png","jpg","jpeg","webp","gif","mp4","mov","webm","mp3","wav","m4a","ogg","aac","flac"]
     private var nonce = ""
@@ -88,7 +88,7 @@ private final class MCPFile {
         return reply("验证模式，不写入客户端",nil)
         #else
         guard let helper = Bundle.main.url(forResource:"cger-canvas-mcp",withExtension:"cjs"),
-              let node = ["/opt/homebrew/bin/node","/usr/local/bin/node"].first(where: { fm.isExecutableFile(atPath:$0) })
+              let node = canvasNode
         else { return reply(nil,"请安装 Node.js 22 或更新版后重试。") }
         let alert = NSAlert()
         alert.messageText = "连接 " + name + " 与 CGER 画布？"
@@ -118,7 +118,7 @@ private final class MCPFile {
         do {
             if op == "parameters",let client = body["client"] as? String, ["doubao","deepseek"].contains(client) {
                 guard let helper = Bundle.main.url(forResource:"cger-canvas-mcp",withExtension:"cjs"),
-                      let node = ["/opt/homebrew/bin/node","/usr/local/bin/node"].first(where: { fm.isExecutableFile(atPath:$0) })
+                      let node = canvasNode
                 else { return reply(nil,"请安装 Node.js 22 或更新版后重试。") }
                 return reply(["command":node,"args":[helper.path]],nil)
             }
@@ -187,5 +187,124 @@ private final class MCPFile {
             }
             reply(nil,"无效的请求")
         } catch {reply(nil,"无法访问 MCP 文件夹")}
+    }
+}
+
+// A bookmark stays on this Mac and is never serialized into an exported canvas.
+@MainActor final class ProjectFiles {
+    private let defaults = UserDefaults.standard
+    private let fm = FileManager.default
+    private var streams = [String:MCPFile]()
+    private let formats:Set<String> = ["txt","md","srt","vtt","csv","tsv","json","png","jpg","jpeg","webp","gif","avif","heic","mp4","mov","webm","m4v","wav","m4a","mp3","flac","ogg","aac"]
+    static let structure=[
+        "01-剧本","02-分镜",
+        "03-参考素材/角色","03-参考素材/场景","03-参考素材/道具","03-参考素材/动作视频","03-参考素材/声音参考",
+        "04-生成图片","05-生成视频",
+        "06-音频/对白与人声","06-音频/配乐","06-音频/音效",
+        "07-剪辑/工程","07-剪辑/字幕","08-成片","09-画布备份"
+    ]
+    // Validate the whole tree first. Each mkdir is relative to a pinned directory, with no symlink traversal.
+    func prepare(_ url:URL) throws {
+        let root=Darwin.open(url.path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)
+        guard root>=0 else {throw CocoaError(.fileWriteNoPermission)}
+        defer{Darwin.close(root)}
+        func visit(_ sub:String,_ create:Bool) throws {
+            var dir=dup(root)
+            guard dir>=0 else {throw CocoaError(.fileWriteNoPermission)}
+            defer{Darwin.close(dir)}
+            var walked=[String]()
+            for name in sub.components(separatedBy:"/") {
+                walked.append(name)
+                var next=openat(dir,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)
+                if next<0 && errno==ENOENT {
+                    if !create {return}
+                    if mkdirat(dir,name,0o755)==0 || errno==EEXIST {
+                        next=openat(dir,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)
+                    }
+                }
+                if next<0 {
+                    throw NSError(domain:"CGER.Folder",code:Int(errno),userInfo:[NSLocalizedDescriptionKey:"无法创建「"+walked.joined(separator:"/")+"」。请检查同名文件、链接或写入权限。原内容已保留。"])
+                }
+                Darwin.close(dir);dir=next
+            }
+        }
+        for name in Self.structure {try visit(name,false)}
+        for name in Self.structure {try visit(name,true)}
+    }
+    private func key(_ project:String)->String { "CGERProjectFolder."+project }
+    func root(_ project:String) throws ->URL? {
+        guard let data=defaults.data(forKey:key(project)) else {return nil}
+        var stale=false
+        let url=try URL(resolvingBookmarkData:data,options:[.withoutUI,.withoutMounting],relativeTo:nil,bookmarkDataIsStale:&stale)
+        guard url.isFileURL,try url.resourceValues(forKeys:[.isDirectoryKey]).isDirectory==true else {throw CocoaError(.fileReadNoSuchFile)}
+        if stale {try bind(project,url)}
+        return url.resolvingSymlinksInPath().standardizedFileURL
+    }
+    func bind(_ project:String,_ url:URL) throws {
+        let data=try url.resolvingSymlinksInPath().bookmarkData(options:[],includingResourceValuesForKeys:nil,relativeTo:nil)
+        defaults.set(data,forKey:key(project))
+    }
+    private func child(_ url:URL,_ part:String,_ folder:Bool) throws -> URL {
+        guard !part.isEmpty,!part.hasPrefix("."),!part.contains("/"),!part.contains("\\"),!part.contains(":"),!part.utf8.contains(0) else {throw CocoaError(.fileReadNoPermission)}
+        let file=url.appendingPathComponent(part)
+        let attrs=try file.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey,.isRegularFileKey,.isHiddenKey,.isPackageKey])
+        guard attrs.isSymbolicLink == false,attrs.isHidden != true,attrs.isPackage != true,
+            folder ? attrs.isDirectory==true : (attrs.isRegularFile==true && formats.contains(file.pathExtension.lowercased()))
+            else {throw CocoaError(.fileReadNoPermission)}
+        return file
+    }
+    func handle(_ op:String,_ body:[String:Any],_ project:String) throws ->Any {
+        let id=project+"#"+(body["id"] as? String ?? "")
+        if op=="folderPick" {
+            let panel=NSOpenPanel()
+            panel.title="为此画布选择项目文件夹"
+            panel.prompt="选择并补齐项目目录"
+            panel.message="自动创建剧本、分镜、参考素材、生成图片、生成视频、音频、剪辑、成片和画布备份目录。同名文件夹会复用，文件不会被覆盖。"
+            panel.canChooseFiles=false;panel.canChooseDirectories=true;panel.canCreateDirectories=true
+            panel.allowsMultipleSelection=false
+            guard panel.runModal() == .OK, let url=panel.url else {return false}
+            try prepare(url.resolvingSymlinksInPath())
+            try bind(project,url)
+            return true
+        }
+        if op=="folderForget" {defaults.removeObject(forKey:key(project));return true}
+        if op=="folderAbort" {streams.removeValue(forKey:id);return true}
+        guard let root=try root(project) else {
+            if op=="folderList" {return ["entries":[]] as [String:Any]}
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        if op=="folderPrepare" {try prepare(root);return true}
+        let directory=try (body["parts"] as? [String] ?? []).reduce(root) { try child($0,$1,true) }
+        if op=="folderReveal" {return NSWorkspace.shared.open(directory)}
+        if op=="folderList" {
+            let names=try fm.contentsOfDirectory(atPath:directory.path)
+            let entries:[[String:Any]]=names.filter{!$0.hasPrefix(".")}.sorted{$0.localizedStandardCompare($1) == .orderedAscending}.compactMap{name in
+                let file=directory.appendingPathComponent(name)
+                guard let info=try? file.resourceValues(forKeys:[.isHiddenKey,.isSymbolicLinkKey,.isRegularFileKey,.isDirectoryKey,.isPackageKey,.fileSizeKey,.contentModificationDateKey]),
+                      info.isHidden != true,info.isSymbolicLink == false,info.isPackage != true else {return nil}
+                if info.isDirectory==true {return ["name":name,"folder":true]}
+                guard info.isRegularFile==true,formats.contains(file.pathExtension.lowercased()),let size=info.fileSize,let stamp=info.contentModificationDate else {return nil}
+                return ["name":name,"bytes":size,"modified":Int(stamp.timeIntervalSince1970*1000)]
+            }
+            return ["root":root.path,"entries":entries] as [String:Any]
+        }
+        guard let uuid=body["id"] as? String,UUID(uuidString:uuid) != nil else {throw CocoaError(.fileReadNoPermission)}
+        do {
+            if op=="folderRead" || op=="folderWrite" {
+                guard streams[id]==nil,let size=body["bytes"] as? Int,size>0 else {throw CocoaError(.fileReadCorruptFile)}
+                if op=="folderRead",let name=body["name"] as? String,let stamp=body["modified"] as? Int {
+                    streams[id]=try MCPFile(child(directory,name,false),size,stamp)
+                }else if op=="folderWrite",let ext=body["ext"] as? String,formats.contains(ext){
+                    let name="CGER-"+UUID().uuidString+"."+ext
+                    streams[id]=try MCPFile(directory.appendingPathComponent(name),size,nil)
+                }else {throw CocoaError(.fileReadNoPermission)}
+                return true
+            }
+            guard let f=streams[id] else {throw CocoaError(.fileReadCorruptFile)}
+            if op=="folderNext" {return try f.next()}
+            if op=="folderPut",let data=body["data"] as? String {try f.put(data);return true}
+            if op=="folderFinish" {streams.removeValue(forKey:id);try f.finish();return f.target?.lastPathComponent ?? ""}
+            throw CocoaError(.fileReadNoPermission)
+        }catch{streams.removeValue(forKey:id);throw error}
     }
 }

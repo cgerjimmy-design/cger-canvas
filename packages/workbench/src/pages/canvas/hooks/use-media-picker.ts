@@ -21,8 +21,9 @@ export function registerMediaPicker(session: CanvasSession, reportError: (messag
             signal.throwIfAborted();
             const input = document.createElement("input");
             input.type = "file";
-            input.multiple = true;
-            input.accept = "image/*,video/*,audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav";
+            const music = nodeId && session.getSnapshot().nodes.find(n => n.id === nodeId)?.metadata?.googleMusic;
+            input.multiple = !music;
+            input.accept = music ? ".mp3,.mp4,.wav,.m4a,audio/mpeg,video/mp4" : "image/*,video/*,audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav";
             input.hidden = true;
             const removeInput = () => {
                 input.removeEventListener("change", select);

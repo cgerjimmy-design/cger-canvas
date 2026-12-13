@@ -21,6 +21,11 @@ export function CanvasNodeReferenceBar({ references: labels, nodeId, scope, node
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     useNodeRegistryVersion((state) => state.version);
     const references = connectedNodes.flatMap((sourceNode) => (sourceNode.type === CanvasNodeType.Group ? getGroupResourceNodes(sourceNode.id, nodes, "render", scope) : [sourceNode]).map((node) => ({ node, sourceNodeId: sourceNode.id })));
+    if (!references.length) return (
+        <button type="button" className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-dashed px-2.5 text-xs transition-colors hover:bg-muted" style={{ borderColor:theme.toolbar.border, color:theme.node.muted }} title="从画布选择参考节点" onClick={()=>onStartSelection?.(nodeId)}>
+            <Plus className="size-3.5" />添加参考
+        </button>
+    );
     return (
         <div className="mb-2">
             <div className="mb-1.5 text-[11px] font-medium" style={{ color: theme.node.muted }}>参考内容{labels.length ? " · 输入 @ 引用" : ""}</div>

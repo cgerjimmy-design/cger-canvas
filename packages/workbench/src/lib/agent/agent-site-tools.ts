@@ -32,7 +32,7 @@ export function isSiteTool(name: string): name is SiteToolName {
 
 type SiteToolInput = Record<string, unknown>;
 type SiteToolContext = { canvasSnapshot?: CanvasAgentSnapshot | null; signal?: AbortSignal };
-type GenerationStatusItem = { id: string; source: "canvas" | "image" | "video"; status: GenerationStatus; kind?: string; taskIds?: string[]; title?: string; updatedAt?: string; successCount?: number; failCount?: number; error?: string };
+type GenerationStatusItem = { id: string; source: "canvas" | "image" | "video" | "audio"; status: GenerationStatus; kind?: string; taskIds?: string[]; title?: string; updatedAt?: string; successCount?: number; failCount?: number; error?: string };
 
 export async function runSiteTool(name: SiteToolName, input: SiteToolInput, context: SiteToolContext = {}): Promise<unknown> {
     switch (name) {
@@ -67,7 +67,7 @@ export async function runSiteTool(name: SiteToolName, input: SiteToolInput, cont
                 signal.throwIfAborted();
                 const image = useAgentChatStore.getState().threads.filter((thread) => thread.projectId === projectId).flatMap((thread) => thread.items.flatMap((item) => item.images ?? [])).find((image) => image.storageKey === input.storageKey);
                 if (!image) throw new Error("REFERENCE_IMAGE_MISSING");
-                media = { nodeType: "image", title: image.name, ...fitNodeSize(image.width, image.height), metadata: imageMetadata(image) };
+                media = image.mimeType.startsWith("video/") ? {nodeType:"video",title:image.name,...fitNodeSize(image.width,image.height),metadata:videoMetadata(image)} : { nodeType: "image", title: image.name, ...fitNodeSize(image.width, image.height), metadata: imageMetadata(image) };
             }
             const current = useAgentStore.getState().canvasContext;
             if (current?.applyOps !== original.applyOps || current.snapshot.projectId !== projectId) throw new Error("CANVAS_CHANGED");
@@ -105,7 +105,7 @@ export async function runSiteTool(name: SiteToolName, input: SiteToolInput, cont
 /** 把素材转换为画布新增节点的参数。 */
 function assetNode(asset: Asset) {
     const item = toCanvasAssetInput(asset);
-    if (item.kind === "text") return { nodeType: "text" as const, title: item.title, metadata: { content: item.content, status: "success" } };
+    if (item.kind === "text") return { nodeType: "text" as const, title: item.title, metadata: { content: item.content, status: "success" as const } };
     if (item.kind === "image") return { nodeType: "image" as const, title: item.title, ...fitNodeSize(item.width, item.height), metadata: imageMetadata(item) };
     if (item.kind === "video") return { nodeType: "video" as const, title: item.title, ...fitNodeSize(item.width || 640, item.height || 360, 420, 420), metadata: videoMetadata(item) };
     return { nodeType: "audio" as const, title: item.title, metadata: audioMetadata(item) };
@@ -120,7 +120,7 @@ export async function readViewImage(storageKey: string, signal?: AbortSignal) {
 }
 
 async function getGenerationStatus(input: SiteToolInput, { canvasSnapshot, signal }: SiteToolContext) {
-    const scope = input.scope === "canvas" || input.scope === "image" || input.scope === "video" ? input.scope : "all";
+    const scope = input.scope === "canvas" || input.scope === "image" || input.scope === "video" || input.scope === "audio" ? input.scope : "all";
     const taskId = typeof input.taskId === "string" ? input.taskId : "";
     const nodeIds = new Set(Array.isArray(input.nodeIds) ? input.nodeIds.filter((id): id is string => typeof id === "string") : []);
     const limit = Math.max(1, Math.min(100, Math.floor(Number(input.limit)) || 20));
@@ -139,7 +139,7 @@ async function getGenerationStatus(input: SiteToolInput, { canvasSnapshot, signa
     }
 
     if (includeWorkbench && scope !== "canvas") {
-        const kinds = scope === "all" ? ["image", "video"] as const : [scope] as const;
+        const kinds = scope === "all" ? ["image", "video", "audio"] as const : [scope] as const;
         const records = await Promise.all(kinds.map((kind) => readWorkbenchStatus(kind, taskId || undefined, signal)));
         tasks.push(...records.flat());
     }

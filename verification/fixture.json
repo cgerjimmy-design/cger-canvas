@@ -1,0 +1,1 @@
+{"models": [{"id": "MiniMax-M4", "label": "MiniMax-M4", "primary": true}, {"id": "A", "label": "A"}, {"id": "B", "label": "B"}, {"id": "MiniMax-M3", "label": "MiniMax-M3", "efforts": ["none", "thinking"], "defaultEffort": "none"}], "plan": "MiniMax Token Plan", "windows": []}

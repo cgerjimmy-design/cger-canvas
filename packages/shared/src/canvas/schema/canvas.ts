@@ -63,6 +63,11 @@ export const nodeMetadataSchema = z.object({
     generateAudio: z.string().optional(),
     watermark: z.string().optional(),
     videoMode: z.string().optional(),
+    googleMusic: z.object({
+        voice: z.enum(["auto", "instrumental", "vocal"]).optional(),
+        length: z.enum(["auto", "short", "full"]).optional(),
+        waiting: z.boolean().optional(),
+    }).strict().nullable().optional(),
     audioVoice: z.string().optional(),
     audioFormat: z.string().optional(),
     audioSpeed: z.string().optional(),

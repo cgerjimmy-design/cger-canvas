@@ -9,6 +9,8 @@ allowBuilds:
   pnpm: false
   esbuild: true
   sharp: true
+  protobufjs: false
+  cos-js-sdk-v5: false
 minimumReleaseAgeExclude:
   - '@ai-sdk/anthropic@4.0.90'
   - '@ai-sdk/gateway@4.0.128'

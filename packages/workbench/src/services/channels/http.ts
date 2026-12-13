@@ -22,7 +22,7 @@ export function createHttpChannels(): ChannelAdapter {
                 if (response.ok && Array.isArray(data) && data.every((item) => typeof item === "string")) return data;
                 const code = data?.error?.code;
                 if (code === "STORAGE_UNAVAILABLE" || code === "STORAGE_INVALID") throw new StorageError(code);
-                throw new ModelExecutionError(Object.hasOwn(modelErrorMessages, code) ? code : "MODEL_LIST_FAILED");
+                throw new ModelExecutionError(Object.hasOwn(modelErrorMessages, code) ? code : "MODEL_LIST_FAILED", typeof data?.error?.message === "string" ? data.error.message : undefined);
             } catch (error) {
                 signal?.throwIfAborted();
                 if (error instanceof ModelExecutionError || error instanceof StorageError) throw error;

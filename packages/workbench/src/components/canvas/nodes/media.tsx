@@ -16,7 +16,7 @@ export function MediaContent({ ctx }: CanvasNodeContentProps) {
             <span className="text-[10px] tracking-[0.2em]">生成中</span>
         </div>
     );
-    if (node.metadata?.status === "error") return (
+    if (node.metadata?.status === "error" && !node.metadata.googleMusic) return (
         <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
             <div className="text-xs leading-5 text-red-300">{node.metadata.errorDetails || "生成失败"}</div>
             <button
@@ -41,7 +41,7 @@ export function MediaContent({ ctx }: CanvasNodeContentProps) {
     if (!resource || (resource.kind !== "video" && resource.kind !== "audio") || !(resource.storageKey || resource.url)) return (
         <div className={`flex h-full w-full flex-col items-center justify-center ${video ? "gap-3" : "gap-2"}`} style={{ color: theme.node.placeholder }}>
             {video ? <Video className="size-7 opacity-35" /> : <Music2 className="size-7 opacity-35" />}
-            <span className="text-sm">{video ? "空视频节点" : "空音频节点"}</span>
+            <span className="text-sm">{video ? "空视频节点" : node.metadata?.googleMusic ? (node.metadata.googleMusic.waiting ? "把下载的音乐拖到这里" : "Google 音乐 · Lyria") : "空音频节点"}</span>
         </div>
     );
     const source = { kind: resource.kind, storageKey: resource.storageKey, url: resource.url, signal: resource.signal };
@@ -51,7 +51,7 @@ export function MediaContent({ ctx }: CanvasNodeContentProps) {
         <div className="flex h-full w-full flex-col justify-center gap-3 px-4" style={{ background: theme.node.fill, color: theme.node.text }}>
             <div className="flex min-w-0 items-center gap-2 text-sm opacity-70">
                 <Music2 className="size-4 shrink-0" />
-                <span className="truncate">音频</span>
+                <span className="truncate">{node.metadata?.googleMusic ? "Google 音乐 · Lyria" : "音频"}</span>
             </div>
             <MediaPlayer source={source} read={ctx.media.read} canvas={canvas} className="w-full" />
         </div>

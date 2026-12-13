@@ -1,3 +1,4 @@
+import { type Direction, videoSize } from "./drama";
 import { nanoid } from "nanoid";
 import type { ReadonlyCanvasNode } from "@infinite-canvas/plugin-sdk";
 import type { CanvasDocumentOp } from "@infinite-canvas/shared/canvas/ops/apply";
@@ -61,7 +62,7 @@ export function markedRefs(items: Media[]) {
     const counts = { image: 0, video: 0, audio: 0 };
     return items.map((item) => ({ ...item, nodeId: item.node.id, label: mentionLabel(item.kind, ++counts[item.kind]) }));
 }
-export type Shot = { scene: string; motion: string; seconds: string; line: number; problem?: string };
+export type Shot = { drama?: Direction; scene: string; motion: string; seconds: string; line: number; problem?: string };
 export function parseShots(raw: string, seconds: string) {
     const shots: Shot[] = [];
     for (const [i, line] of raw.split(/\r?\n|\r/).entries()) {
@@ -91,7 +92,7 @@ const commit = (session: CanvasSession, ops: CanvasDocumentOp[], id: string) => 
     session.transact(ops, { source: { kind: "ui" }, selection: { nodeIds: [id], connectionId: null } });
     return id;
 };
-function nextSpace(nodes: Graph["nodes"], center: Position, width: number, height: number) {
+export function nextSpace(nodes: Graph["nodes"], center: Position, width: number, height: number) {
     const left = center.x - width / 2;
     let top = center.y - 120;
     const overlaps = nodes
@@ -108,24 +109,28 @@ export function addShots(session: CanvasSession, center: Position, shots: Shot[]
     if (!shots.length || shots.some((s) => s.problem)) throw Error("请先修正分镜内容。");
     const { nodes } = session.getSnapshot(),
         last = lastShot(nodes);
-    const latest = availableMedia(nodes);
-    if (
-        refs.some(
-            (r) =>
-                !latest.some(
-                    (x) => x.node.id === r.node.id && x.kind === r.kind && x.storageKey === r.storageKey && x.url === r.url,
-                ),
-        )
-    )
-        throw Error("参考素材已发生变化，请重新选择。");
-    const labels = markedRefs(refs),
-        imageRefs = labels.filter((r) => r.kind === "image"),
-        otherRefs = labels.filter((r) => r.kind !== "image");
+    const latest = new Map(availableMedia(nodes).map((m) => [m.key, m]));
+    for (const ref of [...refs, ...shots.flatMap((row) => row.drama?.refs ?? [])]) {
+        const m = latest.get(ref.key);
+        if (!m || m.kind !== ref.kind || m.storageKey !== ref.storageKey || m.url !== ref.url)
+            throw Error("参考素材已发生变化，请重新选择。");
+    }
     const width = ratio === "9:16" ? 162 : ratio === "16:9" ? 512 : 288;
     const { x, y } = nextSpace(nodes, center, 340 + 2 * (width + 108), shots.length * 400 - 112);
     const ops: CanvasDocumentOp[] = [];
-    let first = "";
+    let first = "",
+        previousImage = "";
     for (const [i, shot] of shots.entries()) {
+        const labels = markedRefs(shot.drama?.refs ?? refs);
+        const imageRefs = labels.filter((r) => r.kind === "image");
+        const otherRefs = labels.filter((r) => r.kind !== "image");
+        const previous = shot.drama?.join ? previousImage : "";
+        const direction = bindMentions(
+            [shot.drama?.direction ?? style.trim(), previous && "延续上一镜的人物位置、光向与道具状态 " + formatConfigReference(previous)]
+                .filter(Boolean)
+                .join("\n"),
+            imageRefs,
+        );
         const title = shotName(last + i + 1),
             top = y + i * 400;
         const make = (type: Type, left: number, w: number, label: string, metadata: CanvasNodeData["metadata"]) => {
@@ -138,16 +143,19 @@ export function addShots(session: CanvasSession, center: Position, shots: Shot[]
         const image = make(Type.Image, x + 448, width, "分镜图", {
             size: ratio,
             count: 1,
-            composerContent: bindMentions(style.trim(), imageRefs),
+            composerContent: direction,
         });
         const motion = bindMentions(shot.motion, [{ nodeId: image.id, label: mentionLabel("image", 1) }, ...otherRefs]);
         const video = make(Type.Video, x + 556 + width, width, "视频", {
-            size: ratio === "9:16" ? "720x1280" : ratio === "16:9" ? "1280x720" : "720x720",
+            size: videoSize(ratio),
             seconds: shot.seconds,
             videoMode: "reference",
             composerContent: motion,
+            ...(shot.drama ? { drama: { ...shot.drama.record, image: image.id, text: text.id, previous, direction, motion } } : {}),
         });
         first ||= image.id;
+        if (previous) ops.push(link(previous, image.id));
+        previousImage = image.id;
         ops.push(link(text.id, image.id), link(image.id, video.id));
         for (const ref of labels) ops.push(link(ref.nodeId, ref.kind === "image" ? image.id : video.id));
     }
@@ -179,11 +187,7 @@ export function branch(session: CanvasSession, id: string) {
     while (titles.has(base + " · 版本 " + index)) index++;
     copy.title = base + " · 版本 " + index;
     copy.position = nextSpace(nodes, { x: n.position.x + n.width / 2, y: n.position.y + n.height + 216 }, copy.width, copy.height);
-    return commit(
-        session,
-        [add(copy), ...connections.filter((c) => c.toNodeId === n.id).map((c) => link(c.fromNodeId, copy.id))],
-        copy.id,
-    );
+    return commit(session, [add(copy), ...connections.filter((c) => c.toNodeId === n.id).map((c) => link(c.fromNodeId, copy.id))], copy.id);
 }
 
 export function imageToVideo(session: CanvasSession, media: Media) {

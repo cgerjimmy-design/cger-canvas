@@ -34,11 +34,19 @@ export function CanvasTextSettingsPopover({ config, onConfigChange, count, onCou
             if (!(target instanceof Node) || buttonRef.current?.contains(target) || panelRef.current?.contains(target)) return;
             setOpen(false);
         };
+        const escape = (event: KeyboardEvent) => {
+            if (event.key !== "Escape" || event.isComposing) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(false);
+        };
         syncPosition();
+        window.addEventListener("keydown", escape, true);
         window.addEventListener("resize", syncPosition);
         window.addEventListener("scroll", syncPosition, true);
         window.addEventListener("pointerdown", closeOnOutsidePointer, true);
         return () => {
+            window.removeEventListener("keydown", escape, true);
             window.removeEventListener("resize", syncPosition);
             window.removeEventListener("scroll", syncPosition, true);
             window.removeEventListener("pointerdown", closeOnOutsidePointer, true);

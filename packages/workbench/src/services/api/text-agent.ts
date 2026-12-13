@@ -10,6 +10,7 @@ import type { TextAgentProtocol } from "@infinite-canvas/shared/model-execution"
 import { isChatImageKey } from "@infinite-canvas/shared/chat";
 import type { RunPluginArgs } from "./model-plugin";
 import { compactAgentContext } from "./agent-context";
+import { readMediaBlob } from "@workbench/services/file-storage";
 import { getImageBlob } from "@workbench/services/image-storage";
 
 export type TextAgentSettings = Pick<ConstructorParameters<typeof ToolLoopAgent>[0], "providerOptions" | "maxOutputTokens">;
@@ -132,7 +133,22 @@ export async function runTextAgent(protocol: TextAgentProtocol, args: RunPluginA
         })),
         providerOptions: settings.providerOptions,
     });
-    const result = await agent.stream({ messages: args.messages as ModelMessage[], abortSignal: signal });
+    // Materialize only this turn's video. Historical storage keys never go to the provider.
+    const messages = [...args.messages as ModelMessage[]];
+    for (const [i, message] of messages.entries()) {
+        if (message.role !== "user" || !Array.isArray(message.content)) continue;
+        const content = [];
+        for (const part of message.content) {
+            if (part.type !== "file" || !part.mediaType.startsWith("video/") || typeof part.data !== "string") { content.push(part); continue; }
+            if (i !== messages.length - 1) continue;
+            if (protocol !== "gemini") throw Error("VIDEO_INPUT_UNSUPPORTED");
+            const file = await readMediaBlob(part.data, undefined, {signal});
+            signal?.throwIfAborted();
+            content.push({...part,data:new Uint8Array(await file.arrayBuffer())});
+        }
+        messages[i] = { ...message, content };
+    }
+    const result = await agent.stream({ messages, abortSignal: signal });
     let text = "";
     for await (const event of result.fullStream) {
         if (event.type === "error") throw event.error;

@@ -47,7 +47,7 @@ const NODE_STATUS_SUCCESS = "success" as const;
 const NODE_STATUS_ERROR = "error" as const;
 
 function generationErrorMessage(error: unknown) {
-    console.error("[canvas] node generation", error);
+    console.error("[canvas] node generation", error instanceof ModelExecutionError ? error.code : "PLUGIN_OPERATION_FAILED");
     return error instanceof ModelExecutionError ? error.message : getPluginErrorMessage(error);
 }
 
@@ -196,7 +196,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             const current = session.getSnapshot().nodes.find((node) => node.id === binding.nodeId);
             if (!current || !isWebVideoTaskOwner(projectId, current, binding) || !sameWebVideoTask(current.metadata?.webVideoTask, binding) || generationRequestsRef.current.get(binding.nodeId) !== request) throw new PluginError("PLUGIN_INACTIVE", { cause: error });
             const failed = isVideoTaskFailed(error);
-            const errorDetails = generationErrorMessage(failed ? new ModelExecutionError("MODEL_TASK_FAILED") : error);
+            const errorDetails = generationErrorMessage(error);
             setGenerationNodes((nodes) => nodes.map((node) => node.id === binding.nodeId
                 ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails, webVideoTask: failed ? undefined : binding } } : node));
             throw error;
@@ -351,6 +351,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             const commitCanvas = (ops: CanvasDocumentOp[], nodeIds?: string[]) => commitHostTransaction(commandContext.canvas!, ops, nodeIds ? { selection: { nodeIds, connectionId: null } } : undefined);
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
             if (!sourceNode) throw new PluginError("PLUGIN_NOT_FOUND");
+            if (sourceNode.type === CanvasNodeType.Audio && sourceNode.metadata?.googleMusic) throw new PluginError("CANVAS_MUSIC_MANUAL");
             const definition = getNodeDefinition(sourceNode.type);
             if ((definition?.useBuiltinPanel && definition.useBuiltinPanel.mode !== mode) || sourceNode.type === CanvasNodeType.Group) throw new PluginError("PLUGIN_OPERATION_FAILED");
             const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
@@ -515,8 +516,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                         ),
                     );
                     if (failedReceipt) throw failedReceipt.reason;
-                    if (hasFailure) toast.error(resultAccepted ? "部分图片生成失败" : firstError || "生成失败", workbenchMessageOptions.error);
-                    if (!resultAccepted) throw new PluginError("PLUGIN_OPERATION_FAILED");
+                    if (hasFailure) toast.error(resultAccepted ? "部分图片生成失败 · " + firstError : firstError || "生成失败", workbenchMessageOptions.error);
+                    if (!resultAccepted) throw new ModelExecutionError("MODEL_FAILED", firstError || undefined);
                     return;
                 }
 
@@ -601,7 +602,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 const failedTexts = results.filter((item) => item?.status === NODE_STATUS_ERROR);
                 const firstText = completedTexts[0];
                 if (completedTexts.length <= 1) setExpandedBatchNodeIds((current) => new Set([...current].filter((id) => id !== rootId)));
-                if (failedTexts.length) toast.error(firstText ? "部分文本生成失败" : failedTexts[0]?.errorDetails || "生成失败", workbenchMessageOptions.error);
+                const firstFailure = failedTexts[0]?.errorDetails || "生成失败";
+                if (failedTexts.length) toast.error(firstText ? "部分文本生成失败 · " + firstFailure : firstFailure, workbenchMessageOptions.error);
                 setGenerationNodes((prev) =>
                     prev.map((node) => {
                         if (node.id === rootId) {
@@ -611,17 +613,17 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                                 metadata: {
                                     ...node.metadata,
                                     content: primaryText?.content || "",
-                                    texts: models.tasks ? node.metadata?.texts : completedTexts,
+                                    texts: node.metadata?.texts,
                                     primaryTextId: primaryText?.id,
                                     status: primaryText ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
-                                    errorDetails: primaryText ? undefined : "生成失败",
+                                    errorDetails: primaryText ? undefined : firstFailure,
                                 },
                             };
                         }
                         return node;
                     }),
                 );
-                if (!firstText) throw new PluginError("PLUGIN_OPERATION_FAILED");
+                if (!firstText) throw new ModelExecutionError("MODEL_FAILED", firstFailure);
             } catch (error) {
                 if (webVideoSubmissionId) {
                     releaseWebSubmission(rootId, webVideoSubmissionId);
@@ -642,6 +644,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
     const handleRetryNode = useCallback(
         async (node: CanvasNodeData, commandContext: CommandContext, imageId?: string) => {
             const commitCanvas = (ops: CanvasDocumentOp[]) => commitHostTransaction(commandContext.canvas!, ops);
+            if (node.type === CanvasNodeType.Audio && node.metadata?.googleMusic) throw new PluginError("CANVAS_MUSIC_MANUAL");
             const retryTarget = resolveNodeRetryTarget(projectId, node, imageId, Boolean(models.tasks));
             if (retryTarget.kind === "tasks") {
                 if (generationRequestsRef.current.has(node.id)) throw new PluginError("PLUGIN_INACTIVE");

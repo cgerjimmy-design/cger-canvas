@@ -58,9 +58,10 @@ export function isMonochromeModelIcon(icon: string) {
     return MONOCHROME_ICONS.has(icon);
 }
 
-export const cgerBase = "https://216.167.70.216/v1";
+export const cgerBase = "https://cger.duckdns.org/v1";
+const legacyCger = "https://216.167.70.216/v1";
 export function isCgerUrl(base: string) {
-    return [cgerBase, new URL(cgerBase).origin].includes(base.trim().replace(/\/+$/, ""));
+    return [cgerBase, new URL(cgerBase).origin, legacyCger, new URL(legacyCger).origin].includes(base.trim().replace(/\/+$/, ""));
 }
 
 export function cgerModel(name: string) {

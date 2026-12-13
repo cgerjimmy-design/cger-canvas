@@ -63,6 +63,18 @@ export const useWorkspaceConfigStore = create<WorkspaceConfigStore>((set, get) =
     },
 }));
 
+// Display the new account only once the adapter has acknowledged the switch.
+export async function selectObjectStorage(config: ObjectStorageConfig) {
+    const previous = useWorkspaceConfigStore.getState().objectStorage;
+    await workspaceConfigWrites.flush();
+    if (previous !== useWorkspaceConfigStore.getState().objectStorage) throw Error("配置已变化");
+    await write("object-storage", async () => {
+        await workspaceConfig.update({ kind: "objectStorage", config });
+        if (previous === useWorkspaceConfigStore.getState().objectStorage)
+            useWorkspaceConfigStore.setState({ objectStorage: config });
+    });
+}
+
 export async function loadWorkspaceConfig() {
     const saved = await workspaceConfig.load();
     const initial = structuredClone(defaultWorkspaceConfig.objectStorage);

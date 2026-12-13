@@ -935,6 +935,8 @@ fixtures.push(
             cgerPost("videos", videoDataCger, Object.assign(new Error("network"), { code: "ERR_NETWORK" })),
             { ...cgerGet("video-receipts", { id: "job_aa" }), headers: orderHeaders },
         ], result: { id: "job_aa" } },
+        { name: "保留失败字段和素材编号", input: { taskId: "job_aa" }, steps: [cgerGet("videos/job_aa", { status: "failed", reason: "第 2 张图片无法读取" })], result: { status: "failed", reason: "第 2 张图片无法读取" } },
+        { name: "待核对订单不标记为失败", input: { taskId: "job_aa" }, steps: [cgerGet("videos/job_aa", { status: "processing", review_required: true })], error: /CGER_REVIEW_REQUIRED/ },
         { name: "待查不重提", input: { taskId: "job_aa" }, steps: [cgerGet("videos/job_aa", { status: "processing" })], result: { status: "pending" } },
         { name: "取回结果", input: { taskId: "job_aa" }, steps: [cgerGet("videos/job_aa", { status: "completed", url: videoUrl })], result: { status: "completed", result: { url: videoUrl } } },
         { name: "校验多参最小时长", input: { ...mixed, options: { seconds: "4" } }, steps: [], error: /CGER_BD_SECONDS/ },

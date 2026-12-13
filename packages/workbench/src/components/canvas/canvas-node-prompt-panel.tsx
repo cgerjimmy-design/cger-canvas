@@ -1,4 +1,10 @@
-import { useEffect, useState } from "react";
+import "./prompt-panel.css";
+import { NodeMemory } from "../agent/project-memory";
+import { usePromptResize } from "./prompt-resize";
+import { generationPrice } from "@workbench/lib/canvas/generation-price";
+import { useEffect, useRef, useState } from "react";
+import { CanvasSegments } from "./canvas-segments";
+import { GoogleMusic } from "./google-music";
 import { ArrowUp, LoaderCircle, Maximize2, Square } from "lucide-react";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@infinite-canvas/plugin-sdk/ui/tooltip";
@@ -20,7 +26,7 @@ import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
 import { type CanvasGenerationMode, type CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
 import type { CanvasNodeContext, ReadonlyCanvasNode } from "@infinite-canvas/plugin-sdk";
-import { canvasApply, nodeGenerate, nodeStop } from "@infinite-canvas/plugin-sdk/builtin";
+import { canvasApply, canvasFocusNode, nodeGenerate, nodeStop } from "@infinite-canvas/plugin-sdk/builtin";
 import { hostActions } from "@workbench/lib/canvas/host-actions";
 import { getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
 import { buildNodeMentionReferences } from "@workbench/lib/canvas/canvas-resource-references";
@@ -49,10 +55,16 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
     const nodeConfig = buildNodeConfig(globalConfig, node, mode);
     // 固定宽高比的节点只保留分辨率选择，尺寸统一按该比例换算，一次生成一张。
     const config = fixedRatio ? { ...nodeConfig, size: computeMediaSize(inferMediaScale(nodeConfig.size) === "auto" ? "2k" : inferMediaScale(nodeConfig.size), fixedRatio), count: "1" } : nodeConfig;
+    const price = generationPrice(config);
+    const resize = usePromptResize(() => {
+        if (!ctx.scope.signal.aborted) void ctx.commands.execute(canvasFocusNode, {nodeId: node.id}, {scope:ctx.scope}).catch(()=>{});
+    });
     const hasTextContent = mode === "text" && Boolean(node.metadata?.content);
     const hasImageContent = mode === "image" && Boolean(node.metadata?.storageKey || node.metadata?.content);
     const canUseReferences = mentionReferences.some((reference) => reference.nodeId !== node.id && (mode === "audio" ? reference.kind === "text" : mode !== "text" || reference.kind === "text" || reference.kind === "image"));
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
+    const music = mode === "audio" && node.type === "audio" && node.metadata?.googleMusic;
+    const musicLink = useRef<HTMLAnchorElement>(null);
     const [expanded, setExpanded] = useState(false);
     const report = (error: unknown) => { if (!ctx.scope.signal.aborted) void toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error); };
     const onConfigChange = (nodeId: string, patch: Partial<CanvasNodeData["metadata"]>) => {
@@ -80,6 +92,7 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
     };
 
     const submit = () => {
+        if (music) { musicLink.current?.click(); return; }
         const text = prompt;
         if ((!text && !canUseReferences) || isRunning) return;
         void ctx.commands.execute(nodeGenerate, { nodeId: node.id, mode, prompt: text }, { scope: ctx.scope }).catch((error) => {
@@ -91,42 +104,59 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
         setExpanded(true);
     };
 
-    const promptPlaceholder = ({ "image": "描述要生成的图片内容", "video": "描述要生成的视频内容", "audio": "描述要生成的音频内容", "text": "请输入你想要生成的文本内容", "editImage": "请输入你想要把这张图修改成什么", "editText": "请输入你想要将本段文本修改成什么" } as Record<string, string>)[mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode];
+    const promptPlaceholder = music ? "写下配乐的情绪、乐器和节奏，或用 @ 引用连线文本" : ({ "image": "描述要生成的图片内容", "video": "描述要生成的视频内容", "audio": "描述要生成的音频内容", "text": "请输入你想要生成的文本内容", "editImage": "请输入你想要把这张图修改成什么", "editText": "请输入你想要将本段文本修改成什么" } as Record<string, string>)[mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode];
 
     return (
         <div
             data-canvas-no-zoom
-            className="rounded-2xl border p-3 shadow-2xl backdrop-blur"
-            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+            ref={resize.panel}
+            className="canvas-composer rounded-2xl border p-3 shadow-2xl backdrop-blur"
+            style={{ width: resize.size?.width, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
         >
+            {mode === "audio" && node.type === "audio" && (
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <CanvasSegments compact label="音频来源" value={music ? "music" : "key"}
+                        options={[{ value:"key",label:"渠道 Key" },{ value:"music",label:"Google 音乐",disabled:isRunning || !!node.metadata?.tasks?.length }]}
+                        onChange={value => onConfigChange(node.id, { googleMusic: value === "music" ? {} : null })} />
+                    {music && <span className="text-xs opacity-75">Lyria · Google 订阅</span>}
+                </div>
+            )}
+            <div className="composer-head">
+                <div>
             <CanvasNodeReferenceBar references={mentionReferences} nodeId={node.id} scope={ctx.scope} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} />
+                </div>
+                    <Tooltip><TooltipTrigger asChild>
+                        <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 rounded-full" style={{ color: theme.node.text }} onClick={openExpandedEditor} aria-label="放大编辑"><Maximize2 className="size-3.5" /></Button>
+                    </TooltipTrigger><TooltipContent>放大编辑</TooltipContent></Tooltip>
+                    <CanvasPromptLibrary onSelect={updatePrompt} />
+                    {ctx.scope.projectId && !isRunning && <NodeMemory key={node.id} project={ctx.scope.projectId} prompt={prompt} fill={updatePrompt} />}
+            </div>
+            <div className="composer-entry relative mt-2">
             <CanvasPromptChipInput
                 value={prompt}
                 references={mentionReferences}
                 onChange={updatePrompt}
                 onSubmit={submit}
-                className="thin-scrollbar h-40 w-full cursor-text resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
-                style={{ background: "transparent", color: theme.node.text }}
+                className="thin-scrollbar h-28 max-h-[max(160px,calc(100dvh-180px))] w-full cursor-text rounded-xl py-2 pl-1 pr-8 text-sm leading-5 outline-none"
+                style={{ height:resize.size?.height, background: "transparent", color: theme.node.text }}
                 placeholder={promptPlaceholder + (mentionReferences.length ? "，输入 @ 引用已连素材" : "")}
             />
-
-            <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
-                    <Tooltip><TooltipTrigger asChild>
-                        <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 rounded-full" style={{ color: theme.node.text }} onClick={openExpandedEditor} aria-label="放大编辑"><Maximize2 className="size-3.5" /></Button>
-                    </TooltipTrigger><TooltipContent>放大编辑</TooltipContent></Tooltip>
-                    <CanvasPromptLibrary onSelect={updatePrompt} />
+            {resize.handle}
+            </div>
+            {music ? <GoogleMusic key={node.id} ctx={ctx} settings={music} link={musicLink} prompt={prompt} references={mentionReferences}
+                fill={updatePrompt} change={googleMusic => onConfigChange(node.id, { googleMusic })} /> :
+            <div className="composer-foot">
                     {mode === "image" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
+                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" onMissingConfig={() => openConfigDialog(true)} className="!h-9 !min-w-0 !rounded-xl !px-3 !text-[13px]" />
                             <CanvasImageSettingsPopover
                                 config={config}
                                 fixedRatio={fixedRatio}
                                 placement="topLeft"
-                                buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3"
+                                buttonClassName="!h-9 !max-w-full !justify-start !rounded-xl !px-3 !text-[13px]"
                                 onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })}
                                 onMissingConfig={() => openConfigDialog(true)}
                                 onOpenChange={onImageSettingsOpenChange}
@@ -134,26 +164,27 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
                         </>
                     ) : mode === "video" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
-                            <CanvasVideoSettingsPopover config={config} buttonClassName="!h-10 !max-w-[220px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
+                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" onMissingConfig={() => openConfigDialog(true)} className="!h-9 !min-w-0 !rounded-xl !px-3 !text-[13px]" />
+                            <CanvasVideoSettingsPopover config={config} buttonClassName="!h-9 !max-w-full !justify-start !rounded-xl !px-3 !text-[13px]" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                         </>
                     ) : mode === "audio" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
-                            <CanvasAudioSettingsPopover config={config} buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
+                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" onMissingConfig={() => openConfigDialog(true)} className="!h-9 !min-w-0 !rounded-xl !px-3 !text-[13px]" />
+                            <CanvasAudioSettingsPopover config={config} buttonClassName="!h-9 !max-w-full !justify-start !rounded-xl !px-3 !text-[13px]" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
                         </>
                     ) : (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="text" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
-                            <CanvasTextSettingsPopover config={config} count={node.metadata?.textCount || 1} onConfigChange={(_, value) => onConfigChange(node.id, { reasoningEffort: value })} onCountChange={(textCount) => onConfigChange(node.id, { textCount })} />
+                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="text" onMissingConfig={() => openConfigDialog(true)} className="!h-9 !min-w-0 !rounded-xl !px-3 !text-[13px]" />
+                            <CanvasTextSettingsPopover buttonClassName="!h-9 !max-w-full !rounded-xl !px-3 !text-[13px]" config={config} count={node.metadata?.textCount || 1} onConfigChange={(_, value) => onConfigChange(node.id, { reasoningEffort: value })} onCountChange={(textCount) => onConfigChange(node.id, { textCount })} />
                         </>
                     )}
-                </div>
                 <Button
                     type="button" variant={isRunning ? "destructive" : "default"}
-                    className="h-10 min-w-16 shrink-0 rounded-full px-3"
+                    className="h-9 min-w-20 shrink-0 rounded-xl px-3.5 disabled:opacity-75"
                     disabled={!isRunning && !prompt && !canUseReferences}
                     onClick={() => (isRunning ? void ctx.commands.execute(nodeStop, { nodeId: node.id, confirm: true }, { scope: ctx.scope }).catch(report) : submit())}
+                    title={isRunning ? "停止生成" : price.title}
+                    aria-description={isRunning ? undefined : price.title}
                     aria-label={(isRunning ? "停止生成" : "生成")}
                 >
                     <span className="flex items-center gap-1.5">
@@ -164,11 +195,14 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
                                 <span className="text-xs font-medium">停止</span>
                             </>
                         ) : (
-                            <ArrowUp className="size-4" />
+                            <span className="flex items-center gap-2 text-[13px] font-medium leading-4">
+                                <span className="inline-flex items-center gap-0.5"><ArrowUp className="size-3.5" />生成</span>
+                                <span className="border-l border-current/25 pl-2 text-xs tabular-nums">{price.label}</span>
+                            </span>
                         )}
                     </span>
                 </Button>
-            </div>
+            </div>}
             <CanvasDialog title="编辑提示词" open={expanded} width={760} onClose={() => setExpanded(false)}>
                 <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>
                     <CanvasNodeReferenceBar references={mentionReferences} nodeId={node.id} scope={ctx.scope} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} />
@@ -176,7 +210,7 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
                         value={prompt}
                         references={mentionReferences}
                         onChange={updatePrompt}
-                        className="thin-scrollbar h-[52dvh] min-h-80 w-full cursor-text overflow-y-auto rounded-xl border p-4 text-[15px] leading-6 outline-none"
+                        className="thin-scrollbar h-[52dvh] min-h-32 w-full cursor-text resize-y overflow-y-auto rounded-xl border p-4 text-[15px] leading-6 outline-none"
                         style={{ background: "transparent", borderColor: theme.toolbar.border, color: theme.node.text }}
                         placeholder={promptPlaceholder + (mentionReferences.length ? "，输入 @ 引用已连素材" : "")}
                     />

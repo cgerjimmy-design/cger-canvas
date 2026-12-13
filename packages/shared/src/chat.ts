@@ -18,8 +18,9 @@ type MessagePart = { type: string; data?: unknown; mediaType?: unknown };
 
 export function isChatImageFile(part: MessagePart, known: { has(key: string): boolean }): part is MessagePart & { data: string } {
     if (part.type !== "file" || typeof part.data !== "string") return false;
+    if (known.has(part.data)) return true;
     if (part.data.startsWith("draft-media:") && typeof part.mediaType === "string" && !part.mediaType.startsWith("image/")) return false;
-    return known.has(part.data) || isChatImageKey(part.data);
+    return isChatImageKey(part.data);
 }
 
 export function chatImageKeys(thread: ArchiveThread) {
@@ -38,6 +39,12 @@ export function chatImageKeys(thread: ArchiveThread) {
     return keys;
 }
 
-export function formatChatImagePrompt(prompt: string, images: readonly { storageKey: string; name: string }[]) {
+export function chatResources(thread: ArchiveThread) {
+    const videos = new Set(thread.items.flatMap(item => (item.images ?? []).filter(file => file.mimeType.startsWith("video/")).map(file => file.storageKey)));
+    return Array.from(chatImageKeys(thread), key => ({ key, collection: videos.has(key) ? "media" as const : "images" as const }));
+}
+
+export function formatChatImagePrompt(prompt: string, images: readonly { storageKey: string; name: string; mimeType?: string }[]) {
+    if (images.some(i => i.mimeType?.startsWith("video/"))) return prompt + "\n参考素材：" + JSON.stringify(images.map(({storageKey,name,mimeType})=>({storageKey,name,mimeType})));
     return `${prompt}\n参考图：${JSON.stringify(images.map(({ storageKey, name }) => ({ storageKey, name })))}`;
 }

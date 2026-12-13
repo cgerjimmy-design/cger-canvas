@@ -1,0 +1,62 @@
+/* Only the controls contribute to the preferred width. A long prompt or
+   reference strip must scroll inside the panel rather than stretch the node. */
+[data-node-panel]:has(.canvas-composer) {
+    width: max-content;
+    max-width: calc(var(--canvas-inner-width, 100vw) - 24px);
+}
+.canvas-composer {
+    width: max-content;
+    min-width: min(440px, calc(var(--canvas-inner-width, 100vw) - 24px));
+    max-width: calc(var(--canvas-inner-width, 100vw) - 24px);
+}
+.composer-head,
+.composer-entry {
+    contain: inline-size;
+}
+.composer-head {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.composer-head > :first-child {
+    min-width: 0;
+    flex: 1;
+}
+.composer-head > :first-child > .mb-2 {
+    margin-bottom: 0;
+}
+.composer-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 10px;
+    margin-top: 6px;
+    border-top: 1px solid color-mix(in srgb, currentColor 9%, transparent);
+}
+.composer-foot > button:first-child {
+    min-width: 0;
+    max-width: 100%;
+}
+.composer-foot > span {
+    min-width: 0;
+}
+.composer-foot > span > button {
+    max-width: 100%;
+}
+.composer-foot > button:last-child {
+    margin-left: auto;
+}
+.canvas-composer[data-compact] .composer-foot {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+}
+.canvas-composer[data-compact] .composer-foot > button:first-child {
+    grid-column: 1 / -1;
+    width: 100%;
+}
+.canvas-composer[data-small] .composer-foot {
+    grid-template-columns: minmax(0, 1fr);
+}
+.canvas-composer[data-small] .composer-foot > button:last-child {
+    width: 100%;
+}

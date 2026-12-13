@@ -7,7 +7,8 @@ import { toast } from "sonner";
 
 import { createSettingsWriter } from "@workbench/utils/settings-writer";
 import { channels } from "@workbench/services/channels/runtime";
-import { cgerBase, cgerModel, defaultCallScriptId } from "@workbench/lib/model-utils";
+import { isCatalogEndpoint } from "@workbench/lib/cger-catalog";
+import { cgerBase, cgerModel, isCgerUrl, defaultCallScriptId } from "@workbench/lib/model-utils";
 import { defaultGenerationOptions, normalizeGenerationOptions, type GenerationOptions } from "@workbench/lib/generation-options";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { listCallScripts } from "./use-call-script-store";
@@ -143,7 +144,7 @@ export function resolveModelForCapability(config: AiConfig, currentModel: string
 
 export function selectableModelsByCapability(config: AiConfig, capability?: ModelCapability) {
     if (!capability) return config.models;
-    return config.channels.flatMap((channel) => channel.groups.flatMap((group) => group.models.filter((model) => model.capability === capability).map((model) => encodeGroupModel(group.id, model.name))));
+    return config.channels.flatMap((channel) => channel.groups.flatMap((group) => group.models.filter((model) => !model.unavailable && model.capability === capability).map((model) => encodeGroupModel(group.id, model.name))));
 }
 
 export function getModelConfigIssue(config: AiConfig, value: string, scripts: CallScript[] = listCallScripts(), requestedScriptId?: string) {
@@ -155,7 +156,7 @@ export function getModelConfigIssue(config: AiConfig, value: string, scripts: Ca
     let reason: string;
     if (!value) reason = "modelRequired";
     else if (decoded && !group) reason = "groupUnavailable";
-    else if (!channel || !group || !model) reason = "modelUnavailable";
+    else if (!channel || !group || !model || (model.unavailable && !requestedScriptId)) reason = "modelUnavailable";
     else if (!channel.baseUrl) reason = "baseUrlRequired";
     else if (!group.apiKey && !group.hasApiKey) reason = "apiKeyRequired";
     else if (!scriptId) reason = "scriptRequired";
@@ -236,7 +237,7 @@ export function modelOptionLabel(config: AiConfig, value: string) {
 }
 
 export function modelOptionsFromChannels(channels: ModelChannel[]) {
-    return channels.flatMap((channel) => channel.groups.flatMap((group) => group.models.map((model) => encodeGroupModel(group.id, model.name))));
+    return channels.flatMap((channel) => channel.groups.flatMap((group) => group.models.filter(model => !model.unavailable).map((model) => encodeGroupModel(group.id, model.name))));
 }
 
 export function normalizeModelOptionValue(value: string | undefined, channels: ModelChannel[]) {
@@ -292,6 +293,11 @@ export async function loadChannelConfig() {
     })] : defaultConfig.channels);
     useConfigStore.setState((state) => ({ config: withChannels(state.config, initial.map(createModelChannel)) }));
     if (location.protocol !== "file:") void importChannelFromUrl();
+    else {
+        Object.assign(window, { cgerAddModels: addCgerModels });
+        const { startCatalogSync } = await import("./use-catalog-sync");
+        startCatalogSync();
+    }
 }
 
 /** 地址栏带 baseUrl 与 apiKey 时补齐渠道与分组，读取后立即从地址栏移除；模型由渠道设置面板自动拉取。 */
@@ -324,8 +330,59 @@ async function importChannelFromUrl() {
     useConfigStore.setState({ isConfigOpen: true, configSelection: { tab: "builtin:channels", channelId: channel.id, groupId: group.id }, autoFetchGroupId: apiKey ? group.id : null });
 }
 
+type ImportItem = { name: string; capability: "video" | "image" | "text" };
+
+/** The Mac host resolves IDs against the public catalogue. Never take URLs, scripts or keys from a link. */
+async function addCgerModels(items: ImportItem[]) {
+    const current = useConfigStore.getState().config.channels;
+    const known = current.filter((c) => isCgerUrl(c.baseUrl));
+    const channel = known.find((c) => c.baseUrl === cgerBase) ?? known[0] ?? createModelChannel({ name: "CGER", baseUrl: cgerBase });
+    const selected = useConfigStore.getState().configSelection;
+    const group = channel.groups.find((g) => g.id === selected?.groupId) ?? channel.groups[0] ?? createModelGroup({ name: "个人密钥" });
+    const incoming: ChannelModel[] = items.filter(({ name }) => !group.models.some((model) => model.name === name))
+        .map(({ name, capability }) => ({ name, capability, scriptId: "cger-" + capability }));
+    const label = items.length === 1 ? items[0].name : "全部 " + items.length + " 个开放模型";
+    const migrate = channel.baseUrl !== cgerBase;
+    if (!window.confirm([
+        label,
+        "添加到 " + channel.name + " / " + group.name + "？",
+        "新增 " + incoming.length + " 个，已存在 " + (items.length - incoming.length) + " 个。现有模型和调用方式保持不变。",
+        (migrate ? "此渠道的后续请求改用 " : "服务地址 ") + cgerBase,
+        "链接不含密钥。不会自动生成或扣款。"
+    ].join("\n"))) return false;
+    if (current !== useConfigStore.getState().config.channels) throw Error("渠道已更新，请重试");
+    if (incoming.length || migrate) {
+        const updated = { ...group, models: [...group.models, ...incoming] };
+        const next = { ...channel, baseUrl: cgerBase, groups: channel.groups.length ?
+            channel.groups.map((g) => g.id === group.id ? updated : g) : [updated] };
+        const value = known.length ? current.map((c) => c.id === channel.id ? next : c) : [...current, next];
+        await channelWrites.flush();
+        if (current !== useConfigStore.getState().config.channels) throw Error("渠道已更新，请重试");
+        try {
+            await updateChannels(value);
+        } catch (err) {
+            const latest = await channels.load();
+            useConfigStore.setState((s) => ({ config: withChannels(s.config, latest ?? current) }));
+            throw err;
+        }
+    }
+    useConfigStore.setState({ isConfigOpen: true, configSelection: { tab: "builtin:channels", channelId: channel.id, groupId: group.id } });
+    toast.success((incoming.length ? "已添加 " + incoming.length + " 个模型" : "本组已有所选模型") +
+        (!group.apiKey && !group.hasApiKey ? "，请在画布内填写个人 Key" : "，实际可用范围以密钥权限为准"), workbenchMessageOptions.success);
+    return true;
+}
+
 export function updateChannels(value: ModelChannel[]) {
-    value = value.map(createModelChannel);
+    const before = useConfigStore.getState().config.channels;
+    value = value.map(createModelChannel).map(channel => {
+        if (!isCatalogEndpoint(channel.baseUrl)) return channel;
+        const previous = before.find(c => c.id === channel.id);
+        return { ...channel, groups: channel.groups.map(group => {
+            const old = previous?.groups.find(g => g.id === group.id);
+            if (!old || old.apiKey === group.apiKey) return group;
+            return { ...group, models: group.models.map(m => m.catalog ? { ...m, unavailable: true } : m) };
+        }) };
+    });
     useConfigStore.setState((state) => ({ config: withChannels(state.config, value) }));
     return channelWrites.save(value);
 }

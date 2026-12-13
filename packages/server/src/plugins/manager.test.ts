@@ -55,9 +55,10 @@ test("上传与软件源安装解压到插件目录，同名替换保留启用�
         "dist/client.js": "export default {};", "dist/client.js.files.json": JSON.stringify({ files: ["dist/client.js", "dist/plugin.css"], styles: ["dist/plugin.css"] }),
         "dist/plugin.css": css, "icon.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>', "GUIDE.md": "# 插件教程", "secret.txt": "private",
     });
+    // One tarball per release. A second packing may embed a different timestamp.
+    let bytes = await bundle();
     let origin = "";
-    const registry = createServer(async (req, res) => {
-        const bytes = await bundle();
+    const registry = createServer((req, res) => {
         if (req.url === "/fixture.tgz") { res.end(bytes); return; }
         if (req.url === "/index.json") {
             res.setHeader("content-type", "application/json");
@@ -92,6 +93,7 @@ test("上传与软件源安装解压到插件目录，同名替换保留启用�
     await manager.enable("fixture", false);
     version = "2.0.0";
     css = ".fixture { color: blue }";
+    bytes = await bundle();
     const updated = await manager.install({ name: "canvas-plugin-fixture", version: "latest", host: "1.0.0" });
     assert.equal(updated.enabled, false);
     assert.equal((await manager.list()).length, 1);

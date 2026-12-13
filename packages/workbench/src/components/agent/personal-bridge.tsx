@@ -1,5 +1,6 @@
 import { installer } from "./connector.mjs";
-import { useEffect, useState } from "react";
+import { hasHost, post } from "../canvas/work/bridge";
+import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Plus, FolderOpen, PlugZap, Download, Copy, Cable, Settings2 } from "lucide-react";
@@ -9,16 +10,20 @@ import { useCanvasStore } from "@workbench/stores/canvas/use-canvas-store";
 import { catalog, parsePersonal } from "@infinite-canvas/shared/canvas/tools/personal";
 
 const native = (
-    window as unknown as { webkit?: { messageHandlers?: { canvasLink?: { postMessage: (e: Record<string, unknown>) => Promise<unknown> } } } }
+    window as unknown as {
+        webkit?: { messageHandlers?: { canvasLink?: { postMessage: (e: Record<string, unknown>) => Promise<unknown> } } };
+    }
 ).webkit?.messageHandlers?.canvasLink;
 const isWin = /Windows/i.test(navigator.userAgent);
 type Folder = FileSystemDirectoryHandle & { values: () => AsyncIterableIterator<FileSystemHandle> };
-const useLink = create<{ connected: boolean; readonly: boolean; message: string; last: string }>(() => ({
-    connected: false,
-    readonly: localStorage.getItem("cger:mcp-mode") === "read",
-    message: "",
-    last: "",
-}));
+const useLink = create<{ connected: boolean; readonly: boolean; message: string; last: string; testId?: string; testedAt?: string }>(
+    () => ({
+        connected: false,
+        readonly: localStorage.getItem("cger:mcp-mode") === "read",
+        message: "",
+        last: "",
+    }),
+);
 const note = (message: string) => useLink.setState({ message });
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 let current = "";
@@ -100,12 +105,17 @@ async function serve(instance: string, dir?: Folder) {
         const text = JSON.stringify({ id, instance, ...payload });
         if (native) await native.postMessage({ op: "result", instance, id, text });
         else if (dir) await write(dir, "r-" + id + ".json", text);
+        if (name === "canvas_command_get" && !("error" in payload) && current === instance) {
+            const { testId } = useLink.getState();
+            if (testId && testId === request.args?.commandId)
+                useLink.setState({ testId: undefined, testedAt: new Date().toLocaleTimeString() });
+        }
     }
 }
 async function disconnect() {
     const instance = current;
     current = "";
-    useLink.setState({ connected: false, last: "" });
+    useLink.setState({ connected: false, last: "", testId: undefined, testedAt: undefined });
     if (native) await native.postMessage({ op: "disconnect", instance }).catch(() => {});
     else if (folder) {
         try {
@@ -131,12 +141,15 @@ async function connect() {
         }
         current = instance;
         localStorage.removeItem("cger:mcp-off");
-        useLink.setState({ connected: true, message: "" });
+        useLink.setState({ connected: true, message: "", testId: undefined, testedAt: undefined });
         await serve(instance, folder);
     } catch (e) {
         if (current && current !== instance) return;
         current = "";
-        useLink.setState({ connected: false, message: (e as Error)?.name === "AbortError" ? "已取消" : "连接中断，请检查文件夹权限后重连。" });
+        useLink.setState({
+            connected: false,
+            message: (e as Error)?.name === "AbortError" ? "已取消" : "连接中断，请检查文件夹权限后重连。",
+        });
     }
 }
 export function PersonalBridge() {
@@ -161,18 +174,23 @@ async function download(client: string) {
     a.download = "CGER-" + client + (isWin ? ".cmd" : ".command");
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 30000);
-    note(isWin ? "双击下载的 .cmd，完成后选择它显示的文件夹。" : "在终端输入 sh 和空格，拖入下载的 .command 并回车。随后选择它显示的文件夹。");
+    note(
+        isWin
+            ? "已请求下载 Windows 安装器。请打开浏览器的下载记录，双击 .cmd 完成安装，再连接它显示的文件夹。"
+            : "在终端输入 sh 和空格，拖入下载的 .command 并回车。随后选择它显示的文件夹。",
+    );
 }
 const clients = [
     ["codex", "Codex"],
     ["claude", "Claude Desktop"],
     ["antigravity", "Antigravity · 反重力"],
+    ["minimax", "MiniMax Code"],
 ] as const;
 const manual = {
     doubao: {
         title: "豆包桌面版",
         sub: "本地电脑 · 自定义连接器",
-        steps: "进入豆包的「本地电脑」工作任务，在「技能 · 连接器 · 伙伴」中选择「连接器」和「新建自定义连接器」。",
+        steps: "登录豆包，打开「插件 · 技能」→「添加」→「新建自定义连接器」。",
     },
     deepseek: {
         title: "DeepSeek Harness",
@@ -189,9 +207,15 @@ async function parameters(client: Desktop): Promise<Entry | null> {
         const file = await (await folder.getFileHandle("cger-connection.json")).getFile();
         if (file.size > 8192) return null;
         const result = JSON.parse(await file.text());
-        if (typeof result.command !== "string" || !Array.isArray(result.args) || result.args.length !== 1 || typeof result.args[0] !== "string")
+        if (
+            typeof result.command !== "string" ||
+            !Array.isArray(result.args) ||
+            result.args.length !== 1 ||
+            typeof result.args[0] !== "string"
+        )
             return null;
-        const safe = (path: string) => !/[\x00-\x1f"<>|]/.test(path) && !path.split(/[\\/]/).includes("..") && /^(?:[A-Za-z]:[\\/]|\/)/.test(path);
+        const safe = (path: string) =>
+            !/[\x00-\x1f"<>|]/.test(path) && !path.split(/[\\/]/).includes("..") && /^(?:[A-Za-z]:[\\/]|\/)/.test(path);
         if (
             !safe(result.command) ||
             !safe(result.args[0]) ||
@@ -203,6 +227,40 @@ async function parameters(client: Desktop): Promise<Entry | null> {
     } catch {
         return null;
     }
+}
+function DoubaoTest() {
+    const copy = useCopyText();
+    const { connected, testId, testedAt } = useLink();
+    async function test() {
+        const id = "doubao_" + crypto.randomUUID();
+        const prompt =
+            '只调用一次 cger_canvas 的 canvas_command_get，参数 {"commandId":"' +
+            id +
+            '"}。仅回复返回的 status，不读项目或素材，不写入，不执行其他操作。';
+        if (!(await copy(prompt, "请在豆包的本地电脑任务中粘贴并发送"))) return;
+        useLink.setState({ testId: id, testedAt: undefined });
+        if (hasHost && !(await post<boolean>("", "open", { provider: "doubao" }).catch(() => false)))
+            note("测试指令已复制，请手动打开豆包桌面版。");
+    }
+    return (
+        <div className="space-y-2 border-t pt-3 text-xs leading-5">
+            <p>在豆包新建工作任务，选择「本地电脑」，粘贴并发送测试指令。只查随机单号，使用豆包额度。</p>
+            <Button size="sm" variant="outline" disabled={!connected} onClick={() => void test()}>
+                <Copy className="size-3.5" />
+                {hasHost ? "复制测试并打开豆包" : "复制测试指令"}
+            </Button>
+            <p role="status" className="text-muted-foreground">
+                {!connected
+                    ? "请先连接画布 MCP。"
+                    : testedAt
+                      ? "画布已收到本次查询并发回结果 · " + testedAt
+                      : testId
+                        ? "等待本次查询。未收到时，请到豆包「插件 · 技能」→「管理」→「连接器」开启 cger_canvas。"
+                        : null}
+            </p>
+            {(testedAt || testId) && <p>测试单号没有订单，豆包回复 not_found 即符合预期。</p>}
+        </div>
+    );
 }
 function SetupFields({ client, entry }: { client: Desktop; entry: Entry }) {
     const copy = useCopyText();
@@ -227,15 +285,37 @@ function SetupFields({ client, entry }: { client: Desktop; entry: Entry }) {
                     </Button>
                 </div>
             ))}
-            <p className="text-xs text-muted-foreground">
-                保存后在{info.title}发送「请调用 canvas_capabilities 检查画布连接」。最近调用会显示在本页。
-            </p>
+            {client === "doubao" ? (
+                <DoubaoTest />
+            ) : (
+                <p className="text-xs text-muted-foreground">
+                    保存后在{info.title}发送「请调用 canvas_capabilities 检查画布连接」。最近调用会显示在本页。
+                </p>
+            )}
         </div>
     );
 }
+export async function installCanvasClient(client: string) {
+    if (native) return String(await native.postMessage({ op: "install", client }));
+    await download(client);
+    return useLink.getState().message;
+}
+
 export function PersonalSettings() {
     const { connected, message, readonly, last } = useLink();
     const [pending, setPending] = useState("");
+    const [target, setTarget] = useState("");
+    const [desktop, setDesktop] = useState<boolean>();
+    const [result, setResult] = useState("");
+    const feedback = useRef<HTMLDivElement>(null);
+    const windowsDesktop = isWin && !!native;
+    const copy = useCopyText();
+    useEffect(() => {
+        if (windowsDesktop) void native?.postMessage({ op: "checkCodex" }).then((ok) => setDesktop(!!ok)).catch(() => {});
+    }, [windowsDesktop]);
+    useEffect(() => {
+        if (result) feedback.current?.scrollIntoView({ block: "nearest" });
+    }, [result]);
     const [selection, select] = useState<Desktop | null>(null);
     const [entry, setEntry] = useState<Entry | null>(null);
     useEffect(() => {
@@ -256,6 +336,8 @@ export function PersonalSettings() {
         };
     }, [selection, connected]);
     async function prepare(client: Desktop) {
+        setResult("");
+        setTarget("");
         setPending(client);
         select(client);
         setEntry(null);
@@ -270,14 +352,34 @@ export function PersonalSettings() {
             setPending("");
         }
     }
-    async function install(client: string) {
+    async function install(client: string, getDesktop = false) {
         select(null);
+        setTarget(client);
         setPending(client);
+        note("");
+        setResult(native ? "请在系统窗口确认，正在检查本机环境…" : "正在准备安装器…");
         try {
-            if (native) note(String(await native.postMessage({ op: "install", client })));
-            else await download(client);
+            if (getDesktop && native) {
+                await native.postMessage({ op: "installDesktop" });
+                setDesktop(true);
+            }
+            const message = (await installCanvasClient(client)).trim();
+            if (!windowsDesktop || !native || client !== "codex" || message.includes("取消")) {
+                setResult(message);
+                return;
+            }
+            const status = message.includes("配置已存在") ? "已核对现有配置。" : "配置已写入并回读。";
+            if (!useLink.getState().connected) {
+                setResult(status + "请点击「启用 MCP」，再点一次安装进行自检。");
+                return;
+            }
+            setResult(status + "正在检查画布能否响应…");
+            const ok = await native.postMessage({ op: "verifyLink" }).catch(() => false);
+            setResult(status + (ok
+                ? "本机画布自检通过。请完全退出并重新打开 Codex，在新对话中发送测试指令。"
+                : "画布暂未回应。请断开再启用 MCP，然后重试。"));
         } catch (e) {
-            note(String(e).slice(0, 200));
+            setResult(e instanceof Error ? e.message : String(e));
         } finally {
             setPending("");
         }
@@ -334,14 +436,33 @@ export function PersonalSettings() {
                     CGER-Canvas-MCP。每次重新打开网页需重新连接。
                 </p>
             )}
-            <div className="grid gap-2 md:grid-cols-3">
+            <div className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr))]">
                 {clients.map(([id, title]) => (
                     <div key={id} className="flex flex-col items-start gap-3 rounded-xl border p-3">
                         <div className="font-medium">{title}</div>
                         <Button size="sm" variant="outline" disabled={!!pending} onClick={() => void install(id)}>
                             {native ? <Plus className="size-3.5" /> : <Download className="size-3.5" />}
-                            {native ? "一键安装" : "下载安装器"}
+                            {pending === id ? "处理中…" : native ? "一键安装" : "下载安装器"}
                         </Button>
+                        {id === "codex" && windowsDesktop && desktop === false && (
+                            <div className="text-xs leading-5">
+                                未检测到官方桌面版。
+                                <button className="cursor-pointer underline" disabled={!!pending} onClick={() => void install(id, true)}>
+                                    安装 Codex 并连接
+                                </button>
+                            </div>
+                        )}
+                        {target === id && result && (
+                            <div role="status" ref={feedback} className="w-full select-text break-words rounded-md bg-muted p-2 text-xs leading-5">
+                                {result}
+                                {id === "codex" && !pending && result.includes("自检通过") && (
+                                    <button className="mt-1 block cursor-pointer underline" type="button"
+                                        onClick={() => void copy("请调用 canvas_capabilities 检查 CGER 画布连接，报告是否连通，不执行生成。")}>
+                                        复制测试指令
+                                    </button>
+                                )}
+                            </div>
+                        )}
                     </div>
                 ))}
             </div>
@@ -368,16 +489,23 @@ export function PersonalSettings() {
             {selection && entry && <SetupFields client={selection} entry={entry} />}
             {selection && !entry && !native && (
                 <p className="text-xs leading-5 text-muted-foreground">
-                    {manual[selection].steps}运行下载的连接器后，连接上方 MCP 文件夹即可逐项复制本机参数。若文件夹已经连接，点「一键准备」读取参数。
+                    {manual[selection].steps}运行下载的连接器后，连接上方 MCP
+                    文件夹即可逐项复制本机参数。若文件夹已经连接，点「一键准备」读取参数。
                 </p>
             )}
-            {message && (
+            {message && !result && (
                 <p role="status" className="rounded-lg bg-muted p-3 text-xs leading-5">
                     {message}
                 </p>
             )}
             <div className="space-y-1 text-xs leading-5 text-muted-foreground">
-                <p>本地 MCP 需要 Node.js 22+。Codex、Claude Desktop 和反重力安装前会备份已有配置，安装后请重启对应客户端。</p>
+                <p>
+                    {windowsDesktop ? "Windows 桌面版内置 Node.js，缺失时可按提示补装。" : "本地 MCP 需要 Node.js 22+。"}Codex、Claude Desktop、反重力和 MiniMax Code 安装前会备份已有配置，安装后请重启对应客户端。
+                </p>
+                <p>
+                    MiniMax Code 重启后，在插件 → MCP 服务器确认 cger_canvas 已启用。新建对话输入「请调用 canvas_capabilities
+                    检查画布连接」。
+                </p>
                 <p>豆包和 DeepSeek Harness 在各自官方桌面端内保存并授权。连接参数不含模型 Key 或对象存储密钥。</p>
                 <p>把本机素材放到 CGER-Canvas-MCP 下的 inbox，下载结果会保存到 outbox。大文件分块传输，受本机空间和浏览器存储配额限制。</p>
             </div>

@@ -21,9 +21,10 @@ const blockedPath = (part: string) => !part || part === "." || part === ".." || 
 
 /** 每个驱动只能通过这次操作访问所选连接的目录，测试只取得目录状态。 */
 function connectionOperation(config: SyncConnectionConfig, scope: PluginScope) {
-    const url = URL.canParse(config.url) ? new URL(config.url) : null;
+    if (!URL.canParse(config.url)) throw new PluginError("PLUGIN_INVALID");
+    const url = new URL(config.url);
     const directory = Object.freeze(config.directory.split("/").filter(Boolean));
-    if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || directory.some(blockedPath)) throw new PluginError("PLUGIN_INVALID");
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || directory.some(blockedPath)) throw new PluginError("PLUGIN_INVALID");
     const base = url.href.replace(/\/+$/, "");
     const common = { url: config.url, directory, values: Object.freeze({ ...config.values }), signal: scope.signal };
     async function send(path: readonly string[], init: RequestInit, probe: boolean) {

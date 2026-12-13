@@ -1,0 +1,31 @@
+import {browser,page,show} from './base.mjs'
+import assert from 'node:assert/strict'
+const button=name=>page.getByRole('button',{name,exact:true}).first()
+const click=name=>button(name).click()
+const label=name=>page.getByLabel(name,{exact:true})
+const panel=page.locator('.dr-studio')
+const open=async()=>{await click("分镜表");await click("短剧制作");await button("档案与风格").waitFor()}
+try{
+ await click("新建画布")
+ await open()
+ await click("剧本拆解");await click("填入示例");await click("自动拆解")
+ await label("第4镜内容").waitFor()
+ await click("档案与风格")
+ await label("角色1设定").fill("蓝色外套")
+ await label("全局风格").fill("自然光")
+ await click("预演与接镜")
+ await click("下一镜")
+ assert.match(await panel.innerText(),/第 2 镜/)
+ assert.equal(await panel.locator('.dr-sequence [aria-label="接镜"]').count(),2)
+ await click("建到画布")
+ await panel.waitFor({state:"hidden"})
+ await open()
+ assert.equal(await label("角色1设定").inputValue(),"蓝色外套")
+ await label("角色1设定").fill("红色外套")
+ await click("连戏检查")
+ assert.equal(await panel.locator(".dr-card").count(),4)
+ assert.match(await panel.innerText(),/小夏 设定有变/)
+ await click("工作流工具箱");await panel.getByPlaceholder("预设名称").fill("剧集预设")
+ await click("保存预设");await button("套用").waitFor()
+ console.log("PASS drama profiles, episode cuts, storyboard preview, four shot groups, continuity and presets")
+}catch(e){await show();throw e}finally{await browser.close()}

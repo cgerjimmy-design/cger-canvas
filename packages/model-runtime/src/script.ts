@@ -5,7 +5,7 @@ import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-executi
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 
-type RequestOptions = { signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void };
+type RequestOptions = { onResponse?: (data: unknown) => void; signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void };
 
 export type PluginHttpOptions = {
     headers?: Record<string, string>;
@@ -22,6 +22,7 @@ export type PluginHttp = {
 export type PluginPollOptions = { intervalMs?: number; timeoutMs?: number };
 
 export type ScriptArgs = {
+    onResponse?: (data: unknown) => void;
     capability: ModelCapability;
     script: string;
     config: ModelExecutionConfig;
@@ -100,12 +101,35 @@ function traceHeaders(headers: unknown) {
     return Object.fromEntries(Object.entries({ ...(headers as Record<string, unknown>) }).map(([name, value]) => [name, secretName.test(name) ? "***" : String(value)]));
 }
 
-async function traceRequest(request: AxiosRequestConfig, onUpstream: RequestOptions["onUpstream"]) {
-    if (!onUpstream) return axios.request(request);
-    const entry: ModelCallUpstream = { method: (request.method || "get").toUpperCase(), url: traceUrl(axios.getUri(request)), headers: traceHeaders(request.headers), body: traceValue(request.data) };
+// Speech endpoints use arraybuffer for sound, but may return a JSON error envelope instead.
+async function requestModel(request: AxiosRequestConfig) {
+    const decode = (response: AxiosResponse) => {
+        if (request.responseType !== "arraybuffer" || !/json|^text\/plain/i.test(String(response.headers?.["content-type"]))) return;
+        const bytes = response.data;
+        if (!(bytes instanceof ArrayBuffer || ArrayBuffer.isView(bytes))) return;
+        const text = new TextDecoder().decode(bytes);
+        try { response.data = JSON.parse(text); } catch { response.data = text; }
+    };
     let response: AxiosResponse;
     try {
         response = await axios.request(request);
+    } catch (error) {
+        if (axios.isAxiosError(error) && error.response) decode(error.response);
+        throw error;
+    }
+    decode(response);
+    if (request.responseType === "arraybuffer" && (response.data?.error || response.data?.status === "failed" || response.data?.success === false)) {
+        throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
+    }
+    return response;
+}
+
+async function traceRequest(request: AxiosRequestConfig, onUpstream: RequestOptions["onUpstream"]) {
+    if (!onUpstream) return requestModel(request);
+    const entry: ModelCallUpstream = { method: (request.method || "get").toUpperCase(), url: traceUrl(axios.getUri(request)), headers: traceHeaders(request.headers), body: traceValue(request.data) };
+    let response: AxiosResponse;
+    try {
+        response = await requestModel(request);
     } catch (error) {
         const failed = axios.isAxiosError(error) ? error.response : undefined;
         onUpstream({ ...entry, status: failed?.status, response: traceValue(failed?.data), error: error instanceof Error ? error.message : String(error) });
@@ -132,6 +156,7 @@ function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, option
             responseType: opts?.responseType === "blob" ? "arraybuffer" : opts?.responseType || "json",
             signal: options?.signal,
         }, options?.onUpstream);
+        options?.onResponse?.(response.data);
         if (response.data?.error) throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
         return opts?.responseType === "blob" && !(response.data instanceof Blob) ? new Blob([response.data], { type: response.headers["content-type"] as string }) : response.data;
     };
@@ -147,6 +172,7 @@ function createPluginRequest(config: ModelExecutionConfig, host: ScriptHost, opt
     return async (requestConfig: AxiosRequestConfig & { url: string }) => {
         const url = /^https?:/i.test(requestConfig.url) ? requestConfig.url : config.baseUrl.replace(/\/+$/, "") + "/" + requestConfig.url.replace(/^\//, "");
         const response = await traceRequest({ ...requestConfig, responseType: requestConfig.responseType === "blob" ? "arraybuffer" : requestConfig.responseType, url: host.mapUrl(url), signal: options?.signal }, options?.onUpstream);
+        options?.onResponse?.(response.data);
         if (response.data?.error) throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
         return requestConfig.responseType === "blob" && !(response.data instanceof Blob) ? new Blob([response.data], { type: response.headers["content-type"] as string }) : response.data;
     };
@@ -248,8 +274,8 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
         taskId: args.taskId,
         signal,
         utils: {
-            http: createPluginHttp(config, host, { signal, onUpstream: args.onUpstream }),
-            request: createPluginRequest(config, host, { signal, onUpstream: args.onUpstream }),
+            http: createPluginHttp(config, host, { signal, onUpstream: args.onUpstream, onResponse: args.onResponse }),
+            request: createPluginRequest(config, host, { signal, onUpstream: args.onUpstream, onResponse: args.onResponse }),
             stream: (options: ScriptStreamOptions, onEvent: (event: Record<string, unknown>) => void) => streamModelEvents(config, host, options, onEvent, { signal, onUpstream: args.onUpstream }),
             onDelta: args.onDelta,
             runTextAgent: host.runTextAgent,

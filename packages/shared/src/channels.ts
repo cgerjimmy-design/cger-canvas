@@ -7,6 +7,10 @@ import type { AgentModelSettings } from "./model-execution.js";
 export type ModelListFormat = "openai" | "gemini";
 
 export type ChannelModel = {
+    /** CGER directory metadata, with no credentials or request URLs. */
+    catalog?: { bucket: number; price: number; fee: string; prices?: Record<string, number>; summary: string; warning?: string;
+        seconds?: number[]; defaultSeconds?: number; resolutions?: string[]; ratios?: string[] };
+    unavailable?: boolean;
     name: string;
     capability: ModelCapability;
     /**

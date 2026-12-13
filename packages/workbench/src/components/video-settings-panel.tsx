@@ -6,7 +6,7 @@ import { type CanvasTheme } from "@workbench/lib/canvas-theme";
 import { normalizeGenerationOptions, visibleOptions } from "@workbench/lib/generation-options";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseAspectRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@workbench/lib/media-size";
 import { ArrowLeftRight } from "lucide-react";
-import { type AiConfig } from "@workbench/stores/use-config-store";
+import { findGroupModel, type AiConfig } from "@workbench/stores/use-config-store";
 
 const videoModeOptions = [
     { value: "frames", label: "首尾帧模式" },
@@ -31,13 +31,18 @@ type VideoSettingsPanelProps = {
 };
 
 export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
-    const seconds = Number(clampVideoSeconds(config.videoSeconds || "6"));
+    const details = findGroupModel(config, config.model || config.videoModel)?.model;
+    const catalog = details?.scriptId === "cger-video" ? details.catalog : undefined;
+    const seconds = Number(catalog?.seconds?.length ? config.videoSeconds || catalog.defaultSeconds : clampVideoSeconds(config.videoSeconds || "6"));
     const videoMode = normalizeVideoModeValue(config.videoMode);
-    const resolution = parseVideoResolution(config.vquality);
+    const choices = catalog?.resolutions;
+    const selected = choices?.length === 1 ? choices[0] : choices?.find(r => r.toLowerCase() === config.vquality?.toLowerCase() || r.toLowerCase() === parseVideoResolution(config.vquality) + "p");
+    const resolution = selected?.replace(/p$/i,"") ?? parseVideoResolution(config.vquality);
+    const price = selected && catalog?.prices?.[selected];
     const selectedRatio = inferVideoRatio(config.videoSize || "auto");
     const dimensions = readVideoDimensions(config.videoSize || "auto", resolution, selectedRatio);
     const options = normalizeGenerationOptions(config.generationOptions);
-    const resolutionList = visibleOptions(options.videoResolution.filter((option) => option.enabled), resolution);
+    const resolutionList = choices?.length ? choices.map(r => ({ label: r, value: r.replace(/p$/i,"") })) : visibleOptions(options.videoResolution.filter((option) => option.enabled), resolution);
     const ratioEntries = options.videoRatio.map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
     const ratioList = visibleOptions(ratioEntries.filter((option) => option.enabled), selectedRatio)
         .map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
@@ -60,19 +65,19 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             {item.label}
                         </OptionPill>
                     ))}
-                    <ResolutionInput value={resolution} theme={theme} onChange={selectResolution} />
+                    {!choices?.length && <ResolutionInput value={resolution} theme={theme} onChange={selectResolution} />}
                 </div>
             </SettingGroup>
-            <SettingGroup title="尺寸" color={theme.node.muted}>
+            {!catalog && <SettingGroup title="尺寸" color={theme.node.muted}>
                 <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
                     <DimensionInput prefix="W" value={dimensions.width} disabled={selectedRatio === "auto"} theme={theme} onChange={(value) => updateDimension("width", value, dimensions, onConfigChange)} />
                     <ArrowLeftRight className="size-4 opacity-45" aria-hidden="true" />
                     <DimensionInput prefix="H" value={dimensions.height} disabled={selectedRatio === "auto"} theme={theme} onChange={(value) => updateDimension("height", value, dimensions, onConfigChange)} />
                 </div>
-            </SettingGroup>
+            </SettingGroup>}
             <SettingGroup title="比例" color={theme.node.muted}>
                 <div className="grid grid-cols-4 gap-2.5">
-                    {ratioList.map((item) => (
+                    {ratioList.filter(item => !catalog?.ratios?.length || item.value === "auto" || catalog.ratios.includes(item.value)).map((item) => (
                         <button
                             key={item.value}
                             type="button"
@@ -88,11 +93,17 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 </div>
             </SettingGroup>
             <SettingGroup title="秒数" color={theme.node.muted}>
-                <div className="flex items-center gap-3" onMouseDown={(event) => event.stopPropagation()}>
+                {catalog?.seconds?.length ? <select className="w-full rounded-md border bg-popover px-3 py-2 text-sm text-popover-foreground" aria-label="生成时长" value={catalog.seconds.includes(seconds) ? seconds : ""} onChange={event => onConfigChange("videoSeconds", event.target.value)}>
+                    <option disabled value="">请选择该线路支持的秒数</option>
+                    {catalog.seconds.map(s => <option key={s} value={s}>{s} 秒</option>)}
+                </select> : <div className="flex items-center gap-3" onMouseDown={(event) => event.stopPropagation()}>
                     <DurationSlider seconds={seconds} theme={theme} onChange={(value) => onConfigChange("videoSeconds", String(value))} />
                     <SecondsInput value={seconds} theme={theme} onCommit={(value) => onConfigChange("videoSeconds", String(value))} />
                     <span className="shrink-0 text-sm" style={{ color: theme.node.muted }}>s</span>
-                </div>
+                </div>}
+                {catalog && <div className="mt-2 text-xs leading-5">{typeof price === "number" ? "¥" + price + (catalog.bucket === 0 ? "/条" : "/秒") : catalog.fee}
+                    {catalog.warning && <div className="text-amber-700 dark:text-amber-400">{catalog.warning}</div>}
+                </div>}
             </SettingGroup>
             <SettingGroup title="模式" color={theme.node.muted}>
                 <div className="grid grid-cols-2 gap-2.5">

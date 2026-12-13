@@ -7,11 +7,15 @@ import { Button as SettingsButton } from "@infinite-canvas/plugin-sdk/ui/button"
 import { Input as SettingsInput } from "@infinite-canvas/plugin-sdk/ui/input";
 import { ChevronRight, CircleAlert, CircleX, CodeXml, LoaderCircle, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infinite-canvas/plugin-sdk/ui/select";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { categories, isCatalogEndpoint } from "@workbench/lib/cger-catalog";
+import { syncCatalog, useCatalogSync } from "@workbench/stores/use-catalog-sync";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
+import { ModelFamilyTabs, useModelFamilies } from "../model-families";
 import { ModelIcon } from "@workbench/components/model-icon";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
+import { ChannelConnection } from "./channel-connection";
 import { CgerBalance } from "./cger-balance";
 import { CGER_SITE } from "@workbench/constant/env";
 import { cgerModel, isCgerUrl, defaultCallScriptId, detectChannelModel } from "@workbench/lib/model-utils";
@@ -44,7 +48,10 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
     const group = channel.groups.find((item) => item.id === groupId);
     const keyInputId = useId();
     const [keyDraft, setKeyDraft] = useState<string>();
-    const visibleModels = group?.models.filter((model) => model.name.toLowerCase().includes(search.toLowerCase()));
+    const automatic = isCatalogEndpoint(channel.baseUrl);
+    const sync = useCatalogSync(state => group && state[group.id]);
+    const activeModels = group?.models.filter(model => !model.unavailable);
+    const { visible: visibleModels, counts, tags, family, setFamily } = useModelFamilies(activeModels ?? [], search);
     const selectedCount = visibleModels?.filter((model) => selected.has(model.name)).length;
 
     useEffect(() => {
@@ -89,6 +96,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
             ? current.groups.map((item) => item === target ? { ...item, models } : item)
             : [createModelGroup({ name: "默认分组", models })] });
         setSearch("");
+        setFamily("");
     };
     const addManual = () => {
         const names = manual.split(/[,，]/).map((value) => value.trim()).filter(Boolean);
@@ -102,6 +110,10 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
             return;
         }
         request.current?.abort();
+        if (automatic && group) {
+            await syncCatalog(group.id);
+            return;
+        }
         const controller = new AbortController();
         request.current = controller;
         setLoading(true);
@@ -118,7 +130,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
                 toast.success(`已拉取 ${models.length} 个模型`, workbenchMessageOptions.success);
             }
         } catch (error) {
-            if (!controller.signal.aborted) toast.error(error instanceof ModelExecutionError ? modelErrorMessages[error.code] : error instanceof StorageError ? error.message : modelErrorMessages.MODEL_LIST_FAILED, workbenchMessageOptions.error);
+            if (!controller.signal.aborted) toast.error(error instanceof ModelExecutionError || error instanceof StorageError ? error.message : modelErrorMessages.MODEL_LIST_FAILED, workbenchMessageOptions.error);
         } finally {
             if (!controller.signal.aborted) setLoading(false);
         }
@@ -149,8 +161,15 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
             if (keyDraft !== undefined && keyDraft !== (group?.apiKey ?? "")) patchGroup({ apiKey: keyDraft.trim(), hasApiKey: Boolean(keyDraft.trim()) });
             setKeyDraft(undefined);
         }} placeholder={group?.hasApiKey ? "已保存，输入新密钥可替换" : "填写此分组的密钥"} />
+        <ChannelConnection channel={channel} group={group} format={automatic ? "openai" : listFormat} editing={keyDraft !== undefined} />
+        {automatic && <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <span className={sync?.kind === "error" ? "text-destructive" : sync?.kind === "ok" ? "text-green-700 dark:text-green-400" : ""}>
+                {group?.apiKey && !keyDraft ? sync?.text || "正在读取模型目录…" : "填入一个 CGER Key，自动同步已授权模型"}
+            </span>
+            {group?.apiKey && !keyDraft && <button type="button" className="cursor-pointer underline underline-offset-4 disabled:opacity-50" disabled={sync?.kind === "busy"} onClick={() => void syncCatalog(group.id)}>立即同步</button>}
+        </div>}
     </div>;
-    const formatControl = <div className="flex shrink-0 items-center gap-2">
+    const formatControl = automatic ? null : <div className="flex shrink-0 items-center gap-2">
         <span className="whitespace-nowrap text-(--channel-secondary)">列表格式</span>
         <Select value={listFormat} onValueChange={(value) => setListFormat(value as ModelListFormat)} disabled={loading}>
             <SelectTrigger aria-label="列表格式" className={`${styles.channelSelect} w-40 flex-none!`}><SelectValue /></SelectTrigger>
@@ -189,7 +208,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
                                 {keyField}
                             </div>
                             {group.models.length ? <div className="mt-2 flex shrink-0 flex-wrap items-center gap-3">
-                                <span className="shrink-0 text-sm font-semibold">分组模型 <span className="ml-1 text-xs font-normal text-(--channel-secondary)">{group.models.length}</span></span>
+                                <span className="shrink-0 text-sm font-semibold">分组模型 <span className="ml-1 text-xs font-normal text-(--channel-secondary)">{activeModels?.length ?? 0}</span></span>
                                 <label className="flex shrink-0 items-center gap-2 pr-2 has-disabled:text-muted-foreground">
                                     <input type="checkbox" className="workbench-checkbox size-4" checked={Boolean(visibleModels?.length && selectedCount === visibleModels.length)}
                                         ref={(input) => { if (input) input.indeterminate = Boolean(selectedCount && selectedCount !== visibleModels?.length); }}
@@ -210,17 +229,28 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
                             <div className="flex shrink-0 flex-wrap items-center gap-3">
                                 {manualControls}
                                 {formatControl}
-                                {fetchControl}
+                                {!automatic && fetchControl}
                             </div>
-                            {group.models.length ? <div className="thin-scrollbar grid min-h-0 min-w-0 flex-1 content-start gap-2 overflow-auto overscroll-contain">
-                                {visibleModels?.length ? visibleModels.map((model) => {
+                            <ModelFamilyTabs tags={tags} family={family} onChange={setFamily} />
+                            {activeModels?.length ? <div key={family} className="thin-scrollbar grid min-h-40 min-w-0 flex-1 content-start gap-2 overflow-auto overscroll-contain">
+                                {visibleModels?.length ? visibleModels.map((model, index) => {
                                     const script = scripts.find((item) => item.id === (model.scriptId ?? defaultCallScriptId(model.name, model.capability)) && item.capability === model.capability);
+                                    const bucket = model.catalog?.bucket ?? 5;
+                                    const heading = (model.catalog || counts.size > 1) && (!index || (visibleModels[index - 1].catalog?.bucket ?? 5) !== bucket);
                                     return (
-                                        <article key={model.name} className="grid min-w-[32rem] grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto] items-center gap-3 rounded-lg border border-(--channel-line) px-3 py-2.5">
+                                        <Fragment key={model.name}>
+                                            {heading && <h4 className="sticky top-0 z-10 flex items-center gap-2 bg-background/95 px-2 py-2 text-xs font-semibold backdrop-blur">
+                                                {categories[bucket]}<span className="font-normal text-muted-foreground">{counts.get(bucket)} 个</span>
+                                            </h4>}
+                                            <article className="grid min-w-[32rem] grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto] items-center gap-3 rounded-lg border border-(--channel-line) px-3 py-2.5">
                                             <span className="flex min-w-0 items-center gap-2.5">
                                                 <input type="checkbox" className="workbench-checkbox size-4 shrink-0" aria-label={`选择模型 ${model.name}`} checked={selected.has(model.name)} onChange={(event) => selectModels([model.name], event.target.checked)} />
                                                 <ModelIcon model={model.name} className="size-5" />
-                                                <span className="min-w-0 truncate text-sm font-semibold" title={model.name}>{model.name}</span>
+                                                <span className="min-w-0" title={[model.name, model.catalog?.fee, model.catalog?.summary, model.catalog?.warning].filter(Boolean).join(" · ")}>
+                                                    <span className="block truncate text-sm font-semibold">{model.name}</span>
+                                                    {model.catalog && <span className="block text-xs font-medium text-muted-foreground">{model.catalog.fee}</span>}
+                                                    {model.catalog?.warning && <span className="block text-xs text-amber-700 dark:text-amber-400">{model.catalog.warning}</span>}
+                                                </span>
                                             </span>
                                             <SettingsButton type="button" size="xs" variant="ghost" className="min-w-0 justify-start" style={script ? undefined : { color: "var(--channel-warning)" }} aria-haspopup="dialog" aria-label={`${model.name} 选择调用方式`} title={script?.name ?? "选择调用方式"} onClick={(event) => setCallTarget({ model, trigger: event.currentTarget })}>
                                                 {script?.logo ? <img src={script.logo} alt="" className={`size-4 shrink-0 object-contain ${script.invertInDark ? "dark:invert" : ""}`} /> : script ? <CodeXml aria-hidden="true" className="size-4 shrink-0" /> : <CircleAlert aria-hidden="true" className="size-4 shrink-0" />}
@@ -231,10 +261,12 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
                                             <ChannelRemoveConfirmation question={`移除模型「${model.name}」？`} action="移除" fallbackFocus={searchInput} onConfirm={() => removeModels(new Set([model.name]))}>
                                                 <SettingsButton type="button" variant="ghost" size="xs" className={styles.channelDelete} aria-label={`移除模型 ${model.name}`}><Trash2 aria-hidden className="size-3.5" />移除</SettingsButton>
                                             </ChannelRemoveConfirmation>
+                                            {model.catalog?.summary && <div className="col-span-full whitespace-normal break-words border-t border-(--channel-line) pt-1.5 text-xs leading-5 text-muted-foreground">{model.catalog.summary}</div>}
                                         </article>
+                                        </Fragment>
                                     );
                                 }) : <div className="py-8 text-center text-xs text-(--channel-secondary)">没有匹配的模型，请调整搜索词。</div>}
-                            </div> : <div className="py-6 text-center text-xs text-(--channel-secondary)">填写 API Key 后点击「拉取模型列表」，拉取到的模型会显示在这里；也可以直接输入模型名称添加。</div>}
+                            </div> : <div className="py-6 text-center text-xs text-(--channel-secondary)">{automatic ? "填入有效的 CGER Key 后，这里会自动显示可用的模型。" : "填写 API Key 后点击「拉取模型列表」，拉取到的模型会显示在这里。也可以直接输入模型名称添加。"}</div>}
                         </>
                     </div>
                 ) : <div className="py-8 text-center text-sm text-(--channel-secondary)">选择或新增 Key 分组，填写密钥并管理模型。</div>}

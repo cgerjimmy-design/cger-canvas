@@ -1,3 +1,4 @@
+import type { CatalogLabel } from "@workbench/lib/cger-catalog";
 import { nanoid } from "nanoid";
 import { modelAssetUrl, type ModelAsset, ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { modelConnectionFingerprint } from "@infinite-canvas/shared/channels";
@@ -32,14 +33,14 @@ export async function waitForVideoGenerationTask(config: AiConfig | (() => Promi
         const state = await pollVideoGenerationTask(current, task, options);
         if (state.status === "completed") return state.result;
         if (state.status === "failed") {
-            const error = new Error(state.error);
+            const error = new ModelExecutionError("MODEL_TASK_FAILED", state.error || undefined);
             error.name = "VideoTaskFailed";
             throw error;
         }
         if (attempt === 119) break;
         await delay(2500, options?.signal);
     }
-    throw new Error("视频生成超时，请稍后重试");
+    throw new ModelExecutionError("MODEL_TASK_PAUSED", "查询已超时，生成结果尚未确认。请继续查询原任务，避免重复提交。");
 }
 
 export function isVideoTaskFailed(error: unknown) {
@@ -55,12 +56,21 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     const model = config.model || config.videoModel;
     const requestConfig = resolveModelRequestConfig(config, model);
     const ratio = inferVideoRatio(config.size);
+    const details = findGroupModel(config, model)?.model;
+    const catalog = details?.catalog;
+    const billable = requestConfig.scriptId === "cger-video" ? catalog : undefined;
+    const { seconds, resolution } = videoQuoteSpec(config, billable);
+    if (billable) {
+        if (!resolution) throw new ModelExecutionError("MODEL_FAILED", "请选择此线路支持的清晰度 " + billable.resolutions?.join(" / "));
+        if (billable.seconds?.length && !billable.seconds.includes(Number(seconds))) throw new ModelExecutionError("MODEL_FAILED", "此线路不支持当前秒数，请在视频设置中选择时长。" + billable.summary);
+        if (ratio !== "auto" && billable.ratios?.length && !billable.ratios.includes(ratio)) throw new ModelExecutionError("MODEL_FAILED", "本线路支持的画面比例为 " + billable.ratios.join(" / "));
+    }
     const result = await models.createVideoTask({
         call: requestConfig, prompt,
         images: references.map((image) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey })),
         videos: options?.videos?.map((video) => ({ url: video.url, storageKey: video.storageKey })),
         audios: options?.audios?.map((audio) => ({ url: audio.url, storageKey: audio.storageKey })),
-        options: { seconds: clampVideoSeconds(config.videoSeconds), size: normalizeVideoSize(config.size, config.vquality), resolution: normalizeVideoResolution(config.vquality), ratio: ratio === "auto" ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: resolveVideoMode(config.videoMode, references.length) },
+        options: { seconds, size: normalizeVideoSize(config.size, config.vquality), resolution, ratio: ratio === "auto" ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: resolveVideoMode(config.videoMode, references.length) },
     }, options);
     const identity = { model: encodeGroupModel(requestConfig.groupId, requestConfig.model), scriptId: requestConfig.scriptId, script: requestConfig.script };
     return "id" in result ? { ...identity, id: result.id } : { ...identity, id: nanoid(), result: result.result };
@@ -113,6 +123,16 @@ function normalizeVideoSize(value: string, resolution?: string) {
     const ratio = inferVideoRatio(value || "16:9");
     if (ratio === "auto") return null;
     return computeVideoSize(resolution || "720", ratio);
+}
+
+export function videoQuoteSpec(config: Pick<AiConfig,"videoSeconds"|"vquality">, catalog?: CatalogLabel) {
+    const supported = catalog?.resolutions ?? [];
+    const normalized = normalizeVideoResolution(config.vquality);
+    const requested = config.vquality || normalized;
+    const resolution = supported.length === 1 ? supported[0] : !supported.length ? normalized :
+        supported.find(x => [requested.toLowerCase(), normalized.toLowerCase()].includes(x.toLowerCase())) || "";
+    const seconds = catalog?.seconds?.length ? String(Number(config.videoSeconds || catalog.defaultSeconds)) : clampVideoSeconds(config.videoSeconds);
+    return { seconds, resolution };
 }
 
 export function normalizeVideoResolution(value: string) {

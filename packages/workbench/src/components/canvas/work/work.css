@@ -1,0 +1,198 @@
+.cw-panel {
+    font-size: 13px;
+    --cw-edge: color-mix(in srgb, currentColor 14%, transparent);
+    --cw-soft: color-mix(in srgb, currentColor 5%, transparent);
+    --cw-ink: #aa410f;
+    color: inherit;
+    font-variant-numeric: tabular-nums;
+}
+.dark .cw-panel {
+    --cw-ink: #ffaf82;
+}
+.cw-panel fieldset {
+    min-inline-size: 0;
+}
+.cw-panel button,
+.cw-panel select,
+.cw-panel textarea,
+.cw-panel input[type="search"] {
+    border: 1px solid var(--cw-edge);
+    padding: 6px 10px;
+    border-radius: 8px;
+    font-size: 13px;
+    min-width: 0;
+    max-width: 100%;
+    line-height: 1.55;
+}
+.cw-panel textarea,
+.cw-panel input[type="search"] {
+    width: 100%;
+    background: var(--cw-soft);
+    display: block;
+}
+.cw-panel textarea {
+    resize: vertical;
+    min-height: 74px;
+    line-height: 1.68;
+}
+.cw-panel select {
+    max-width: 100%;
+    background: var(--workbench-elevated-panel);
+}
+.cw-panel button,
+.cw-panel strong,
+.cw-panel a,
+.cw-panel label,
+.cw-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.cw-panel svg {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+}
+.cw-panel button {
+    white-space: nowrap;
+    justify-content: center;
+    cursor: pointer;
+}
+.cw-panel button:hover:not(:disabled) {
+    background: var(--cw-soft);
+}
+.cw-panel button:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+.cw-panel button[aria-pressed="true"] {
+    color: var(--cw-ink);
+    background: color-mix(in srgb, #f58845 14%, transparent);
+    border-color: color-mix(in srgb, #f58845 42%, transparent);
+}
+.cw-panel .cw-run,
+.cw-panel button.cw-run:hover {
+    background: #bb4515;
+    color: white;
+    border-color: transparent;
+}
+.cw-panel .cw-run:hover:not(:disabled) {
+    background: #d25721;
+}
+.cw-line {
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 8px 0;
+}
+.cw-panel :focus-visible {
+    outline: 2px solid #e87c3c;
+    outline-offset: 1px;
+}
+.cw-panel a,
+.cw-panel p[role="alert"] {
+    color: var(--cw-ink);
+}
+.cw-panel small,
+.cw-dir p {
+    font-size: 12px;
+    line-height: 1.6;
+    opacity: 0.75;
+}
+.cw-panel .cw-tabs {
+    border-block: 1px solid var(--cw-edge);
+    padding: 8px 0;
+}
+.cw-main {
+    display: grid;
+    grid-template-columns: minmax(230px, 27%) minmax(0, 1fr);
+    gap: 20px;
+}
+.cw-main.cw-web {
+    display: block;
+}
+.cw-main section,
+.cw-dir {
+    min-width: 0;
+}
+.cw-dir {
+    border-right: 1px solid var(--cw-edge);
+    padding-right: 14px;
+}
+.cw-files {
+    max-height: min(41vh, 385px);
+    overflow: auto;
+    margin: 6px 0;
+}
+.cw-files .cw-line,
+.cw-dir > .cw-line:first-child {
+    flex-wrap: nowrap;
+    justify-content: space-between;
+}
+.cw-files .cw-line {
+    margin: 2px 0;
+}
+.cw-files button {
+    font-size: 12px;
+    padding: 4px;
+    flex-shrink: 0;
+    border-color: transparent;
+}
+.cw-panel .cw-filename,
+.cw-panel .cw-root {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    justify-content: flex-start;
+    text-overflow: ellipsis;
+}
+.cw-panel .cw-filename span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.cw-panel .cw-providers button {
+    padding: 5px 8px;
+}
+.cw-panel .cw-box {
+    border-radius: 10px;
+    background: var(--cw-soft);
+    padding: 9px 12px;
+    line-height: 1.65;
+}
+.cw-box .cw-line {
+    margin: 0 0 5px;
+}
+.cw-panel .cw-foot {
+    position: sticky;
+    bottom: 0;
+    background: var(--workbench-elevated-panel);
+    padding: 10px 0 2px;
+    border-top: 1px solid var(--cw-edge);
+    overflow-wrap: anywhere;
+    color: var(--cw-ink);
+}
+@media (max-width: 820px) {
+    .cw-main {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+    .cw-dir {
+        border-right: none;
+        padding: 0;
+    }
+    .cw-files {
+        max-height: 150px;
+    }
+}
+
+.cw-box .cw-quota {
+    margin-right: 12px;
+    display: inline-block;
+    color: var(--cw-ink);
+    opacity: 1;
+    font-weight: 550;
+}
+.cw-dir small {
+    display: block;
+    margin: 7px 0;
+}
