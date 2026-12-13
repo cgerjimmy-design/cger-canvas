@@ -26,9 +26,9 @@ jobs:
         run: |
           set -eu
           git config --local core.autocrlf false
-          git show HEAD:windows-codex.patch > windows-codex.patch
-          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('windows-codex.patch')).digest('hex'); if(hash!=='370a89ae1872e54c1a6bd89fe5e0db09da0d43b1a12bc712a8b009128f932ace') throw Error('source mismatch')"
-          git apply --cached windows-codex.patch
+          git show HEAD:canvas-regression.patch > canvas-regression.patch
+          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('canvas-regression.patch')).digest('hex'); if(hash!=='2ce9211e6280f577d6dbb00d98321a558f7bf41ea3c56185972147b9490366b9') throw Error('source mismatch')"
+          git apply --cached canvas-regression.patch
           git checkout-index --all --prefix=verified/
           cd verified
           bash verification/run.sh
