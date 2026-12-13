@@ -26,9 +26,9 @@ jobs:
         run: |
           set -eu
           git config --local core.autocrlf false
-          git show HEAD:desktop-v4.patch > desktop-v4.patch
-          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('desktop-v4.patch')).digest('hex'); if(hash!=='5885f7278d12f92c8150ba4012034ac753e9593c72a1576b67a9919910ac75d4') throw Error('source mismatch')"
-          git apply --cached desktop-v4.patch
+          git show HEAD:memory-v1.patch > memory-v1.patch
+          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('memory-v1.patch')).digest('hex'); if(hash!=='2c021db9c17a402d5bf455e13715a2c6742fbc2e091158ef737c6dc05b78dc84') throw Error('source mismatch')"
+          git apply --cached memory-v1.patch
           git checkout-index --all --prefix=verified/
           cd verified
           bash verification/run.sh
