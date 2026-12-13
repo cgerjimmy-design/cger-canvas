@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { ModelIcon } from "@workbench/components/model-icon";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { CgerBalance } from "./cger-balance";
+import { CGER_SITE } from "@workbench/constant/env";
 import { cgerModel, isCgerUrl, defaultCallScriptId, detectChannelModel } from "@workbench/lib/model-utils";
 import { channels } from "@workbench/services/channels/runtime";
 import { channelWrites, createModelGroup, useConfigStore } from "@workbench/stores/use-config-store";
@@ -132,6 +133,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
         <div className="flex h-6 items-center">
             <label htmlFor={keyInputId} className="text-xs font-medium">API Key</label>
             {isCgerUrl(channel.baseUrl) && group && keyDraft === undefined && <CgerBalance group={group} />}
+            {isCgerUrl(channel.baseUrl) && !(keyDraft ?? group?.apiKey) && <a href={CGER_SITE + "#keys"} target="_blank" rel="noopener noreferrer" className="ml-auto text-xs font-medium hover:underline">去 CGER 获取 Key ↗</a>}
         </div>
         <SettingsPasswordInput id={keyInputId} label="密钥" value={keyDraft ?? group?.apiKey ?? ""} onChange={(event) => setKeyDraft(event.target.value)}
             onPaste={(event) => {
