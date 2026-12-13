@@ -26,9 +26,9 @@ jobs:
         run: |
           set -eu
           git config --local core.autocrlf false
-          git show HEAD:drama.patch > drama.patch
-          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('drama.patch')).digest('hex'); if(hash!=='9ca95de51f4a34e7e4f09f66b9b8569955e99ffb0f63f07ee38c5e02f74599c1') throw Error('source mismatch')"
-          git apply --cached drama.patch
+          git show HEAD:recall.patch > recall.patch
+          node -e "const fs=require('fs'),hash=require('crypto').createHash('sha256').update(fs.readFileSync('recall.patch')).digest('hex'); if(hash!=='1cec81a21e0b60ee77342678b0a177ed6b1ff8401487c865869dea7443e15fbe') throw Error('source mismatch')"
+          git apply --cached recall.patch
           git checkout-index --all --prefix=verified/
           cd verified
           bash verification/run.sh
