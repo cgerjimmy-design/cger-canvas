@@ -2,13 +2,13 @@ name: CGER Canvas 1.4.0
 on:
   push:
     branches: [verify/native-portability]
-    paths: [studio-140.patch]
+    paths: [studio-140b.patch]
 permissions:
   contents: read
 env:
   BASE: 4216efe4cac4bfc19a40cb8c90d97459823df8d0
-  TREE: a3fd4ddf28d1152c6764064f6d691b665d0ad466
-  PATCH_SHA: f768871ccce72083edaa9199d7eef7d2da7dfa7d7f4ebb3b7b8deb28b616c0e8
+  TREE: 41570be7f80b836a01e2132779ef505bcf40fa9a
+  PATCH_SHA: 0c5e27de0ec45f089031dc92245695e1c3ff9e03e805cbcb3965c6a295658c51
 jobs:
   desktop:
     strategy:
@@ -32,14 +32,14 @@ jobs:
         run: |
           set -eu
           git config --local core.autocrlf false
-          git show HEAD:studio-140.patch > studio-140.patch
-          node -e "if(require('crypto').createHash('sha256').update(require('fs').readFileSync('studio-140.patch')).digest('hex')!==process.env.PATCH_SHA)throw Error('source mismatch')"
+          git show HEAD:studio-140b.patch > studio-140b.patch
+          node -e "if(require('crypto').createHash('sha256').update(require('fs').readFileSync('studio-140b.patch')).digest('hex')!==process.env.PATCH_SHA)throw Error('source mismatch')"
           git read-tree "$BASE"
-          git apply --cached studio-140.patch
+          git apply --cached studio-140b.patch
           test "$(git write-tree)" = "$TREE"
           git checkout-index --all --prefix=verified/
           cd verified
-          bash verification/run.sh
+          CGER_VERIFY_WINDOWS_UPGRADE=1 bash verification/run.sh
           mkdir ../packages-out
           if [ "$RUNNER_OS" = Windows ]; then
             cp dist/release/CGER-Canvas-Windows-Setup.exe ../packages-out/
@@ -74,9 +74,9 @@ jobs:
           set -eu
           test "$(git rev-parse origin/main)" = "$BASE"
           test -z "$(git tag -l v1.4.0)"
-          echo "$PATCH_SHA  studio-140.patch" | sha256sum -c -
+          echo "$PATCH_SHA  studio-140b.patch" | sha256sum -c -
           git read-tree "$BASE"
-          git apply --cached studio-140.patch
+          git apply --cached studio-140b.patch
           test "$(git write-tree)" = "$TREE"
           test "$(git show :VERSION)" = v1.4.0
           (
