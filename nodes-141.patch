@@ -1,0 +1,1220 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index dc1622501df2f8b51d6be9f81e19c11260bbf04b..d71c3f095cbe04ab1cc8e7659411b2dabe8aa948 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,14 @@
+ 
+ ## Unreleased
+ 
++## v1.4.1
++
+++ [新增] 图片和音频节点可在本画布绑定主体、造型、场景、机位与音色，图片和视频节点可从项目档案勾选参考并自动连线。
++
+++ [新增] 视频和音频节点可直接分离人声，音频节点可试听、保存选段或按播放头剪成两个节点，保留原素材。
++
++## v1.4.0
++
+ + [优化] Windows 安装时检查桌面和开始菜单目录，快捷方式无法更新时给出桌面程序的打开路径。
+ 
+ + [新增] 短剧制作支持多造型与多机位、三视图、服装妆造和出场集数，导入剧本后核对人物关系、逐镜选图选片并整组预演。
+diff --git a/README.md b/README.md
+index e6752a5d7b1e933c71bb41a4ce0005f99eb41eec..ff134e4cc02c5f60c09b148e420c3f2c75c875db 100644
+--- a/README.md
++++ b/README.md
+@@ -3,7 +3,7 @@
+ <h1 align="center">CGER 无限画布</h1>
+ <p align="center">把文字、参考图、分镜和视频连成一张可编辑的画布。</p>
+ 
+-## 下载 v1.4.0
++## 下载 v1.4.1
+ 
+ | 平台 | 下载 | 打开方式 |
+ | --- | --- | --- |
+@@ -21,6 +21,14 @@ Windows 安装包没有发行者签名。Mac 应用采用本地签名，未经 A
+ 
+ 旧版浏览器数据不会自动合并。Windows 可通过开始菜单「CGER 网页版（原画布数据）」找回旧入口，请使用原浏览器和原用户资料导出项目，再导入桌面版。
+ 
++## 直接在画布节点操作
++
++- 每张画布单独保存主体、场景和音色。选中图片，点「绑定主体」或「绑定场景」，新建档案或为已有档案补充三视图、造型和机位。
++- 选中有对白的视频，点「分离人声」。本机处理后会在旁边创建音频节点。多人同时说话时不能拆出指定说话人，建议使用有权使用的单人对白。
++- 选中音频，点「音频修剪」。拖动播放头，设起点、终点，试听后点「保存选段」。点「从播放头剪开」会把整段原声分成两个新节点。保留原件，可撤销。
++- 在音频节点点「绑定音色」选择主体。在图片或视频节点点「引用档案」勾选参考，确认后自动连线并追加提示词。视频可勾选音色，并切换到参考模式。不会自动生成。
++- 绑定只作用于本机当前画布，与「分镜表 → 短剧制作」共享档案。导出普通画布不会打包本机档案库。
++
+ ## 桌面订阅与分享
+ 
+ - 进入「Agent → 聊天 → 官方订阅」，选择客户端、刷新订阅。Codex 用 ChatGPT 登录，反重力需要官方 agy，MiniMax Code 需登录 Token Plan。豆包需要在官方电脑版连接 cger_canvas 并在本地电脑专用对话接单。Claude 与 DeepSeek 提供桌面转交。
+diff --git a/VERSION b/VERSION
+index ec7b9678297f1ee9fa1173a61ca6d28625b009c9..9bdb566fc84dcff5ee2747b6a69c7128c5da3f4b 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-v1.4.0
+\ No newline at end of file
++v1.4.1
+\ No newline at end of file
+diff --git a/apps/web/mac/subscriptions.cjs b/apps/web/mac/subscriptions.cjs
+index 50f31e082ff621bec83e2edef70392bb22858119..a7e003817140959aadf2a8ccd9a1c60dda8dde89 100644
+--- a/apps/web/mac/subscriptions.cjs
++++ b/apps/web/mac/subscriptions.cjs
+@@ -175,7 +175,7 @@ async function codexCatalog() {
+     });
+ 
+     try {
+-        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.0" } });
++        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.1" } });
+         send({ method: "initialized", params: {} });
+         const { account } = await rpc("account/read", { refreshToken: false });
+         if (!account) refuse("未登录 Codex。请在官方桌面版用 ChatGPT 登录。" + (windows ? "使用 WSL 时还需在 Windows 端登录。" : ""));
+@@ -391,7 +391,7 @@ async function miniCatalog() {
+     const call = (id, method, params) => proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+     proc.once("error", () => lines.close());
+     try {
+-        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.0" } });
++        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.1" } });
+         for await (const line of lines) {
+             if (!line.startsWith("{")) continue;
+             const res = JSON.parse(line);
+diff --git a/apps/web/windows/package.json b/apps/web/windows/package.json
+index b1570fba7decfcbf79d3c8d42300a69269cce8f8..c60a8fefb1dcc61f586b16ae1449a380bd8376d5 100644
+--- a/apps/web/windows/package.json
++++ b/apps/web/windows/package.json
+@@ -1 +1 @@
+-{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.4.0","main":"main.cjs"}
++{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.4.1","main":"main.cjs"}
+diff --git a/packages/workbench/src/components/canvas/canvas-node-hover-toolbar.tsx b/packages/workbench/src/components/canvas/canvas-node-hover-toolbar.tsx
+index 540312f6cd6990eb7f665085de093a4720e3f2fb..793feb4fd3b081b48ab522440c84a4716d538ca2 100644
+--- a/packages/workbench/src/components/canvas/canvas-node-hover-toolbar.tsx
++++ b/packages/workbench/src/components/canvas/canvas-node-hover-toolbar.tsx
+@@ -4,7 +4,9 @@ import { CanvasDialog } from "./canvas-dialog";
+ import { CanvasSegments } from "./canvas-segments";
+ import { attachNode } from "../agent/canvas-attachments";
+ import {hostActions} from "@workbench/lib/canvas/host-actions";
+-import { PenLine, Bot, CopyPlus, Ellipsis, Scissors } from "lucide-react";
++import type { BindingAction } from "./shots/node-binding";
++import { useLinks } from "./shots/project-book";
++import { PenLine, Bot, CopyPlus, Ellipsis, Scissors, UserRound, MapPin, BookOpen, Mic2, AudioLines, Clapperboard } from "lucide-react";
+ 
+ import { canvasThemes } from "@workbench/lib/canvas-theme";
+ import { getNodeDefinition, readNodeResource } from "@workbench/lib/canvas/node-registry";
+@@ -23,11 +25,13 @@ type CanvasNodeHoverToolbarProps = {
+     onKeep: (nodeId: string) => void;
+     onLeave: () => void;
+     onVersion?: (id: string) => void;
++    onSound:(id:string,mode:"voice"|"trim")=>void;
++    onBind: (node:string,action:BindingAction)=>void;
+     onEdit?: (node: string) => void;
+     extraTools?: CanvasNodeToolbarItem[];
+ };
+ 
+-export function CanvasNodeHoverToolbar({ node, viewport, onKeep, onLeave, onEdit, onVersion, extraTools = [] }: CanvasNodeHoverToolbarProps) {
++export function CanvasNodeHoverToolbar({ node, viewport, onKeep, onLeave, onSound, onBind, onEdit, onVersion, extraTools = [] }: CanvasNodeHoverToolbarProps) {
+     const [preferences, setPreferences] = useState<ImageToolbarPreferences>(() => {
+         const stored = window.localStorage.getItem(IMAGE_TOOLBAR_PREFERENCES_KEY);
+         return stored ? JSON.parse(stored) : { visibility: {}, showLabels: false };
+@@ -40,6 +44,7 @@ export function CanvasNodeHoverToolbar({ node, viewport, onKeep, onLeave, onEdit
+         setImageToolSettingsOpen(false);
+     }, [node?.id]);
+ 
++    const links=useLinks(node?.id??"");
+     const bar = useRef<HTMLDivElement>(null);
+     const [space, measure] = useState({width:0, available:0});
+     useLayoutEffect(() => {
+@@ -66,10 +71,17 @@ export function CanvasNodeHoverToolbar({ node, viewport, onKeep, onLeave, onEdit
+         setImageToolSettingsOpen(true);
+     }
+ 
++    const hasAudio=node.type==="audio"&&readNodeResource(node,"render")?.kind==="audio";
+     const toolbarTools: PluginMenuItem[] = [
++        { id:"builtin:voice",type:"action",title:"分离人声",showLabel:true,icon:<AudioLines/>,hidden:!hasAudio&&!(node.type==="video"&&readNodeResource(node,"render")?.kind==="video"),run:()=>onSound(activeNode.id,"voice") },
++        { id:"builtin:trim",type:"action",title:"音频修剪",showLabel:true,icon:<Scissors/>,hidden:!hasAudio,run:()=>onSound(activeNode.id,"trim") },
++        { id:"builtin:bind-person",type:"action",title:"绑定主体",showLabel:true,icon:<UserRound/>,active:links?.some(l=>l.group==="people"),hidden:!hasImage,run:()=>onBind(activeNode.id,"people") },
++        { id:"builtin:bind-scene",type:"action",title:"绑定场景",showLabel:true,icon:<MapPin/>,active:links?.some(l=>l.group==="places"),hidden:!hasImage,run:()=>onBind(activeNode.id,"places") },
++        { id:"builtin:bind-voice",type:"action",title:"绑定音色",showLabel:true,icon:<Mic2/>,active:!!links?.length,hidden:!hasAudio,run:()=>onBind(activeNode.id,"voice") },
++        { id:"builtin:profiles",type:"action",title:"引用档案",showLabel:true,icon:<BookOpen/>,hidden:!(isImage||node.type==="video"),run:()=>onBind(activeNode.id,"use") },
+         { id:"builtin:agent-reference",type:"action",title:"加入 Agent",showLabel:true,icon:<Bot/>,hidden:!(hasImage||node.type==="video"&&!!readNodeResource(node,"render")),run:async()=>{await attachNode(activeNode.id)} },
+         { id:"builtin:mark",type:"action",title:"标注",showLabel:true,icon:<PenLine/>,hidden:!hasImage,run:()=>hostActions.nodeOpenImageEditor({nodeId:activeNode.id,tool:"mark"}) },
+-        { id: "builtin:edit", type: "action", title: node.type === "video" ? "截帧 · 剪辑" : "分离人声", icon: <Scissors/>, hidden: !onEdit || !["video","audio"].includes(node.type) || !readNodeResource(node,"render"), run: () => onEdit?.(activeNode.id) },
++        { id: "builtin:edit", type: "action", title: node.type === "video" ? "截帧 · 剪辑" : "剪辑", icon: <Clapperboard/>, hidden: !onEdit || !["video","audio"].includes(node.type) || !readNodeResource(node,"render"), run: () => onEdit?.(activeNode.id) },
+         { id: "builtin:variant", type: "action", title: "另建版本", tooltip: "另建版本，保留原片和输入连线", icon: <CopyPlus />, hidden: !onVersion || !(hasImage || (node.type === "video" && !!readNodeResource(node, "render"))), run: () => onVersion?.(activeNode.id) },
+         ...extraTools.map((tool): PluginMenuItem => ({ id: tool.id, type: "action", title: tool.label, tooltip: tool.title, icon: tool.icon, active: tool.active, danger: tool.danger, disabled: tool.disabled, hidden: isImage && !isImageToolbarToolVisible(tool, preferences.visibility), run: tool.onClick })),
+         { id: "builtin:more", type: "action", title: "更多", tooltip: "配置快捷工具", icon: <Ellipsis />, hidden: !hasImage, active: imageToolSettingsOpen, run: openImageToolSettings },
+diff --git a/packages/workbench/src/components/canvas/canvas-node-prompt-panel.tsx b/packages/workbench/src/components/canvas/canvas-node-prompt-panel.tsx
+index 6cadb512a3e37bbb7e73d2b2bc1b8fa74d4ffad0..7b71346e76f95d5dd7fa24818eb8770451483eaf 100644
+--- a/packages/workbench/src/components/canvas/canvas-node-prompt-panel.tsx
++++ b/packages/workbench/src/components/canvas/canvas-node-prompt-panel.tsx
+@@ -80,11 +80,11 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }:
+         void ctx.commands.execute(canvasApply, { ops: [{ type: "delete_connections", ids }] }, { scope: ctx.scope }).catch(report);
+     };
+ 
+-    // Restore prompts only when switching nodes; preserve the current input after generation on the same node.
++    // A profile insertion or its undo can change this draft without switching nodes.
+     useEffect(() => {
+         setPrompt(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
+         // eslint-disable-next-line react-hooks/exhaustive-deps
+-    }, [node.id]);
++    }, [node.id, node.metadata?.composerContent]);
+ 
+     const updatePrompt = (value: string) => {
+         setPrompt(value);
+diff --git a/packages/workbench/src/components/canvas/canvas-node.tsx b/packages/workbench/src/components/canvas/canvas-node.tsx
+index d4a7dc08a793d8088126b25cd960fae71f542e03..3ba7dae31070b963015133a32486e9f277d2c137 100644
+--- a/packages/workbench/src/components/canvas/canvas-node.tsx
++++ b/packages/workbench/src/components/canvas/canvas-node.tsx
+@@ -8,6 +8,7 @@ import { toast } from "sonner";
+ import { getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
+ import { GripHorizontal, MoveDiagonal2, Puzzle } from "lucide-react";
+ 
++import { BindingLabel } from "./shots/project-book";
+ import { canvasThemes } from "@workbench/lib/canvas-theme";
+ import { getNodeDefinition, getNodePluginId, readNodeResource, useNodeRegistryVersion } from "@workbench/lib/canvas/node-registry";
+ import { buildNodeContext } from "@workbench/lib/canvas/plugin-node-context";
+@@ -249,6 +250,7 @@ export const CanvasNode = React.memo(function CanvasNode({
+                 else onContextMenu(event, data.id);
+             }}
+         >
++            {!referenceSelectionState && !isSelected && !hovered && !isEditingTitle && <BindingLabel id={data.id}/>}
+             {!referenceSelectionState && (isSelected || hovered || isEditingTitle) && (
+                 <div className="absolute left-3 top-[-28px] z-[65] max-w-[calc(100%-24px)]" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+                     {isEditingTitle ? (
+diff --git a/packages/workbench/src/components/canvas/edit/media.ts b/packages/workbench/src/components/canvas/edit/media.ts
+index 3128e175a705cda8a2932533006730b364b6e12f..35a45502d2178448434866b37d85050698bd39e8 100644
+--- a/packages/workbench/src/components/canvas/edit/media.ts
++++ b/packages/workbench/src/components/canvas/edit/media.ts
+@@ -45,8 +45,11 @@ export async function decode(media: Asset) {
+ export async function mono(piece: Piece) {
+     const decoded = await decode(piece.media);
+     const start = Math.round(piece.start * 44100);
++    return mixMono(decoded, start, Math.round(piece.length * decoded.sampleRate));
++}
++export function mixMono(decoded: AudioBuffer, start: number, length: number) {
+     if (start >= decoded.length) throw Error("选段中没有音轨。");
+-    const samples = new Float32Array(Math.min(decoded.length - start, Math.round(piece.length * 44100)));
++    const samples = new Float32Array(Math.min(decoded.length - start, length));
+     for (let i = 0; i < decoded.numberOfChannels; i++) {
+         const channel = decoded.getChannelData(i);
+         for (let j = 0; j < samples.length; j++) samples[j] += channel[start + j] / decoded.numberOfChannels;
+@@ -57,24 +60,52 @@ export function wav(data: Float32Array) {
+     let peak = 0;
+     for (const x of data) peak = Math.max(peak, Math.abs(x));
+     if (!(peak > 0)) throw Error("未检测到声音，请换一段有对白的素材。");
+-    const buffer = new ArrayBuffer(44 + data.length * 2);
++    return pcmWav([data], 44100, 31000 / peak);
++}
++function header(bytes: number, rate: number, count: number) {
++    if (!bytes) throw Error("选段为空，请调整剪切位置。");
++    if (bytes + 36 > 0xffffffff) throw Error("音频超过 WAV 格式可表示的长度，请分段保存。");
++    const buffer = new ArrayBuffer(44);
+     const b = new DataView(buffer);
+     const text = (at: number, s: string) => {
+         for (let i = 0; i < s.length; i++) b.setUint8(at + i, s.charCodeAt(i));
+     };
+     text(0, "RIFF");
+-    b.setUint32(4, buffer.byteLength - 8, true);
++    b.setUint32(4, bytes + 36, true);
+     text(8, "WAVEfmt ");
+     b.setUint32(16, 16, true);
+     b.setUint16(20, 1, true);
+-    b.setUint16(22, 1, true);
+-    b.setUint32(24, 44100, true);
+-    b.setUint32(28, 88200, true);
+-    b.setUint16(32, 2, true);
++    b.setUint16(22, count, true);
++    b.setUint32(24, rate, true);
++    b.setUint32(28, rate * count * 2, true);
++    b.setUint16(32, count * 2, true);
+     b.setUint16(34, 16, true);
+     text(36, "data");
+-    b.setUint32(40, data.length * 2, true);
+-    const k = 31000 / peak;
+-    for (let i = 0; i < data.length; i++) b.setInt16(44 + i * 2, Math.round(data[i] * k), true);
+-    return new Blob([buffer], { type: "audio/wav" });
++    b.setUint32(40, bytes, true);
++    return new Uint8Array(buffer);
++}
++// Recognize only the exact 16-bit layout produced below. Preserve its original samples on repeated edits.
++export async function pcmSlice(file: Blob, audio: AudioBuffer) {
++    const stride = audio.numberOfChannels * 2;
++    if (file.size !== 44 + audio.length * stride) return;
++    const make = (frames: number) => header(frames * stride, audio.sampleRate, audio.numberOfChannels);
++    const first = new Uint8Array(await file.slice(0, 44).arrayBuffer());
++    if (!make(audio.length).every((v, i) => first[i] === v)) return;
++    return (start: number, end: number) =>
++        new Blob([make(end - start), file.slice(44 + start * stride, 44 + end * stride)], { type: "audio/wav" });
++}
++export function pcmWav(channels: Float32Array[], rate: number, gain = 32768) {
++    const count = channels.length;
++    const bytes = channels[0].length * count * 2;
++    const head = header(bytes, rate, count);
++    const buffer = new ArrayBuffer(bytes);
++    const b = new DataView(buffer);
++    let offset = 0;
++    for (let i = 0; i < channels[0].length; i++) {
++        for (const channel of channels) {
++            b.setInt16(offset, Math.max(-32768, Math.min(32767, Math.round(channel[i] * gain))), true);
++            offset += 2;
++        }
++    }
++    return new Blob([head, buffer], { type: "audio/wav" });
+ }
+diff --git a/packages/workbench/src/components/canvas/edit/node-audio.tsx b/packages/workbench/src/components/canvas/edit/node-audio.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..4b80f4a49968cc5c300fe9ac310cb4faaecb43e4
+--- /dev/null
++++ b/packages/workbench/src/components/canvas/edit/node-audio.tsx
+@@ -0,0 +1,140 @@
++import { useEffect, useRef, useState } from "react";
++import { toast } from "sonner";
++import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
++import { readMediaBlob } from "@workbench/services/file-storage";
++import { readNodeResource } from "@workbench/lib/canvas/node-registry";
++import { registerChangedCanvasAssets } from "@workbench/lib/canvas/register-canvas-asset";
++import { CanvasDialog } from "../canvas-dialog";
++import { separateVoice } from "./voice";
++import { insertMedia } from "./nodes";
++import { wav, pcmWav, pcmSlice, mixMono } from "./media";
++import { Trim } from "./trim";
++
++export type AudioAction = { id: string; mode: "voice" | "trim"; time: number };
++export function NodeAudio({ session, action, close }: { session: CanvasSession; action: AudioAction; close: (focus?: string) => void }) {
++    const [audio, loaded] = useState<AudioBuffer>();
++    const [busy, status] = useState("正在读取音轨…");
++    const [error, warn] = useState("");
++    const slice = useRef<Awaited<ReturnType<typeof pcmSlice>>>(undefined);
++    const job = useRef<AbortController | null>(null);
++    const voice = action.mode === "voice";
++    const node = session.getSnapshot().nodes.find((n) => n.id === action.id);
++    const title = node?.title || "音频";
++    const source = node && readNodeResource(node, "render");
++    const key = source?.storageKey,
++        url = key ? undefined : source?.url;
++
++    async function place(items: { title: string; data: Blob }[], signal: AbortSignal) {
++        signal.throwIfAborted();
++        const prior = session.getSnapshot().nodes;
++        const latest = prior.find((n) => n.id === action.id);
++        const r = latest && readNodeResource(latest, "render");
++        if (!r || (key ? r.storageKey !== key : r.url !== url)) throw Error("原素材发生变化，请重新选择。");
++        status("正在创建音频节点…");
++        const made = await insertMedia(session, items, action.id, false, signal);
++        registerChangedCanvasAssets(prior, session.getSnapshot().nodes, "画布音频");
++        close(made.id);
++        toast.success(
++            voice
++                ? "人声已放在原节点旁，可直接修剪或绑定音色"
++                : items.length === 2
++                  ? "已剪开为两个音频节点，原音频保留"
++                  : "选段已保存到画布，原音频保留",
++        );
++    }
++    useEffect(() => {
++        const task = new AbortController();
++        job.current = task;
++        const signal = AbortSignal.any([session.signal, task.signal]);
++        async function load() {
++            if (!key && !url) throw Error("节点缺少素材，请先导入音频或视频。");
++            const file = await readMediaBlob(key, url, { signal });
++            signal.throwIfAborted();
++            const decoded = await new OfflineAudioContext(2, 1, 44100).decodeAudioData(await file.arrayBuffer()).catch(() => {
++                throw Error("没有可读取的音轨。请确认素材带声音，并检查当前设备是否支持该格式。");
++            });
++            signal.throwIfAborted();
++            if (!voice) {
++                slice.current = await pcmSlice(file, decoded);
++                signal.throwIfAborted();
++                loaded(decoded);
++                status("");
++                return;
++            }
++            status("正在本机分离人声…");
++            const input = mixMono(decoded, 0, decoded.length);
++            const vocal = await separateVoice(input, signal, (n) => status("正在分离人声 " + Math.round(n * 100) + "%"));
++            signal.throwIfAborted();
++            await place([{ title: title + " · 人声", data: wav(vocal) }], signal);
++        }
++        void load().catch((e) => {
++            if (!signal.aborted) {
++                warn(e instanceof Error ? e.message : "音频处理失败，请检查素材。");
++                status("");
++            }
++        });
++        return () => task.abort();
++    }, [session, action, key, url]);
++    const save = async (parts: [number, number][]) => {
++        if (!job.current || !audio || busy) return;
++        const signal = AbortSignal.any([session.signal, job.current.signal]);
++        warn("");
++        try {
++            const channels = Array.from({ length: audio.numberOfChannels }, (_, i) => audio.getChannelData(i));
++            const items = parts.map(([start, end], i) => ({
++                title:
++                    title +
++                    " · " +
++                    (parts.length === 2 ? (i ? "后段" : "前段") : "选段") +
++                    " " +
++                    (start / audio.sampleRate).toFixed(3) +
++                    "–" +
++                    (end / audio.sampleRate).toFixed(3) +
++                    "s",
++                data:
++                    slice.current?.(start, end) ??
++                    pcmWav(
++                        channels.map((c) => c.subarray(start, end)),
++                        audio.sampleRate,
++                    ),
++            }));
++            await place(items, signal);
++        } catch (e) {
++            if (!signal.aborted) {
++                status("");
++                warn(e instanceof Error ? e.message : "无法保存到画布，请检查本地存储。");
++            }
++        }
++    };
++    return (
++        <CanvasDialog
++            title={voice ? "分离人声" : "音频修剪"}
++            open
++            width={voice ? 400 : 530}
++            onClose={() => {
++                job.current?.abort();
++                close();
++            }}
++        >
++            <div className="node-tools">
++                <p className="nt-caption">{title} · 本机处理，保留原素材</p>
++                {voice && <p className="nt-caption">分离整段对白与背景声，可能残留伴奏。多人同时说话时无法单独提取某个人。</p>}
++                {busy && (
++                    <>
++                        <div role="status">{busy}</div>
++                        <button
++                            onClick={() => {
++                                job.current?.abort();
++                                close();
++                            }}
++                        >
++                            取消处理
++                        </button>
++                    </>
++                )}
++                {error && <p role="alert">{error}</p>}
++                {!busy && audio && <Trim audio={audio} initial={action.time} save={save} />}
++            </div>
++        </CanvasDialog>
++    );
++}
+diff --git a/packages/workbench/src/components/canvas/edit/trim.tsx b/packages/workbench/src/components/canvas/edit/trim.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..8aa971b3c142d6e92c75f915ed2af32ea1767643
+--- /dev/null
++++ b/packages/workbench/src/components/canvas/edit/trim.tsx
+@@ -0,0 +1,228 @@
++import { useEffect, useMemo, useRef, useState } from "react";
++import { Pause, Play, Scissors, AudioLines } from "lucide-react";
++import { stamp } from "./media";
++
++function waveform(audio: AudioBuffer) {
++    const size = 240;
++    const channels = Array.from({ length: audio.numberOfChannels }, (_, i) => audio.getChannelData(i));
++    const peaks = Array.from({ length: size }, (_, i) => {
++        let peak = 0;
++        const end = Math.floor(((i + 1) * audio.length) / size);
++        for (const c of channels) for (let j = Math.floor((i * audio.length) / size); j < end; j++) peak = Math.max(peak, Math.abs(c[j]));
++        return peak;
++    });
++    const max = Math.max(...peaks) || 1;
++    return peaks
++        .map((p, i) => {
++            const h = Math.max(1, (p / max) * 34);
++            return "M" + (i * 2 + 1) + " " + (36 - h) + "v" + 2 * h;
++        })
++        .join("");
++}
++export function Trim({ audio, initial, save }: { audio: AudioBuffer; initial: number; save: (ranges: [number, number][]) => void }) {
++    const { length, sampleRate: rate } = audio;
++    const shape = useMemo(() => waveform(audio), [audio]);
++    const [head, move] = useState(initial > 0 && initial < audio.duration ? Math.round(initial * rate) : Math.floor(length / 2));
++    const [start, left] = useState(0),
++        [end, right] = useState(length);
++    const [playing, play] = useState(false);
++    const [error, warn] = useState("");
++    const ctx = useRef<AudioContext | null>(null),
++        active = useRef<AudioBufferSourceNode | null>(null);
++    const frame = useRef(0);
++    function stop() {
++        cancelAnimationFrame(frame.current);
++        if (active.current) {
++            active.current.onended = null;
++            active.current.stop();
++            active.current.disconnect();
++            active.current = null;
++        }
++        play(false);
++    }
++    useEffect(
++        () => () => {
++            stop();
++            void ctx.current?.close();
++        },
++        [],
++    );
++    function listen(from: number, until: number) {
++        stop();
++        warn("");
++        try {
++            const context = (ctx.current ??= new AudioContext());
++            const source = context.createBufferSource();
++            active.current = source;
++            source.buffer = audio;
++            source.connect(context.destination);
++            const at = context.currentTime;
++            const tick = () => {
++                move(Math.min(until, from + Math.round((context.currentTime - at) * rate)));
++                frame.current = requestAnimationFrame(tick);
++            };
++            source.onended = () => {
++                if (active.current === source) {
++                    stop();
++                    move(until);
++                }
++            };
++            void context.resume().catch(() => {
++                if (active.current === source) {
++                    stop();
++                    warn("无法播放，请检查设备的音频输出。");
++                }
++            });
++            source.start(at, from / rate, (until - from) / rate);
++            play(true);
++            tick();
++        } catch {
++            stop();
++            warn("当前设备无法试听，请检查音频输出。");
++        }
++    }
++    const pct = (v: number) => (100 * v) / length + "%";
++    const seconds = (v: number) => Number((v / rate).toFixed(5));
++    const input = (name: string, value: number, update: (n: number) => void) => (
++        <label>
++            {name}
++            <input
++                aria-label={name + "（秒）"}
++                type="number"
++                min={0}
++                max={seconds(length)}
++                step="any"
++                value={seconds(value)}
++                onChange={(e) => {
++                    stop();
++                    const t = e.target.valueAsNumber;
++                    update(Number.isFinite(t) ? Math.max(0, Math.min(length, Math.round(t * rate))) : 0);
++                }}
++            />
++        </label>
++    );
++    const valid = start < end;
++    return (
++        <>
++            <div className="flex items-center justify-between text-xs tabular-nums">
++                <span>播放头 {stamp(head / rate)}</span>
++                <span>总长 {stamp(length / rate)}</span>
++            </div>
++            <div
++                className="relative h-20 rounded-lg overflow-hidden"
++                style={{ background: "color-mix(in srgb,currentColor 6%,transparent)" }}
++            >
++                {valid && (
++                    <div
++                        className="absolute inset-y-0"
++                        style={{
++                            left: pct(start),
++                            width: pct(end - start),
++                            background: "color-mix(in srgb,currentColor 11%,transparent)",
++                            borderInline: "1px solid",
++                        }}
++                    />
++                )}
++                <svg aria-hidden viewBox="0 0 480 72" preserveAspectRatio="none" className="absolute inset-0 size-full opacity-65">
++                    <path d={shape} stroke="currentColor" strokeWidth="1.35" />
++                </svg>
++                <div className="absolute inset-y-0 w-0.5 bg-current" style={{ left: "min(" + pct(head) + ", calc(100% - 2px))" }} />
++                <input
++                    aria-label="波形播放头"
++                    aria-valuetext={stamp(head / rate)}
++                    className="absolute inset-0 size-full cursor-crosshair opacity-0"
++                    type="range"
++                    min={0}
++                    max={length}
++                    step={1}
++                    value={head}
++                    onChange={(e) => {
++                        stop();
++                        move(+e.target.value);
++                    }}
++                />
++            </div>
++            <div className="flex flex-wrap gap-2">
++                <button onClick={() => (playing ? stop() : listen(head === length ? 0 : head, length))}>
++                    {playing ? (
++                        <>
++                            <Pause size={15} />
++                            暂停
++                        </>
++                    ) : (
++                        <>
++                            <Play size={15} />
++                            从此播放
++                        </>
++                    )}
++                </button>
++                <button
++                    onClick={() => {
++                        stop();
++                        left(head);
++                    }}
++                >
++                    设为起点
++                </button>
++                <button
++                    onClick={() => {
++                        stop();
++                        right(head);
++                    }}
++                >
++                    设为终点
++                </button>
++                <button
++                    onClick={() => {
++                        stop();
++                        left(0);
++                        right(length);
++                        move(Math.floor(length / 2));
++                    }}
++                >
++                    重置
++                </button>
++            </div>
++            <div className="grid grid-cols-2 gap-3">
++                {input("起点", start, left)}
++                {input("终点", end, right)}
++            </div>
++            <div className="flex items-center justify-between gap-2">
++                <button disabled={!valid} onClick={() => listen(start, end)}>
++                    <Play size={15} />
++                    试听选段
++                </button>
++                <span className="nt-caption">{valid ? "选段 " + stamp((end - start) / rate) : "起点须早于终点"}</span>
++            </div>
++            <div className="flex flex-wrap gap-2">
++                <button
++                    className="nt-confirm grow"
++                    disabled={!valid}
++                    onClick={() => {
++                        stop();
++                        save([[start, end]]);
++                    }}
++                >
++                    <AudioLines size={16} />
++                    保存选段
++                </button>
++                <button
++                    className="nt-confirm grow"
++                    disabled={head <= 0 || head >= length}
++                    onClick={() => {
++                        stop();
++                        save([
++                            [0, head],
++                            [head, length],
++                        ]);
++                    }}
++                >
++                    <Scissors size={16} />
++                    从播放头剪开
++                </button>
++            </div>
++            <p className="nt-caption">拖动波形上的播放头定位。保存选段会新建一个节点，剪开会把整段原声分成前后两个节点。</p>
++            {error && <p role="alert">{error}</p>}
++        </>
++    );
++}
+diff --git a/packages/workbench/src/components/canvas/shots/apply-profiles.tsx b/packages/workbench/src/components/canvas/shots/apply-profiles.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..35a1ddfc038e4d7bcedc6988b693e98ebd96f6f6
+--- /dev/null
++++ b/packages/workbench/src/components/canvas/shots/apply-profiles.tsx
+@@ -0,0 +1,144 @@
++import { useState } from "react";
++import { Link2 } from "lucide-react";
++import { nanoid } from "nanoid";
++import { toast } from "sonner";
++import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
++import type { CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
++import type { CanvasDocumentOp } from "@infinite-canvas/shared/canvas/ops/apply";
++import { formatConfigReference } from "@infinite-canvas/shared/canvas/config-references";
++import { appearance, type Book } from "./drama";
++import { Still } from "./drama-preview";
++import type { Media } from "./graph";
++
++export function ApplyProfiles({
++    book,
++    node,
++    session,
++    items,
++    close,
++}: {
++    book: Book;
++    node: CanvasNodeData;
++    session: CanvasSession;
++    items: Media[];
++    close: () => void;
++}) {
++    const [selected, set] = useState<Record<string, boolean>>({});
++    const [views, pick] = useState<Record<string, string>>({});
++    const media = new Map(items.map((m) => [m.key, m]));
++    const rows = [...book.people, ...book.places].flatMap((p) => {
++        const actor = book.people.includes(p);
++        const selectedView = views[p.id] ?? (!p.picture ? p.views?.find((v) => v.picture)?.id : undefined);
++        const { picture, detail } = appearance(p, selectedView);
++        const assets = [
++            { key: picture, label: actor ? "主体" : "场景", kind: "image" },
++            { key: p.sheet, label: "三视图", kind: "image" },
++            { key: node.type === "video" && p.voice, label: "音色", kind: "audio" },
++        ];
++        return assets.flatMap(({ key, label, kind }) => {
++            if (!key) return [];
++            const id = p.id + label;
++            const m = media.get(key);
++            const bad = !m || m.kind !== kind || key === node.id;
++            const title = p.name + " · " + label;
++            return [
++                {
++                    p,
++                    id,
++                    key,
++                    m,
++                    title,
++                    bad,
++                    selectedView,
++                    detail: label === "主体" || label === "场景" ? detail : "",
++                    options: label === "主体" || label === "场景" ? p.views : undefined,
++                },
++            ];
++        });
++    });
++    const chosen = rows.filter((x) => selected[x.id] && !x.bad);
++    const changeMode = node.type === "video" && node.metadata?.videoMode !== "reference";
++    function connect() {
++        const { nodes, connections } = session.getSnapshot();
++        const current = nodes.find((n) => n.id === node.id);
++        if (!current || current.metadata?.status === "loading" || session.signal.aborted) return;
++        const ids = new Set(chosen.map((x) => x.key));
++        const descendants = new Set([node.id]);
++        for (const id of descendants) for (const link of connections) if (link.fromNodeId === id) descendants.add(link.toNodeId);
++        if ([...ids].some((id) => descendants.has(id))) return toast.error("所选素材来自本节点的下游，请换用其他素材以免形成循环。");
++        const ops: CanvasDocumentOp[] = [];
++        let text = current.metadata?.composerContent ?? current.metadata?.prompt ?? "";
++        for (const id of ids) {
++            if (!connections.some((c) => c.fromNodeId === id && c.toNodeId === node.id))
++                ops.push({ type: "connect_nodes", connection: { id: nanoid(), fromNodeId: id, toNodeId: node.id } });
++        }
++        for (const x of chosen) {
++            const line = [x.title, x.detail, formatConfigReference(x.key)].filter(Boolean).join(" ");
++            if (!text.split("\n").includes(line)) text += (text ? "\n" : "") + line;
++        }
++        ops.push({
++            type: "update_node",
++            id: node.id,
++            metadata: { composerContent: text, ...(changeMode ? { videoMode: "reference" } : {}) },
++        });
++        session.transact(ops, { source: { kind: "ui" }, selection: { nodeIds: [node.id], connectionId: null } });
++        close();
++        toast.success("已连线并加入提示词，可撤销");
++    }
++    return (
++        <>
++            <div className="nt-list">
++                {rows.map(({ id, key, m, title, options, p, bad, selectedView }) => (
++                    <div key={id} className="nt-link">
++                        <label>
++                            <input
++                                type="checkbox"
++                                disabled={bad}
++                                checked={!bad && !!selected[id]}
++                                onChange={(e) => set({ ...selected, [id]: e.target.checked })}
++                            />
++                            {m?.kind === "image" && (
++                                <span className="nt-mini">
++                                    <Still m={m} />
++                                </span>
++                            )}
++                            <span>
++                                {title}
++                                {bad && (key === node.id ? "（当前节点）" : "（请重新绑定）")}
++                            </span>
++                        </label>
++                        {options?.length ? (
++                            <select
++                                aria-label={title + "参考"}
++                                value={selectedView ?? ""}
++                                onChange={(e) => pick({ ...views, [p.id]: e.target.value })}
++                            >
++                                <option value="" disabled={!p.picture}>
++                                    主图
++                                </option>
++                                {options.map((v) => (
++                                    <option key={v.id} value={v.id} disabled={!v.picture}>
++                                        {v.name || "未命名"}
++                                    </option>
++                                ))}
++                            </select>
++                        ) : null}
++                    </div>
++                ))}
++            </div>
++            {!rows.length ? (
++                <p>先在本画布的图片节点绑定主体或场景。视频也可引用音频节点绑定的音色。</p>
++            ) : (
++                <>
++                    <p className="nt-caption">
++                        保留原提示词，追加选中的参考并自动连线。{changeMode ? "视频将切换至参考模式。" : ""}不会自动生成。
++                    </p>
++                    <button className="nt-confirm" onClick={connect} disabled={!chosen.length || node.metadata?.status === "loading"}>
++                        <Link2 size={16} />
++                        连线并引用{chosen.length ? " · " + chosen.length : ""}
++                    </button>
++                </>
++            )}
++        </>
++    );
++}
+diff --git a/packages/workbench/src/components/canvas/shots/drama-studio.tsx b/packages/workbench/src/components/canvas/shots/drama-studio.tsx
+index 939819a661417327925d71aa3df5f6dd8ac1534e..9ddb22e392b4cac9cef81e7753fc2a90590f3bee 100644
+--- a/packages/workbench/src/components/canvas/shots/drama-studio.tsx
++++ b/packages/workbench/src/components/canvas/shots/drama-studio.tsx
+@@ -9,7 +9,7 @@ import { toast } from "sonner";
+ import { addShots, availableMedia } from "./graph";
+ import { audit, type Book } from "./drama";
+ import { Profiles } from "./drama-profiles";
+-import { useDrama } from "./drama-store";
++import { useProjectBook } from "./project-book";
+ import "./drama.css";
+ type Params = {
+     session: CanvasSession;
+@@ -25,7 +25,7 @@ const tabs = [
+     ["tools", "工作流工具箱", Wrench],
+ ] as const;
+ export function DramaStudio({ session, locate, center, append }: Params) {
+-    const { book: b, status, change, reload } = useDrama(session.projectId);
++    const { book: b, status, change, reload } = useProjectBook();
+     const [tab, go] = useState<(typeof tabs)[number][0]>("profiles");
+     const graph = useSyncExternalStore(session.subscribe, session.getSnapshot);
+     const media = useMemo(() => availableMedia(graph.nodes), [graph.nodes]);
+diff --git a/packages/workbench/src/components/canvas/shots/node-binding.css b/packages/workbench/src/components/canvas/shots/node-binding.css
+new file mode 100644
+index 0000000000000000000000000000000000000000..05a02a7ef4e3a7034d11d843616a19e170d85aae
+--- /dev/null
++++ b/packages/workbench/src/components/canvas/shots/node-binding.css
+@@ -0,0 +1,81 @@
++.node-tools {
++    display: grid;
++    gap: 14px;
++    font-size: 14px;
++    overflow-wrap: anywhere;
++    grid-template-columns: minmax(0, 1fr);
++}
++.node-tools .nt-caption {
++    font-size: 12px;
++    opacity: 0.72;
++    line-height: 1.6;
++}
++.node-tools :is(label, button, .nt-source, .nt-link) {
++    display: flex;
++    align-items: center;
++    gap: 10px;
++    min-width: 0;
++}
++.node-tools :is(.nt-link, label) {
++    justify-content: space-between;
++}
++.node-tools .nt-link label {
++    justify-content: flex-start;
++    cursor: pointer;
++}
++.node-tools :is(select, input:not([type="checkbox"], [type="range"]), button) {
++    padding: 8px 10px;
++    border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
++    border-radius: 9px;
++    min-width: 0;
++}
++.node-tools :is(select, input[type="number"], input:not([type])) {
++    flex: 1;
++    max-width: 73%;
++    color: inherit;
++    background: var(--workbench-elevated-panel);
++}
++.node-tools .nt-link select {
++    max-width: 38%;
++}
++.node-tools button {
++    flex-shrink: 0;
++    justify-content: center;
++    gap: 6px;
++    font-size: 13px;
++    cursor: pointer;
++}
++.node-tools button:disabled {
++    opacity: 0.45;
++    cursor: not-allowed;
++}
++.node-tools button:hover:enabled {
++    background: color-mix(in srgb, currentColor 7%, transparent);
++}
++.node-tools .nt-confirm {
++    font-weight: 600;
++    border-color: currentColor;
++}
++.node-tools .nt-list {
++    max-height: 46dvh;
++    overflow: auto;
++    display: grid;
++    gap: 12px;
++}
++.node-tools .nt-source img,
++.node-tools .nt-mini img {
++    object-fit: cover;
++    border-radius: 8px;
++    width: 64px;
++    height: 64px;
++}
++.node-tools .nt-mini img {
++    width: 36px;
++    height: 36px;
++}
++.node-tools :is(.nt-mini, .nt-source img) {
++    flex-shrink: 0;
++}
++.node-tools :is(input, progress) {
++    accent-color: var(--primary, currentColor);
++}
+diff --git a/packages/workbench/src/components/canvas/shots/node-binding.tsx b/packages/workbench/src/components/canvas/shots/node-binding.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..0a7c32d2d232c74d739651e0b5acb71b434b35c7
+--- /dev/null
++++ b/packages/workbench/src/components/canvas/shots/node-binding.tsx
+@@ -0,0 +1,192 @@
++import { useState } from "react";
++import { toast } from "sonner";
++import { Link2, Unlink2, AudioLines } from "lucide-react";
++import { nanoid } from "nanoid";
++import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
++import type { CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
++import { CanvasDialog } from "../canvas-dialog";
++import { card, type Book, type Profile } from "./drama";
++import { Still } from "./drama-preview";
++import { availableMedia, type Media } from "./graph";
++import { useLinks, useProjectBook, type Link, type Slot } from "./project-book";
++import { ApplyProfiles } from "./apply-profiles";
++import "./node-binding.css";
++
++export const bindingTitles = { people: "绑定主体", places: "绑定场景", voice: "绑定音色", use: "引用档案" };
++export type BindingAction = keyof typeof bindingTitles;
++export function NodeBinding({
++    session,
++    node,
++    action,
++    close,
++}: {
++    session: CanvasSession;
++    node: CanvasNodeData;
++    action: BindingAction;
++    close: () => void;
++}) {
++    const { book, status, reload, change } = useProjectBook();
++    const items = availableMedia(session.getSnapshot().nodes);
++    const source = items.find((m) => m.key === node.id);
++    return (
++        <CanvasDialog open title={bindingTitles[action]} width={470} onClose={close}>
++            <div className="node-tools">
++                <div className="nt-caption">
++                    当前画布 · {node.title} {status.includes("重试") && <button onClick={reload}>{status}</button>}
++                </div>
++                {book ? (
++                    action === "use" ? (
++                        <ApplyProfiles session={session} book={book} node={node} items={items} close={close} />
++                    ) : source && source.kind === (action === "voice" ? "audio" : "image") ? (
++                        <Bind
++                            source={source}
++                            book={book}
++                            action={action}
++                            save={(next) => {
++                                change(next);
++                                close();
++                            }}
++                        />
++                    ) : (
++                        <p>素材不可用，请重新选择。</p>
++                    )
++                ) : (
++                    <p role="status">{status}</p>
++                )}
++            </div>
++        </CanvasDialog>
++    );
++}
++
++function Bind({
++    source,
++    book,
++    action,
++    save,
++}: {
++    source: Media;
++    book: Book;
++    action: Exclude<BindingAction, "use">;
++    save: (b: Book) => void;
++}) {
++    const actor = action !== "places",
++        audio = action === "voice",
++        group = actor ? "people" : "places";
++    const kind = actor ? "主体" : "场景",
++        variant = actor ? "造型" : "机位";
++    const list = book[group];
++    const bound = useLinks(source.key)?.filter((x) => x.group === group);
++    const [id, select] = useState(bound?.[0]?.profile.id ?? "");
++    const [name, rename] = useState("");
++    const [field, assign] = useState(bound?.[0]?.view ?? bound?.[0]?.slot ?? "picture");
++    const [title, titleView] = useState("");
++    const existing = list.find((p) => p.id === id);
++    const target = audio ? "voice" : existing ? field : "picture";
++    const view = existing?.views?.find((x) => x.id === target);
++    const slot: Slot = view || target === "new" ? "view" : target === "voice" ? "voice" : target === "sheet" ? "sheet" : "picture";
++    const old = slot === "view" ? view?.picture : existing?.[slot];
++    const update = (profile: Profile) =>
++        save({
++            ...book,
++            [group]: list.some((p) => p.id === profile.id) ? list.map((p) => (p.id === profile.id ? profile : p)) : [...list, profile],
++        });
++    function unlink({ profile, slot, view }: Link) {
++        update(
++            slot === "view"
++                ? { ...profile, views: profile.views?.map((x) => (x.id === view ? { ...x, picture: "" } : x)) }
++                : { ...profile, [slot]: "" },
++        );
++        toast.success("已解除绑定，保留档案和原素材");
++    }
++    function bind() {
++        const p = existing ?? card(name.trim());
++        if (!p.name.trim()) return toast.error("请先填写" + kind + "名称");
++        if (!existing && list.some((x) => x.name.trim() === p.name)) return toast.error("已有同名" + kind + "，请在上方直接选择");
++        if (target === "new" && (!title.trim() || p.views?.some((x) => x.name.trim() === title.trim())))
++            return toast.error("请填写不重复的" + variant + "名称");
++        const picture = source.key;
++        const views = p.views ?? [];
++        update(
++            slot === "view"
++                ? {
++                      ...p,
++                      views: view
++                          ? views.map((v) => (v.id === view.id ? { ...v, picture } : v))
++                          : [...views, { id: nanoid(), name: title.trim(), detail: "", picture }],
++                  }
++                : { ...p, [slot]: picture },
++        );
++        toast.success("已绑定到本画布的" + kind + "「" + p.name + "」");
++    }
++    return (
++        <>
++            <div className="nt-source">
++                {audio ? <AudioLines /> : <Still m={source} />}
++                <div>
++                    <strong>{audio ? "专属音色" : actor ? "主体参考" : "场景参考"}</strong>
++                    <p className="nt-caption">{audio ? "在本画布的视频节点勾选音色即可引用。" : "可在本画布的图片、视频和分镜中引用。"}</p>
++                </div>
++            </div>
++            {bound?.map((link) => (
++                <div className="nt-link" key={link.profile.id + link.slot + link.view}>
++                    <span>{link.label}</span>
++                    <button onClick={() => unlink(link)}>
++                        <Unlink2 size={14} />
++                        解除绑定
++                    </button>
++                </div>
++            ))}
++            <label>
++                选择{kind}
++                <select
++                    aria-label={"选择" + kind}
++                    value={id}
++                    onChange={(e) => {
++                        select(e.target.value);
++                        assign("picture");
++                    }}
++                >
++                    <option value="">＋ 新建{kind}</option>
++                    {list.map((p) => (
++                        <option key={p.id} value={p.id}>
++                            {p.name || "未命名"}
++                        </option>
++                    ))}
++                </select>
++            </label>
++            {!existing ? (
++                <label>
++                    {kind}名称
++                    <input placeholder={actor ? "例如 林夏" : "例如 车站大厅"} value={name} onChange={(e) => rename(e.target.value)} />
++                </label>
++            ) : (
++                !audio && (
++                    <label>
++                        绑定位置
++                        <select aria-label="绑定位置" value={field} onChange={(e) => assign(e.target.value)}>
++                            <option value="picture">{actor ? "主体主图" : "场景主图"}</option>
++                            {actor && <option value="sheet">三视图</option>}
++                            {existing.views?.map((v) => (
++                                <option key={v.id} value={v.id}>
++                                    {variant} · {v.name}
++                                </option>
++                            ))}
++                            <option value="new">＋ 新增{variant}</option>
++                        </select>
++                    </label>
++                )
++            )}
++            {target === "new" && (
++                <label>
++                    {variant}名称
++                    <input value={title} placeholder={actor ? "例如 雨衣" : "例如 正门反打"} onChange={(e) => titleView(e.target.value)} />
++                </label>
++            )}
++            {old && old !== source.key && <p className="nt-caption">此位置已有素材，替换后保留旧节点和已建镜头。</p>}
++            <button className="nt-confirm" disabled={old === source.key} onClick={bind}>
++                <Link2 size={16} />
++                {old === source.key ? "已绑定" : old ? "替换绑定" : existing ? "确认绑定" : "新建并绑定"}
++            </button>
++        </>
++    );
++}
+diff --git a/packages/workbench/src/components/canvas/shots/project-book.tsx b/packages/workbench/src/components/canvas/shots/project-book.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..0208f2230224b599772b2ca38e22389144263e2d
+--- /dev/null
++++ b/packages/workbench/src/components/canvas/shots/project-book.tsx
+@@ -0,0 +1,57 @@
++import { createContext, useContext, useMemo, type ReactNode } from "react";
++import { useDrama } from "./drama-store";
++import type { Book, Profile } from "./drama";
++
++const Store = createContext<ReturnType<typeof useDrama> | null>(null);
++export function useProjectBook() {
++    const store = useContext(Store);
++    if (!store) throw Error("未打开画布项目");
++    return store;
++}
++export type Slot = "picture" | "sheet" | "voice" | "view";
++export type Link = { group: "people" | "places"; profile: Profile; slot: Slot; view?: string; label: string };
++const Index = createContext(new Map<string, Link[]>());
++export const useLinks = (id: string) => useContext(Index).get(id);
++function links(book?: Book) {
++    const byNode = new Map<string, Link[]>();
++    for (const group of ["people", "places"] as const) {
++        for (const profile of book?.[group] ?? []) {
++            const actor = group === "people";
++            function add(node: string | undefined, slot: Slot, name: string, view?: string) {
++                if (!node) return;
++                const label = (profile.name || "未命名") + " · " + name;
++                const list = byNode.get(node) ?? [];
++                list.push({ group, profile, slot, label, view });
++                byNode.set(node, list);
++            }
++            add(profile.picture, "picture", actor ? "主体" : "场景");
++            if (actor) {
++                add(profile.sheet, "sheet", "三视图");
++                add(profile.voice, "voice", "音色");
++            }
++            for (const v of profile.views ?? []) add(v.picture, "view", v.name || (actor ? "造型" : "机位"), v.id);
++        }
++    }
++    return byNode;
++}
++export function ProjectBook({ project, children }: { project: string; children: ReactNode }) {
++    const store = useDrama(project);
++    const index = useMemo(() => links(store.book), [store.book?.people, store.book?.places]);
++    return (
++        <Store.Provider value={store}>
++            <Index.Provider value={index}>{children}</Index.Provider>
++        </Store.Provider>
++    );
++}
++export function BindingLabel({ id }: { id: string }) {
++    const list = useLinks(id);
++    if (!list?.length) return null;
++    return (
++        <div
++            data-node-binding={id}
++            className="pointer-events-none absolute bottom-full left-2 mb-1 max-w-[calc(100%-16px)] truncate text-xs font-medium"
++        >
++            {list.map((x) => x.label).join("  /  ")}
++        </div>
++    );
++}
+diff --git a/packages/workbench/src/pages/canvas/project.tsx b/packages/workbench/src/pages/canvas/project.tsx
+index 9c901d059194af9d974f9dc3eed930bc8395473d..cfd226272b3ddd0813219c4bcd07bc8184b88fa3 100644
+--- a/packages/workbench/src/pages/canvas/project.tsx
++++ b/packages/workbench/src/pages/canvas/project.tsx
+@@ -6,7 +6,10 @@ import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, Pointe
+ import { useNavigate, useParams } from "react-router-dom";
+ import { branch } from "@workbench/components/canvas/shots/graph";
+ import { Work } from "@workbench/components/canvas/work/work";
++import { ProjectBook } from "@workbench/components/canvas/shots/project-book";
++import { NodeBinding, type BindingAction } from "@workbench/components/canvas/shots/node-binding";
+ import { Shots } from "@workbench/components/canvas/shots/shots";
++import { NodeAudio, type AudioAction } from "@workbench/components/canvas/edit/node-audio";
+ import { Timeline } from "@workbench/components/canvas/edit/timeline";
+ import { Group, LoaderCircle, Video } from "lucide-react";
+ import { saveAs } from "file-saver";
+@@ -133,7 +136,7 @@ export default function CanvasPage() {
+         </main>
+     );
+     if (!exists || !opened || opened.project.id !== projectId || opened.reloadVersion !== reloadVersion || opened.session.signal.aborted) return <CanvasRefreshShell />;
+-    return <InfiniteCanvasPage key={`${projectId}:${reloadVersion}`} project={opened.project} session={opened.session} />;
++    return <ProjectBook key={`${projectId}:${reloadVersion}`} project={opened.session.projectId}><InfiniteCanvasPage project={opened.project} session={opened.session} /></ProjectBook>;
+ }
+ 
+ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; session: CanvasSession }) {
+@@ -381,6 +384,8 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
+     useCanvasProjectExport(session);
+     useMediaPicker(session, getCanvasCenter);
+     useLayoutEffect(() => getCanvasCenter ? registerCanvasCreationMenus(session, getCanvasCenter) : undefined, [session, getCanvasCenter]);
++    const [sound, editSound] = useState<AudioAction|null>(null);
++    const [binding, bind] = useState<{id:string;action:BindingAction}|null>(null);
+     const [timeline, openTimeline] = useState<{node?:string;time?:number;append?:string[]}|null>(null);
+     const [work, showWork] = useState(false);
+     const [shots, showShots] = useState<"auto" | "compare" | null>(null);
+@@ -491,6 +496,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
+     );
+ 
+     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
++    const bindingNode = binding && nodeById.get(binding.id);
+ 
+     // Connections are culled like nodes; a cubic curve stays inside its control-point hull, so endpoint bounds widened by the curvature is a safe test.
+     const visibleConnections = useMemo(
+@@ -1252,7 +1258,18 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
+                         requestAnimationFrame(()=>focusNode(id));
+                     }
+                 }}/>}
++                {binding && bindingNode && <NodeBinding key={binding.id} session={session} node={bindingNode} action={binding.action} close={()=>bind(null)}/>}
++                {sound && <NodeAudio session={session} action={sound} close={id=>{
++                    editSound(null);
++                    if(id) locateShot(id);
++                }}/>}
+                 <CanvasNodeHoverToolbar
++                    onSound={(id,mode)=>{
++                        const player=Array.from(containerRef.current?.querySelectorAll<HTMLMediaElement>("[data-node-id] audio, [data-node-id] video")??[]).find(el=>el.closest<HTMLElement>("[data-node-id]")?.dataset.nodeId===id);
++                        player?.pause();
++                        editSound({id,mode,time:player?.currentTime??0});
++                    }}
++                    onBind={(id,action)=>bind({id,action})}
+                     onVersion={id => locateShot(branch(session, id))}
+                     onEdit={editClip}
+                     node={isNodeDragging || isNodeResizing || nodeImageSettingsOpen || Boolean(referencePickerNodeId) || expandedBatchNodeIds.has(toolbarNode?.id || "") ? null : toolbarNode}
