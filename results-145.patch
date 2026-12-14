@@ -1,0 +1,519 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 10655a855bff26a7031567fcc9a2eea844842cd0..c25a4a761763ba1fa6d5f8488b69a75a22417796 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,12 @@
+ 
+ ## Unreleased
+ 
++## v1.4.5
++
+++ [修复] CGER 视频任务遇到离线误报、查单超时或临时网关故障时持续跟进原单。已接单的异步图片也会在短暂查单故障后继续查询。
+++ [修复] 视频下载中断或连续 40 秒没有收到数据时，重新查询原单获取链接，最多自动补下载 3 次。仍未成功可在原节点点「继续下载」。
+++ [修复] 提取视频封面超过 10 秒时，先保存和显示视频。以上恢复过程均不会重新提交生成。
++
+ ## v1.4.4
+ 
+ + [新增] 桌面版发现正式新版后自动下载并校验安装包，正常退出后备份安装，下次打开生效。网页版保留手动下载。
+diff --git a/README.md b/README.md
+index 6faaffbcd876752008a44a0f90e4c40dad53fc5b..0870b1b5ec8e0f6fe37aee9e03f7699c99ec4d47 100644
+--- a/README.md
++++ b/README.md
+@@ -3,7 +3,7 @@
+ <h1 align="center">CGER 无限画布</h1>
+ <p align="center">把文字、参考图、分镜和视频连成一张可编辑的画布。</p>
+ 
+-## 下载 v1.4.4
++## 下载 v1.4.5
+ 
+ | 平台 | 下载 | 打开方式 |
+ | --- | --- | --- |
+diff --git a/VERSION b/VERSION
+index 44c34055613ab8d4e5d2f34aaf13668b0afc46c3..75e9e45646c76508dfd2a441e88802b5be99288c 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-v1.4.4
+\ No newline at end of file
++v1.4.5
+\ No newline at end of file
+diff --git a/apps/web/mac/subscriptions.cjs b/apps/web/mac/subscriptions.cjs
+index 0dc160d6c2895b3aa048621cca7be56a98e599f8..5dc639027f01ca23780f9d0040e4759bd8a3463d 100644
+--- a/apps/web/mac/subscriptions.cjs
++++ b/apps/web/mac/subscriptions.cjs
+@@ -175,7 +175,7 @@ async function codexCatalog() {
+     });
+ 
+     try {
+-        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.4" } });
++        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.5" } });
+         send({ method: "initialized", params: {} });
+         const { account } = await rpc("account/read", { refreshToken: false });
+         if (!account) refuse("未登录 Codex。请在官方桌面版用 ChatGPT 登录。" + (windows ? "使用 WSL 时还需在 Windows 端登录。" : ""));
+@@ -391,7 +391,7 @@ async function miniCatalog() {
+     const call = (id, method, params) => proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+     proc.once("error", () => lines.close());
+     try {
+-        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.4" } });
++        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.5" } });
+         for await (const line of lines) {
+             if (!line.startsWith("{")) continue;
+             const res = JSON.parse(line);
+diff --git a/apps/web/windows/package.json b/apps/web/windows/package.json
+index 86f0a69d7ad4f3df2af0e62c4c33f7eb362464e3..678e7924d4279ad59d578d70142224e90f1b5929 100644
+--- a/apps/web/windows/package.json
++++ b/apps/web/windows/package.json
+@@ -1 +1 @@
+-{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.4.4","main":"main.cjs"}
++{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.4.5","main":"main.cjs"}
+diff --git a/packages/model-runtime/src/call-scripts/cger.ts b/packages/model-runtime/src/call-scripts/cger.ts
+index 95598dcf36a9d63c1e59a3b6a4c8dda1ea6c1580..a4c7ac33bfbeb48fcaca60804037d266fb3c6fd9 100644
+--- a/packages/model-runtime/src/call-scripts/cger.ts
++++ b/packages/model-runtime/src/call-scripts/cger.ts
+@@ -42,7 +42,12 @@ const id = state.id;
+ while (id && ["queued", "processing"].includes(state.status)) {
+     if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
+     await utils.sleep((Number(state.poll_after) || 5) * 1000);
+-    state = await utils.http.get("/images/" + encodeURIComponent(id));
++    try {
++        state = await utils.http.get("/images/" + encodeURIComponent(id));
++    } catch (error) {
++        if (!["MODEL_BUSY", "MODEL_NETWORK"].includes(error?.code)) throw error;
++        // Keep the accepted order and wait for its next scheduled check.
++    }
+ }
+ if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
+ if (state.error || state.status === "failed") throw new Error("image request failed", { cause: { data: state } });
+diff --git a/packages/model-runtime/src/execute.ts b/packages/model-runtime/src/execute.ts
+index 5155dc8e25d61d044de72fda01a3230ae5c21015..9ac496903ae03d759a50df5ac43a6a5ebc126c43 100644
+--- a/packages/model-runtime/src/execute.ts
++++ b/packages/model-runtime/src/execute.ts
+@@ -88,6 +88,8 @@ export async function executeModel<A extends ModelAction>(run: ModelRun & { acti
+             ...inputs,
+             capability,
+             script: run.call.script,
++            cgerQuery: (action === "video-query" && run.call.scriptId === "cger-video") ||
++                (action === "image" && run.call.scriptId === "cger-image"),
+             config: run.config,
+             prompt: run.prompt,
+             options: run.options,
+diff --git a/packages/model-runtime/src/script.ts b/packages/model-runtime/src/script.ts
+index c6fe029afbca17d23e909b4bb4ef551aa3301ce6..cedf0c4c9f4122282d5495febca7e9dde0d187d2 100644
+--- a/packages/model-runtime/src/script.ts
++++ b/packages/model-runtime/src/script.ts
+@@ -5,7 +5,7 @@ import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-executi
+ import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
+ import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
+ 
+-type RequestOptions = { onResponse?: (data: unknown) => void; signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void };
++type RequestOptions = { cgerQuery?: boolean; onResponse?: (data: unknown) => void; signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void };
+ 
+ export type PluginHttpOptions = {
+     headers?: Record<string, string>;
+@@ -22,6 +22,7 @@ export type PluginHttp = {
+ export type PluginPollOptions = { intervalMs?: number; timeoutMs?: number };
+ 
+ export type ScriptArgs = {
++    cgerQuery?: boolean;
+     onResponse?: (data: unknown) => void;
+     capability: ModelCapability;
+     script: string;
+@@ -147,15 +148,28 @@ function pluginUrl(config: ModelExecutionConfig, path: string, host: ScriptHost)
+ function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, options?: RequestOptions): PluginHttp {
+     const run = async (method: "get" | "post", path: string, body: unknown, opts?: PluginHttpOptions) => {
+         const isForm = typeof FormData !== "undefined" && body instanceof FormData;
++        // Saved video scripts also pass through here. Never time out or replay a submission.
++        const check = options?.cgerQuery && method === "get";
+         const response = await traceRequest({
+             method,
++            timeout: check ? 20_000 : undefined,
+             url: pluginUrl(config, path, host),
+             data: method === "post" ? body : undefined,
+             params: opts?.params,
+             headers: pluginHeaders({ Authorization: `Bearer ${config.apiKey}`, ...opts?.headers }, method === "post" && !isForm && body !== undefined),
+             responseType: opts?.responseType === "blob" ? "arraybuffer" : opts?.responseType || "json",
+             signal: options?.signal,
+-        }, options?.onUpstream);
++        }, options?.onUpstream).catch((error: unknown) => {
++            options?.signal?.throwIfAborted();
++            if (check && axios.isAxiosError(error)) {
++                const status = error.response?.status;
++                if (status && [408, 429, 500, 502, 503, 504].includes(status) && error.response?.data?.error?.code !== "invalid_api_key")
++                    throw new ModelExecutionError("MODEL_BUSY");
++                if (!status && ["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT", "ECONNRESET"].includes(error.code ?? ""))
++                    throw new ModelExecutionError("MODEL_NETWORK");
++            }
++            throw error;
++        });
+         options?.onResponse?.(response.data);
+         if (response.data?.error) throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
+         return opts?.responseType === "blob" && !(response.data instanceof Blob) ? new Blob([response.data], { type: response.headers["content-type"] as string }) : response.data;
+@@ -274,7 +288,7 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
+         taskId: args.taskId,
+         signal,
+         utils: {
+-            http: createPluginHttp(config, host, { signal, onUpstream: args.onUpstream, onResponse: args.onResponse }),
++            http: createPluginHttp(config, host, { signal, cgerQuery: args.cgerQuery, onUpstream: args.onUpstream, onResponse: args.onResponse }),
+             request: createPluginRequest(config, host, { signal, onUpstream: args.onUpstream, onResponse: args.onResponse }),
+             stream: (options: ScriptStreamOptions, onEvent: (event: Record<string, unknown>) => void) => streamModelEvents(config, host, options, onEvent, { signal, onUpstream: args.onUpstream }),
+             onDelta: args.onDelta,
+diff --git a/packages/shared/src/model-http.ts b/packages/shared/src/model-http.ts
+index f10461790d0db2e509fc6aee522734a24f1ad730..21d804f6b7716d8489485599910c172c28992ef0 100644
+--- a/packages/shared/src/model-http.ts
++++ b/packages/shared/src/model-http.ts
+@@ -57,6 +57,8 @@ export class ModelExecutionError extends Error {
+     constructor(public code: ModelErrorCode, public detail?: string) { super(detail ?? modelErrorMessages[code]); }
+ }
+ 
++export const videoDownloadPending = "视频已生成，暂未保存到本机。请点「继续下载」，不会重新下单。";
++
+ // CGER 的原单持续跟进到终态。其他渠道保留原有查询次数。
+ export function videoQueryLimit(scriptId?: string) {
+     return scriptId === "cger-video" ? Infinity : 120;
+diff --git a/packages/workbench/src/components/canvas/nodes/media.tsx b/packages/workbench/src/components/canvas/nodes/media.tsx
+index 83c38bfcc968aef44be3908515497332d4ca2fa4..25b672574f650aa85dcbe719781afaf1648a33b3 100644
+--- a/packages/workbench/src/components/canvas/nodes/media.tsx
++++ b/packages/workbench/src/components/canvas/nodes/media.tsx
+@@ -1,4 +1,4 @@
+-import { missingOrder } from "@workbench/lib/canvas/canvas-generation-helpers";
++import { missingOrder, pendingVideoDownload } from "@workbench/lib/canvas/canvas-generation-helpers";
+ import { useVideoProgress, videoProgressKey } from "@workbench/stores/canvas/use-video-progress";
+ import { toast } from "sonner";
+ import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
+@@ -57,7 +57,7 @@ export function MediaContent({ ctx }: CanvasNodeContentProps) {
+                 onMouseDown={(event) => event.stopPropagation()}
+             >
+                 <RefreshCw className="size-3.5" />
+-                {missingOrder(node) ? "找回原单" : paused ? "恢复查询" : node.metadata.webVideoTask || node.metadata.tasks?.length ? "查询原任务" : video ? "重新生成" : "重试"}
++                {pendingVideoDownload(node) ? "继续下载" : missingOrder(node) ? "找回原单" : paused ? "恢复查询" : node.metadata.webVideoTask || node.metadata.tasks?.length ? "查询原任务" : video ? "重新生成" : "重试"}
+             </button>
+         </div>
+     );
+diff --git a/packages/workbench/src/lib/canvas/canvas-generation-helpers.ts b/packages/workbench/src/lib/canvas/canvas-generation-helpers.ts
+index d6a693b474fb2629a1f69cfe27482349d0884ba5..3441b910bdc7507f0b3a8a8c8a8027d44a8e0054 100644
+--- a/packages/workbench/src/lib/canvas/canvas-generation-helpers.ts
++++ b/packages/workbench/src/lib/canvas/canvas-generation-helpers.ts
+@@ -1,6 +1,6 @@
+ import { defaultConfig, resolveModelForCapability, type AiConfig } from "@workbench/stores/use-config-store";
+ import { PluginError } from "@infinite-canvas/shared/plugins";
+-import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
++import { ModelExecutionError, videoDownloadPending } from "@infinite-canvas/shared/model-http";
+ 
+ import { canvasMediaReferences } from "@workbench/lib/canvas/canvas-node-factory";
+ import { hasNodeMedia } from "@workbench/lib/media-source";
+@@ -75,7 +75,13 @@ export function hasResumableVideoTask(projectId: string, node: ReadonlyCanvasNod
+     return !localMode && !!task && !task.paused && isWebVideoTaskOwner(projectId, node, task);
+ }
+ 
++export function pendingVideoDownload(node: ReadonlyCanvasNode) {
++    const m = node.metadata;
++    return !!m?.webVideoTask && m.status === "error" && (m.errorDetails === videoDownloadPending || !!m.errorDetails?.includes("视频已生成，但下载未完成"));
++}
++
+ export function missingOrder(node: ReadonlyCanvasNode) {
++    if (pendingVideoDownload(node)) return false;
+     const m = node.metadata;
+     return node.type === "video" && m?.status === "error" && (!m.webVideoTask || m.webVideoTask.id.startsWith("receipt:")) && !m.tasks?.length &&
+         (m.webVideoTask?.id.startsWith("receipt:") || typeof m.cgerRecoveryId === "string" || /未取得视频任务编号|请先到 CGER 核对订单状态|CGER 视频订单待核对/.test(m.errorDetails ?? ""));
+diff --git a/packages/workbench/src/pages/canvas/hooks/web-video-task.ts b/packages/workbench/src/pages/canvas/hooks/web-video-task.ts
+index d8be6f48ab6df960ddbdca36338678faac57223e..96f4132af9284768772214eeaae3f923dc3e0e64 100644
+--- a/packages/workbench/src/pages/canvas/hooks/web-video-task.ts
++++ b/packages/workbench/src/pages/canvas/hooks/web-video-task.ts
+@@ -3,7 +3,7 @@ import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
+ import { sha256 } from "@infinite-canvas/shared/utils/sha256";
+ import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
+ import { models } from "@workbench/services/api/models/runtime";
+-import { resolveGeneratedVideo, videoChannelFingerprint, waitForVideoGenerationTask } from "@workbench/services/api/video";
++import { receiveVideo, videoChannelFingerprint, waitForVideoGenerationTask } from "@workbench/services/api/video";
+ import { trackVideo } from "@workbench/stores/canvas/use-video-progress";
+ import type { UploadedFile } from "@workbench/services/file-storage";
+ import { storage } from "@workbench/services/storage/runtime";
+@@ -103,7 +103,7 @@ export async function readWebVideoTaskResult(session: CanvasSession, binding: Ca
+         observing.throwIfAborted();
+         if (!original) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_UNVERIFIED");
+         await callScriptsReady;
+-        const result = await waitForVideoGenerationTask(async () => {
++        const query = () => waitForVideoGenerationTask(async () => {
+             await channelWrites.flush();
+             const config = getConfig();
+             if (await videoChannelFingerprint(config, model, runId) !== original) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
+@@ -114,8 +114,8 @@ export async function readWebVideoTaskResult(session: CanvasSession, binding: Ca
+             onWaiting: scriptId === "cger-video" && typeof window !== "undefined" ? (refresh, interrupted, review) =>
+                 progress.show(interrupted ? "连接中断 · 等待查询原任务" : review ? "待核对 · 每分钟只查原单，请勿重复提交" : "生成中", refresh) : undefined,
+         });
++        const source = await receiveVideo(query, observing, progress.show, scriptId === "cger-video");
+         observing.throwIfAborted();
+-        const source = await resolveGeneratedVideo(result, observing, progress.show, true);
+         await session.commitMediaResult(source, observing, apply, { onAccepted: () => { accepted = true; options?.onAccepted?.(); } });
+     } catch (error) {
+         if (!accepted) observing.throwIfAborted();
+diff --git a/packages/workbench/src/services/api/video.ts b/packages/workbench/src/services/api/video.ts
+index 2264f941232d1ba93f831d2f40a619241151d239..c9546186783e1429d364459471bfc3a09801ba02 100644
+--- a/packages/workbench/src/services/api/video.ts
++++ b/packages/workbench/src/services/api/video.ts
+@@ -1,6 +1,6 @@
+ import type { CatalogLabel } from "@workbench/lib/cger-catalog";
+ import { nanoid } from "nanoid";
+-import { videoQueryDelay, videoQueryLimit, modelAssetUrl, type ModelAsset, ModelExecutionError } from "@infinite-canvas/shared/model-http";
++import { videoDownloadPending, videoQueryDelay, videoQueryLimit, modelAssetUrl, type ModelAsset, ModelExecutionError } from "@infinite-canvas/shared/model-http";
+ import { modelConnectionFingerprint } from "@infinite-canvas/shared/channels";
+ 
+ import { clampVideoSeconds, computeVideoSize, inferVideoRatio } from "@workbench/lib/media-size";
+@@ -109,19 +109,43 @@ export async function storeGeneratedVideo(result: VideoGenerationResult, signal?
+     return "external" in source ? source.external : uploadMediaFile(source.input, "video", signal);
+ }
+ 
+-export async function resolveGeneratedVideo(result: VideoGenerationResult, signal?: AbortSignal, show?: (label: string) => void, requireLocal = false): Promise<{ input: string | Blob } | { external: UploadedFile & { url: string } }> {
++class InterruptedDownload extends ModelExecutionError {
++    constructor() { super("MODEL_RESULT_MISSING", videoDownloadPending); }
++}
++
++// Repeat only the original, ownership-checked query and transfer. Never retry the commit or POST.
++export async function receiveVideo(query: () => Promise<VideoGenerationResult>, signal: AbortSignal,
++    show: (label: string, refresh?: (() => void) | null) => void, cger: boolean) {
++    for (let retries = 0; ; retries++) {
++        signal.throwIfAborted();
++        const result = await query();
++        try {
++            return await resolveGeneratedVideo(result, signal, show, true, cger);
++        } catch (error) {
++            signal.throwIfAborted();
++            if (!(error instanceof InterruptedDownload) || retries >= 3) throw error;
++            await delay(2500, signal, refresh => show("已生成 · 正在补下载 " + (retries + 1) + "/3", refresh));
++        }
++    }
++}
++
++export async function resolveGeneratedVideo(result: VideoGenerationResult, signal?: AbortSignal, show?: (label: string) => void, requireLocal = false, cger = false): Promise<{ input: string | Blob } | { external: UploadedFile & { url: string } }> {
+     signal?.throwIfAborted();
+     if (result.blob) return { input: result.blob };
+     if (result.url) {
+         if (!/^https?:\/\//i.test(result.url) || !URL.canParse(result.url)) return { input: result.url };
+         try {
+             show?.("已生成 · 正在下载");
+-            const input = await readMediaBlob(undefined, result.url, { signal });
+-            if (!input.size || /^(text\/|application\/(json|xml))/i.test(input.type)) throw new Error("EMPTY_VIDEO");
++            const input = await readMediaBlob(undefined, result.url, { signal, idleMs: cger ? 40_000 : undefined });
++            if (!input.size || /^(text\/|application\/(json|xml))/i.test(input.type)) throw new TypeError("EMPTY_VIDEO");
+             show?.("已生成 · 正在保存");
+             return { input };
+         } catch (error) {
+             signal?.throwIfAborted();
++            if (cger) {
++                if (error instanceof TypeError || error instanceof DOMException) throw new InterruptedDownload();
++                throw new ModelExecutionError("MODEL_RESULT_MISSING", videoDownloadPending);
++            }
+             if (requireLocal || !(error instanceof TypeError)) throw new ModelExecutionError("MODEL_RESULT_MISSING", "视频已生成，但下载未完成。请查询原任务补存，勿重新生成。");
+             show?.("已生成 · 正在保存链接");
+             return { external: { url: result.url, bytes: 0, mimeType: result.mimeType || "video/mp4" } };
+@@ -165,10 +189,11 @@ function delay(ms: number, signal?: AbortSignal, onWaiting?: VideoPollOptions["o
+     return new Promise<void>((resolve, reject) => {
+         signal?.throwIfAborted();
+         const offline = () => !!onWaiting && navigator.onLine === false;
+-        const timer = offline() ? undefined : setTimeout(finish, ms);
++        // navigator.onLine is a hint. A missed online event must not park the order forever.
++        const timer = setTimeout(finish, ms);
+         let settled = false;
+         function resume() {
+-            if (document.visibilityState === "visible" && !offline()) finish();
++            if (document.visibilityState === "visible") finish();
+         }
+         function finish() {
+             if (settled) return;
+diff --git a/packages/workbench/src/services/file-storage.ts b/packages/workbench/src/services/file-storage.ts
+index f87266c0eef23fc69a2cc7512475d750f1e23a52..a04d104ece7646483402d846a7ebf73add0882ee 100644
+--- a/packages/workbench/src/services/file-storage.ts
++++ b/packages/workbench/src/services/file-storage.ts
+@@ -45,7 +45,38 @@ async function readMediaInfo(blob: Blob, signal?: AbortSignal): Promise<Pick<Upl
+     finally { URL.revokeObjectURL(url); }
+ }
+ 
+-export async function readMediaBlob(storageKey: string | undefined, url: string | undefined, options?: { signal?: AbortSignal }): Promise<Blob> {
++// Bound silence, not total transfer time. Keep the stream in the browser's blob store.
++async function downloadWithProgress(url: string, idleMs: number, signal?: AbortSignal) {
++    const timeout = new AbortController();
++    const running = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
++    let timer: ReturnType<typeof setTimeout>;
++    const reset = () => {
++        clearTimeout(timer);
++        timer = setTimeout(() => timeout.abort(new DOMException("Download stalled", "TimeoutError")), idleMs);
++    };
++    reset();
++    try {
++        const response = await fetch(url, { signal: running, cache: "no-store" });
++        if (!response.ok || !response.body) {
++            timeout.abort();
++            if ([400, 405, 422].includes(response.status)) throw new PluginError("PLUGIN_OPERATION_FAILED");
++            throw new TypeError("Video unavailable");
++        }
++        const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
++            transform(chunk, controller) {
++                if (chunk.byteLength) reset();
++                controller.enqueue(chunk);
++            },
++        }), { signal: running });
++        const blob = await new Response(stream, { headers: response.headers }).blob();
++        running.throwIfAborted();
++        return blob;
++    } finally {
++        clearTimeout(timer!);
++    }
++}
++
++export async function readMediaBlob(storageKey: string | undefined, url: string | undefined, options?: { signal?: AbortSignal; idleMs?: number }): Promise<Blob> {
+     const signal = options?.signal;
+     signal?.throwIfAborted();
+     try {
+@@ -55,6 +86,7 @@ export async function readMediaBlob(storageKey: string | undefined, url: string
+             return blob;
+         }
+         if (!url) throw new PluginError("PLUGIN_NOT_FOUND");
++        if (options?.idleMs) return await downloadWithProgress(network.url(url), options.idleMs, signal);
+         const response = await fetch(network.url(url), { signal });
+         signal?.throwIfAborted();
+         if (!response.ok) throw new PluginError("PLUGIN_OPERATION_FAILED");
+@@ -66,7 +98,11 @@ function readVideoMeta(url: string, signal?: AbortSignal) {
+     signal?.throwIfAborted();
+     return new Promise<{ width: number; height: number; durationMs?: number; poster?: Blob }>((resolve, reject) => {
+         const video = document.createElement("video");
++        let settled = false;
++        const timer = setTimeout(() => done(), 10_000);
+         const clear = () => {
++            settled = true;
++            clearTimeout(timer);
+             signal?.removeEventListener("abort", abort);
+             video.onloadedmetadata = video.onseeked = video.onerror = null;
+             video.removeAttribute("src");
+@@ -74,6 +110,7 @@ function readVideoMeta(url: string, signal?: AbortSignal) {
+         };
+         const abort = () => { clear(); reject(signal!.reason); };
+         const done = (poster?: Blob) => {
++            if (settled) return;
+             const meta = { width: video.videoWidth || 1280, height: video.videoHeight || 720, durationMs: Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : undefined };
+             clear();
+             resolve({ ...meta, poster });
+diff --git a/packages/workbench/tests/call-scripts.test.ts b/packages/workbench/tests/call-scripts.test.ts
+index bdd0270c2a2e7407378bd3e01d2c6e12bf4b2ff2..633e3bfe63b907260835c1e77311758213fc4067 100644
+--- a/packages/workbench/tests/call-scripts.test.ts
++++ b/packages/workbench/tests/call-scripts.test.ts
+@@ -923,6 +923,9 @@ fixtures.push(
+         ], result: [{ b64_json: "AA==" }] },
+         { name: "参考图编辑与异步取图", input: { model: "dg-nano-banana-3", images: [imageUrl] }, steps: [
+             cgerPost("images/edits", { model: "dg-nano-banana-3", prompt: "测试提示词", n: 1, ratio: "1:1", resolution: "1K", images: [imageUrl] }, { status: "queued", id: "job_aa" }),
++            // 中断后只查原单，不能再发图片生成请求。
++            cgerGet("images/job_aa", Object.assign(new Error(), { code: "MODEL_NETWORK" })),
++            cgerGet("images/job_aa", Object.assign(new Error(), { code: "MODEL_BUSY" })),
+             cgerGet("images/job_aa", { status: "completed", data: [{ url: lastImageUrl }] }),
+         ], result: [{ url: lastImageUrl }] },
+     ] },
+diff --git a/verification/live-result.mjs b/verification/live-result.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5720d9514627c9dd15f63f6d773960c88d5958b9
+--- /dev/null
++++ b/verification/live-result.mjs
+@@ -0,0 +1,92 @@
++import {page,browser} from './base.mjs'
++import assert from 'node:assert/strict'
++const headers={'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'GET,POST'}
++const model={id:'bd-seedance2.5',kind:'video',pricing:{currency:'CNY',call_disabled:false,groups:[{specifications:[{id:'720p',prices:[{meter:'videos',amount:'4.8'}]}]}]}}
++const id='job_'+'b'.repeat(32)
++let posts=0,queries=0,downloads=0
++const btn=(s,loc=page)=>loc.getByRole('button',{name:s,exact:true}).first()
++const original=page.locator('[data-node-id]').first()
++const played=original.getByText('播放视频',{exact:true}).first()
++try{
++ // Use a fresh synthetic clip and a different URL for each completed query.
++ const [,data]=(await page.evaluate(async()=>{
++ const canvas=document.createElement('canvas')
++ canvas.width=180;canvas.height=120
++ const ctx=canvas.getContext('2d')
++ ctx.fillStyle='#304865';ctx.fillRect(0,0,180,120)
++ const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'))
++ const stream=canvas.captureStream(20),recorder=new MediaRecorder(stream,{mimeType:'video/webm'})
++ const output=new Promise(resolve=>recorder.ondataavailable=e=>resolve(e.data))
++ recorder.start()
++ for(let i=0;i<10;i++){
++  ctx.fillStyle='#c06644';ctx.fillRect(5*i,8,5,12)
++  await new Promise(resolve=>requestAnimationFrame(resolve))
++ }
++ recorder.stop()
++ const clip=await output
++ stream.getTracks().forEach(t=>t.stop())
++ return Promise.all([frame,clip].map(async f=>Array.from(new Uint8Array(await f.arrayBuffer()))))
++})).map(x=>Buffer.from(x))
++assert(data.length)
++ await page.route('https://**/*',async route=>{
++  const r=route.request(),path=new URL(r.url()).pathname
++  const reply=(json,status=200)=>route.fulfill({headers,json,status}).catch(()=>{})
++  if(r.method()==='OPTIONS')return route.fulfill({status:204,headers})
++  if(path==='/v1/models')return reply({object:'list',data:[model]})
++  if(path==='/v1/models/'+model.id)return reply(model)
++  if(path==='/v1/balance')return reply({currency:'CNY',available_balance:'99'})
++  if(r.method()==='POST'&&path==='/v1/videos'){
++   assert.equal(++posts,1)
++   return reply({id,status:'processing'})
++  }
++  if(r.method()==='GET'&&path==='/v1/videos/'+id){
++   assert.equal(r.headers().authorization,'Bearer test-recovery')
++   queries++
++   if(queries===1)return reply({status:'processing'})
++   if(queries<=4)return reply({error:{message:'temporary'}},[0,0,504,429,500][queries])
++   return reply({id,model:model.id,status:'completed',url:'https://cger.duckdns.org/media/'+id+'/'+queries+'/preview.mp4'})
++  }
++  if(path.startsWith('/media/')){
++   downloads++
++   assert.equal(path,'/media/'+id+'/'+queries+'/preview.mp4')
++   assert.equal(queries,4+downloads)
++   if(downloads===1)return route.abort()
++   if(downloads<=4)return reply({error:'Temporary'},503)
++   return route.fulfill({headers,contentType:'video/webm',body:data}).catch(()=>{})
++  }
++  return route.abort()
++ })
++ await btn('API Key').click()
++ const input=page.locator('input[type=password]').first()
++ await input.fill('test-recovery');await input.blur()
++ await page.getByText('已同步 1 个可用模型',{exact:true}).first().waitFor()
++ await page.keyboard.press('Escape')
++ await btn('新建画布').click()
++ await btn('视频').click()
++ const panel=page.locator('[data-node-panel]').first()
++ await panel.locator('[contenteditable=true],textarea').first().fill('离线测试')
++ await page.evaluate(()=>{
++   Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false})
++   HTMLCanvasElement.prototype.toBlob=function(){}
++   const timer=window.setTimeout
++   window.setTimeout=(fn,t,...args)=>timer(fn,t===2500?25:t,...args)
++ })
++ await btn('生成',panel).click()
++ await btn('继续下载',original).waitFor()
++ assert.equal(downloads,4)
++ await page.evaluate(()=>window.dispatchEvent(new Event('online')))
++ await page.waitForTimeout(200)
++ assert.equal(downloads,4)
++ await btn('继续下载',original).click()
++ await played.waitFor({timeout:30000})
++ assert.equal(posts,1)
++ assert.equal(downloads,5)
++ await played.click()
++ await page.waitForFunction(()=>document.querySelector('[data-node-id] video')?.readyState>=2)
++ const bytes=await original.locator('video').first().evaluate(async el=>{
++   if(!el.currentSrc.startsWith('blob:'))throw Error('not a local video')
++   return Array.from(new Uint8Array(await (await fetch(el.currentSrc)).arrayBuffer()))
++ })
++ assert.deepEqual(Buffer.from(bytes),data)
++ console.log('PASS original order, no reload, three automatic retries, manual download and local playback')
++} finally {await browser.close()}
+diff --git a/verification/run.sh b/verification/run.sh
+index 1c0eb8990d6ac2df23feec31ec3ea3492f2dd5a1..842dd561ff860ed87c44f705b4890ef724ef17c1 100644
+--- a/verification/run.sh
++++ b/verification/run.sh
+@@ -20,7 +20,7 @@ node node_modules/playwright/cli.js install chromium
+ cp ../dist/release/CGER-Canvas.html local.html
+ node memory-bench.mjs
+ node memory-regression.mjs
+-for test in updates minute video-status local-originals families cors share memory memory-nodes oss chat agent multi routes drama threads recall; do node "$test.mjs"; done
++for test in updates minute video-status live-result local-originals families cors share memory memory-nodes oss chat agent multi routes drama threads recall; do node "$test.mjs"; done
+ cd ..
+ if [ "$RUNNER_OS" = Windows ]; then
+   node scripts/cger/prepare-runtime.mjs win
