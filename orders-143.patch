@@ -1,0 +1,262 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 56ecb0b9f9fc9cb19b1ad675a6bfe9bbcc75e8d1..f8ce21954fddf443b2cce50415fbf14ef8ee8069 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,10 @@
+ 
+ ## Unreleased
+ 
++## v1.4.3
++
+++ [修复] CGER 视频订单待核对时保留任务号，画布打开期间每分钟只查原单，可立即查询，旧节点缺号时可找回原单。不会另付费重发。
++
+ ## v1.4.2
+ 
+ + [修复] 新任务先保留原提交号，网络断开后核对原回执。旧版丢号的节点可按原 Key 查找并取回视频，提交失败时保留具体原因。
+diff --git a/README.md b/README.md
+index a4c113521d12d7bc5f1c51ff849942da132520a7..12e3ccad17bde2bb13ca2b20d8b82df769715fae 100644
+--- a/README.md
++++ b/README.md
+@@ -3,7 +3,7 @@
+ <h1 align="center">CGER 无限画布</h1>
+ <p align="center">把文字、参考图、分镜和视频连成一张可编辑的画布。</p>
+ 
+-## 下载 v1.4.2
++## 下载 v1.4.3
+ 
+ | 平台 | 下载 | 打开方式 |
+ | --- | --- | --- |
+@@ -13,12 +13,14 @@
+ 
+ [全部安装包与 SHA-256 校验清单](https://github.com/cgerjimmy-design/cger-canvas/releases/latest) · [问题反馈](https://github.com/cgerjimmy-design/cger-canvas/issues)
+ 
+-v1.4.2 启动时查询 GitHub 正式版，画布在前台每分钟读取一次 [公开版本号](https://cgerjimmy-design.github.io/cger-canvas/version.txt)，切回时补查。发现新版本后向 GitHub 核对发布信息，点击顶部绿色提示即可查看说明并下载。Pages 不可用时保留原有 GitHub 检查。检查不携带账号、API Key 或画布内容，不自动安装。
++v1.4.3 启动时查询 GitHub 正式版，画布在前台每分钟读取一次 [公开版本号](https://cgerjimmy-design.github.io/cger-canvas/version.txt)，切回时补查。发现新版本后向 GitHub 核对发布信息，点击顶部绿色提示即可查看说明并下载。Pages 不可用时保留原有 GitHub 检查。检查不携带账号、API Key 或画布内容，不自动安装。
+ 
+ v1.4.0 和 v1.4.1 可点击顶部版本号 →「检查更新」。v1.3.0 及更早的桌面版请从正式发布页手动升级。升级前请导出重要画布备份。
+ 
+ ## 找回视频与本机保存
+ 
++- 待核对的视频会保留订单号。保持原画布打开，使用原 Key，每分钟自动查询原单。点击「立即查询」也只会查原单。长时间无结果请将订单号交给管理员核对上游记录，勿重复生成。
++
+ - 升级后，请先用原来的 Key 打开原画布。显示「未取得视频任务编号」的旧节点可以点「找回原单」，按北京时间、规格和编号选择「取回视频」。列表仅含该 Key 同模型最近 48 小时提交或结束的订单。相似订单不会自动配对。重新生成会另行收费。
+ - 新任务在提交前记录本机核对信息。回执丢失可按原提交号查询。云端已完成但下载中断时，点「查询原任务」补存，保留原订单。
+ - 点击顶部「本机保存」选择每张画布专用的项目文件夹，Windows 建议避开 C 盘。生成文字、图片、视频、音频自动分类保存。修改目录会补存已有结果，原文件保留。「检查并补存」可以重新核对文件并尝试下载未保存的原件。
+diff --git a/VERSION b/VERSION
+index 87ff52e2b595672b4c75ac3c82de8d4ac46c6a09..5beebea89c0857cbc0828d5b891ed5fb63d58ce6 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-v1.4.2
+\ No newline at end of file
++v1.4.3
+\ No newline at end of file
+diff --git a/apps/web/mac/subscriptions.cjs b/apps/web/mac/subscriptions.cjs
+index 30086c73ac47145e5dcd708f35fccc04e751cd7f..42a2627b2e6a07f1eb979dc000986b8d87f4536e 100644
+--- a/apps/web/mac/subscriptions.cjs
++++ b/apps/web/mac/subscriptions.cjs
+@@ -175,7 +175,7 @@ async function codexCatalog() {
+     });
+ 
+     try {
+-        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.2" } });
++        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.3" } });
+         send({ method: "initialized", params: {} });
+         const { account } = await rpc("account/read", { refreshToken: false });
+         if (!account) refuse("未登录 Codex。请在官方桌面版用 ChatGPT 登录。" + (windows ? "使用 WSL 时还需在 Windows 端登录。" : ""));
+@@ -391,7 +391,7 @@ async function miniCatalog() {
+     const call = (id, method, params) => proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+     proc.once("error", () => lines.close());
+     try {
+-        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.2" } });
++        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.3" } });
+         for await (const line of lines) {
+             if (!line.startsWith("{")) continue;
+             const res = JSON.parse(line);
+diff --git a/apps/web/windows/package.json b/apps/web/windows/package.json
+index 0a541cdc098c8cfe269dc05a2cf771762a01937e..c691f5bc81457ab0788a0c8c8329ad4563d47402 100644
+--- a/apps/web/windows/package.json
++++ b/apps/web/windows/package.json
+@@ -1 +1 @@
+-{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.4.2","main":"main.cjs"}
++{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.4.3","main":"main.cjs"}
+diff --git a/packages/model-runtime/src/call-scripts/cger.ts b/packages/model-runtime/src/call-scripts/cger.ts
+index 657c73aef14c44c3c0840eb64db4e4700cf610a2..95598dcf36a9d63c1e59a3b6a4c8dda1ea6c1580 100644
+--- a/packages/model-runtime/src/call-scripts/cger.ts
++++ b/packages/model-runtime/src/call-scripts/cger.ts
+@@ -126,6 +126,8 @@ let state;
+ try {
+     state = await utils.http.post("/videos", data, order);
+ } catch (error) {
++    const received = error.response?.data;
++    if (/^job_[a-f0-9]{32}$/i.test(received?.id) && (!received.model || received.model === model)) return { id: received.id };
+     // When a reply was lost, look up the existing order. Never resubmit automatically.
+     if (!["ERR_NETWORK","ETIMEDOUT","ECONNABORTED"].includes(error.code) && ![502, 503, 504].includes(error.response?.status)) throw error;
+     try { state = await utils.http.get("/video-receipts", order); }
+@@ -137,12 +139,18 @@ try {
+         throw new Error("CGER_REVIEW_REQUIRED");
+     }
+ }
+-if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
++if (state?.model && state.model !== model) throw new Error("MODEL_TASK_CONFLICT");
++if (state?.review_required || !state) {
++    if (/^job_[a-f0-9]{32}$/i.test(state?.id)) return { id: state.id };
++    if (options.cgerSubmissionId) return { id: "receipt:" + options.cgerSubmissionId };
++    throw new Error("CGER_REVIEW_REQUIRED");
++}
+ if (state.status === "completed" && state.url) {
+     if (options.cgerSubmissionId && state.id) return { id: state.id };
+     return state.url;
+ }
+ if (state.status === "failed") throw new Error("MODEL_TASK_FAILED", { cause: { data: state } });
++if (!state.id && options.cgerSubmissionId) return { id: "receipt:" + options.cgerSubmissionId };
+ if (!state.id) throw new Error("CGER_REVIEW_REQUIRED");
+ return { id: state.id };`),
+     },
+diff --git a/packages/workbench/src/components/canvas/nodes/builtin-media-tools.tsx b/packages/workbench/src/components/canvas/nodes/builtin-media-tools.tsx
+index 81aa3f2326537dad54b7925b4a3a2b289fbf0174..88afc1d5676ac4be8dfaf69f8d7b82844d6d95eb 100644
+--- a/packages/workbench/src/components/canvas/nodes/builtin-media-tools.tsx
++++ b/packages/workbench/src/components/canvas/nodes/builtin-media-tools.tsx
+@@ -1,3 +1,4 @@
++import { missingOrder } from "@workbench/lib/canvas/canvas-generation-helpers";
+ import { CloudUpload, Download, FolderPlus, Info, Music2, RefreshCw, Trash2, Video } from "lucide-react";
+ import type { NodeToolContribution } from "@infinite-canvas/plugin-sdk";
+ import { canvasApply, nodeRetry, nodeTools } from "@infinite-canvas/plugin-sdk/builtin";
+@@ -19,7 +20,7 @@ export function registerBuiltinMediaTools() {
+             return { title: "使用任务 ID 查询视频生成状态", label: "获取任务状态", icon: <RefreshCw className="size-4" />, run: runNodeCommand(ctx, nodeRetry, { nodeId: ctx.node.id }) };
+         }]);
+         tools.push(["retry", (ctx) => ctx.node.metadata?.status === "error" && !ctx.node.metadata.googleMusic && !ctx.node.metadata.webVideoTask
+-            ? { title: "重新生成", label: "重试", icon: <RefreshCw className="size-4" />, run: runNodeCommand(ctx, nodeRetry, { nodeId: ctx.node.id }) } : null]);
++            ? { title: missingOrder(ctx.node) ? "核对原订单" : "重新生成", label: missingOrder(ctx.node) ? "找回原单" : "重试", icon: <RefreshCw className="size-4" />, run: runNodeCommand(ctx, nodeRetry, { nodeId: ctx.node.id }) } : null]);
+         if (kind === CanvasNodeType.Video) tools.push(["save-asset", (ctx) => hasNodeMedia(ctx.node)
+             ? { title: "加入我的资产", label: "存资产", icon: <FolderPlus className="size-4" />, run: () => hostActions.nodeSaveAsset({ nodeId: ctx.node.id }) } : null]);
+         tools.push(["cloud-copy", (ctx) => hasNodeMedia(ctx.node)
+diff --git a/packages/workbench/src/components/canvas/nodes/media.tsx b/packages/workbench/src/components/canvas/nodes/media.tsx
+index 91c408b91c8a70d9da837dc8af1765b17de43af2..1e380e9c578a5531257d620873046dc7254f1d97 100644
+--- a/packages/workbench/src/components/canvas/nodes/media.tsx
++++ b/packages/workbench/src/components/canvas/nodes/media.tsx
+@@ -20,6 +20,9 @@ export function MediaContent({ ctx }: CanvasNodeContentProps) {
+         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
+             <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
+             <span role="status" className="text-xs">{progress?.label ?? "生成中"}</span>
++            {progress?.label.startsWith("待核对") && node.metadata.webVideoTask?.id.startsWith("job_") && (
++                <span className="select-text break-all px-3 font-mono text-[11px]" onMouseDown={e => e.stopPropagation()}>{node.metadata.webVideoTask.id}</span>
++            )}
+             {progress?.refresh !== undefined && (
+                 <button
+                     type="button"
+diff --git a/packages/workbench/src/lib/canvas/canvas-generation-helpers.ts b/packages/workbench/src/lib/canvas/canvas-generation-helpers.ts
+index 8e70d1e083c65719210622ea39aedd95aa980d85..d6a693b474fb2629a1f69cfe27482349d0884ba5 100644
+--- a/packages/workbench/src/lib/canvas/canvas-generation-helpers.ts
++++ b/packages/workbench/src/lib/canvas/canvas-generation-helpers.ts
+@@ -78,7 +78,7 @@ export function hasResumableVideoTask(projectId: string, node: ReadonlyCanvasNod
+ export function missingOrder(node: ReadonlyCanvasNode) {
+     const m = node.metadata;
+     return node.type === "video" && m?.status === "error" && (!m.webVideoTask || m.webVideoTask.id.startsWith("receipt:")) && !m.tasks?.length &&
+-        (m.webVideoTask?.id.startsWith("receipt:") || typeof m.cgerRecoveryId === "string" || !!m.errorDetails?.includes("未取得视频任务编号"));
++        (m.webVideoTask?.id.startsWith("receipt:") || typeof m.cgerRecoveryId === "string" || /未取得视频任务编号|请先到 CGER 核对订单状态|CGER 视频订单待核对/.test(m.errorDetails ?? ""));
+ }
+ 
+ export function resetWebVideoSubmission(node: CanvasNodeData): CanvasNodeData {
+diff --git a/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx b/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx
+index 12cafb77ec77d7b9c319f917da524b973dff4d53..a64d866daccb0f204f879e22e63fb2398da9eab5 100644
+--- a/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx
++++ b/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx
+@@ -88,9 +88,9 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
+             {choice.rows.map(r => <div key={r.id} className="flex items-center justify-between gap-3 border-t py-3 text-sm">
+                 <div className="min-w-0"><p>{new Date(r.created * 1000).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })} · {r.resolution} {r.seconds ? r.seconds + " 秒" : ""}</p>
+                     <p className="select-text break-all font-mono text-xs text-muted-foreground">{r.id}</p></div>
+-                <Button size="sm" variant="outline" disabled={busy || !["completed","processing","queued","checking","submitting"].includes(r.state)}
++                <Button size="sm" variant="outline" disabled={busy || !["completed","processing","queued","checking","submitting","uncertain"].includes(r.state)}
+                     onClick={() => { setBusy(true); setChoice(null); void choice.pick(r).catch(e => { if (!session.signal.aborted) toast.error(e.message); }).finally(() => setBusy(false)); }}>
+-                    {r.state === "completed" ? "取回视频" : states[r.state] || "待复核"}
++                    {r.state === "completed" ? "取回视频" : r.state === "uncertain" ? "跟进原单" : states[r.state] || "待复核"}
+                 </Button>
+             </div>)}
+         </div>
+diff --git a/packages/workbench/src/pages/canvas/hooks/web-video-task.ts b/packages/workbench/src/pages/canvas/hooks/web-video-task.ts
+index 7e91a503f0e1943630c4ddedad0975b284099cee..d8be6f48ab6df960ddbdca36338678faac57223e 100644
+--- a/packages/workbench/src/pages/canvas/hooks/web-video-task.ts
++++ b/packages/workbench/src/pages/canvas/hooks/web-video-task.ts
+@@ -111,8 +111,8 @@ export async function readWebVideoTaskResult(session: CanvasSession, binding: Ca
+             return config;
+         }, binding, {
+             signal: observing,
+-            onWaiting: scriptId === "cger-video" && typeof window !== "undefined" ? (refresh, interrupted) =>
+-                progress.show(interrupted ? "连接中断 · 等待查询原任务" : "生成中", refresh) : undefined,
++            onWaiting: scriptId === "cger-video" && typeof window !== "undefined" ? (refresh, interrupted, review) =>
++                progress.show(interrupted ? "连接中断 · 等待查询原任务" : review ? "待核对 · 每分钟只查原单，请勿重复提交" : "生成中", refresh) : undefined,
+         });
+         observing.throwIfAborted();
+         const source = await resolveGeneratedVideo(result, observing, progress.show, true);
+diff --git a/packages/workbench/src/services/api/video.ts b/packages/workbench/src/services/api/video.ts
+index 6210f046cb88c78c98946d439a675da6665353e9..2264f941232d1ba93f831d2f40a619241151d239 100644
+--- a/packages/workbench/src/services/api/video.ts
++++ b/packages/workbench/src/services/api/video.ts
+@@ -25,7 +25,7 @@ export function videoChannelFingerprint(config: AiConfig, model: string, token:
+     return modelConnectionFingerprint(token, target.channel, target.group);
+ }
+ 
+-type VideoPollOptions = ModelRequestOptions & { onWaiting?: (refresh: (() => void) | null, interrupted: boolean) => void };
++type VideoPollOptions = ModelRequestOptions & { onWaiting?: (refresh: (() => void) | null, interrupted: boolean, review?: boolean) => void };
+ 
+ export async function waitForVideoGenerationTask(config: AiConfig | (() => Promise<AiConfig>), task: VideoGenerationTask, options?: VideoPollOptions): Promise<VideoGenerationResult> {
+     const limit = videoQueryLimit(task.scriptId);
+@@ -34,7 +34,16 @@ export async function waitForVideoGenerationTask(config: AiConfig | (() => Promi
+         const current = typeof config === "function" ? await config() : config;
+         options?.signal?.throwIfAborted();
+         const started = performance.now();
+-        const state = await pollVideoGenerationTask(current, task, { ...options, followVideo: true });
++        let state: VideoGenerationTaskState;
++        try {
++            state = await pollVideoGenerationTask(current, task, { ...options, followVideo: true });
++        } catch (error) {
++            // Saved tasks carry their original script, including older review errors.
++            if (task.scriptId !== "cger-video" || !(error instanceof ModelExecutionError) || error.code !== "CGER_REVIEW_REQUIRED" ||
++                !/^(job_[a-f0-9]{32}|receipt:[a-f0-9-]{36})$/i.test(task.id) || !options?.onWaiting) throw error;
++            await delay(60000, options.signal, (refresh, interrupted) => options.onWaiting?.(refresh, interrupted, true));
++            continue;
++        }
+         if (state.status === "completed") return state.result;
+         if (state.status === "failed") {
+             const error = new ModelExecutionError("MODEL_TASK_FAILED", state.error || undefined);
+diff --git a/verification/video-status.mjs b/verification/video-status.mjs
+index eecbba8e4f43ef4f6175d97abc19a875976edcbf..5e7c2f83eb82ed033b02de9f15e5e6b167840ace 100644
+--- a/verification/video-status.mjs
++++ b/verification/video-status.mjs
+@@ -20,7 +20,7 @@ try {
+    assert(r.headers()['idempotency-key'])
+    posts++
+    if(posts===2){submission=r.headers()['idempotency-key'];return route.abort()}
+-   return reply({id,status:'queued'})
++   return reply({id,status:'processing',review_required:true})
+   }
+   if(r.method()==='GET'&&path==='/v1/video-receipts'){
+    assert(check(r))
+@@ -33,6 +33,7 @@ try {
+    assert.equal(r.headers().accept,'application/json; cger-wait=2.5')
+    queries++;open++;peak=Math.max(peak,open)
+    try{
++    if(queries<=2)return await reply({id,status:'processing',review_required:true})
+     if(queries===123)return await reply({error:{message:'temporary'}},503)
+     if(queries===137)return await reply({status:'failed',error:{message:'模拟审核拒绝 FIXTURE'}})
+     return await reply({status:'processing'})
+@@ -52,6 +53,18 @@ try {
+  await panel.locator('[contenteditable=true],textarea').first().fill('镜头缓慢推进')
+  await page.evaluate(()=>{const f=window.setTimeout;window.setTimeout=(fn,t,...args)=>f(fn,t===2500?1:t,...args)})
+  await btn('生成',panel).click()
++ const original=page.locator('[data-node-id]').first()
++ await original.getByText(id,{exact:true}).waitFor()
++ assert.equal(posts,1)
++ assert.equal(queries,1)
++ assert.equal(await original.getByText('重试',{exact:true}).count(),0)
++ const second=page.waitForResponse(r=>r.url().endsWith(id) && queries===2)
++ await btn('立即查询',original).click()
++ await second
++ assert.equal(queries,2)
++ await page.addInitScript(()=>{const f=window.setTimeout;window.setTimeout=(fn,t,...args)=>f(fn,t===2500?1:t,...args)})
++ await page.reload({waitUntil:'domcontentloaded'})
++ console.log('PASS review kept original ID, explicit refresh and reload')
+  await page.locator('[data-node-id]').first().getByText(/模拟审核拒绝 FIXTURE/).first().waitFor({timeout:45000})
+  assert.equal(posts,1)
+  assert.equal(peak,1)
