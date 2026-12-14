@@ -126,6 +126,8 @@ let state;
 try {
     state = await utils.http.post("/videos", data, order);
 } catch (error) {
+    const received = error.response?.data;
+    if (/^job_[a-f0-9]{32}$/i.test(received?.id) && (!received.model || received.model === model)) return { id: received.id };
     // When a reply was lost, look up the existing order. Never resubmit automatically.
     if (!["ERR_NETWORK","ETIMEDOUT","ECONNABORTED"].includes(error.code) && ![502, 503, 504].includes(error.response?.status)) throw error;
     try { state = await utils.http.get("/video-receipts", order); }
@@ -137,12 +139,18 @@ try {
         throw new Error("CGER_REVIEW_REQUIRED");
     }
 }
-if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
+if (state?.model && state.model !== model) throw new Error("MODEL_TASK_CONFLICT");
+if (state?.review_required || !state) {
+    if (/^job_[a-f0-9]{32}$/i.test(state?.id)) return { id: state.id };
+    if (options.cgerSubmissionId) return { id: "receipt:" + options.cgerSubmissionId };
+    throw new Error("CGER_REVIEW_REQUIRED");
+}
 if (state.status === "completed" && state.url) {
     if (options.cgerSubmissionId && state.id) return { id: state.id };
     return state.url;
 }
 if (state.status === "failed") throw new Error("MODEL_TASK_FAILED", { cause: { data: state } });
+if (!state.id && options.cgerSubmissionId) return { id: "receipt:" + options.cgerSubmissionId };
 if (!state.id) throw new Error("CGER_REVIEW_REQUIRED");
 return { id: state.id };`),
     },

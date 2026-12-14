@@ -78,7 +78,7 @@ export function hasResumableVideoTask(projectId: string, node: ReadonlyCanvasNod
 export function missingOrder(node: ReadonlyCanvasNode) {
     const m = node.metadata;
     return node.type === "video" && m?.status === "error" && (!m.webVideoTask || m.webVideoTask.id.startsWith("receipt:")) && !m.tasks?.length &&
-        (m.webVideoTask?.id.startsWith("receipt:") || typeof m.cgerRecoveryId === "string" || !!m.errorDetails?.includes("未取得视频任务编号"));
+        (m.webVideoTask?.id.startsWith("receipt:") || typeof m.cgerRecoveryId === "string" || /未取得视频任务编号|请先到 CGER 核对订单状态|CGER 视频订单待核对/.test(m.errorDetails ?? ""));
 }
 
 export function resetWebVideoSubmission(node: CanvasNodeData): CanvasNodeData {

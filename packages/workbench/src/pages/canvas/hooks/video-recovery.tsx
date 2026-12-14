@@ -88,9 +88,9 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
             {choice.rows.map(r => <div key={r.id} className="flex items-center justify-between gap-3 border-t py-3 text-sm">
                 <div className="min-w-0"><p>{new Date(r.created * 1000).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })} · {r.resolution} {r.seconds ? r.seconds + " 秒" : ""}</p>
                     <p className="select-text break-all font-mono text-xs text-muted-foreground">{r.id}</p></div>
-                <Button size="sm" variant="outline" disabled={busy || !["completed","processing","queued","checking","submitting"].includes(r.state)}
+                <Button size="sm" variant="outline" disabled={busy || !["completed","processing","queued","checking","submitting","uncertain"].includes(r.state)}
                     onClick={() => { setBusy(true); setChoice(null); void choice.pick(r).catch(e => { if (!session.signal.aborted) toast.error(e.message); }).finally(() => setBusy(false)); }}>
-                    {r.state === "completed" ? "取回视频" : states[r.state] || "待复核"}
+                    {r.state === "completed" ? "取回视频" : r.state === "uncertain" ? "跟进原单" : states[r.state] || "待复核"}
                 </Button>
             </div>)}
         </div>

@@ -25,7 +25,7 @@ export function videoChannelFingerprint(config: AiConfig, model: string, token: 
     return modelConnectionFingerprint(token, target.channel, target.group);
 }
 
-type VideoPollOptions = ModelRequestOptions & { onWaiting?: (refresh: (() => void) | null, interrupted: boolean) => void };
+type VideoPollOptions = ModelRequestOptions & { onWaiting?: (refresh: (() => void) | null, interrupted: boolean, review?: boolean) => void };
 
 export async function waitForVideoGenerationTask(config: AiConfig | (() => Promise<AiConfig>), task: VideoGenerationTask, options?: VideoPollOptions): Promise<VideoGenerationResult> {
     const limit = videoQueryLimit(task.scriptId);
@@ -34,7 +34,16 @@ export async function waitForVideoGenerationTask(config: AiConfig | (() => Promi
         const current = typeof config === "function" ? await config() : config;
         options?.signal?.throwIfAborted();
         const started = performance.now();
-        const state = await pollVideoGenerationTask(current, task, { ...options, followVideo: true });
+        let state: VideoGenerationTaskState;
+        try {
+            state = await pollVideoGenerationTask(current, task, { ...options, followVideo: true });
+        } catch (error) {
+            // Saved tasks carry their original script, including older review errors.
+            if (task.scriptId !== "cger-video" || !(error instanceof ModelExecutionError) || error.code !== "CGER_REVIEW_REQUIRED" ||
+                !/^(job_[a-f0-9]{32}|receipt:[a-f0-9-]{36})$/i.test(task.id) || !options?.onWaiting) throw error;
+            await delay(60000, options.signal, (refresh, interrupted) => options.onWaiting?.(refresh, interrupted, true));
+            continue;
+        }
         if (state.status === "completed") return state.result;
         if (state.status === "failed") {
             const error = new ModelExecutionError("MODEL_TASK_FAILED", state.error || undefined);

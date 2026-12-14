@@ -20,7 +20,7 @@ try {
    assert(r.headers()['idempotency-key'])
    posts++
    if(posts===2){submission=r.headers()['idempotency-key'];return route.abort()}
-   return reply({id,status:'queued'})
+   return reply({id,status:'processing',review_required:true})
   }
   if(r.method()==='GET'&&path==='/v1/video-receipts'){
    assert(check(r))
@@ -33,6 +33,7 @@ try {
    assert.equal(r.headers().accept,'application/json; cger-wait=2.5')
    queries++;open++;peak=Math.max(peak,open)
    try{
+    if(queries<=2)return await reply({id,status:'processing',review_required:true})
     if(queries===123)return await reply({error:{message:'temporary'}},503)
     if(queries===137)return await reply({status:'failed',error:{message:'模拟审核拒绝 FIXTURE'}})
     return await reply({status:'processing'})
@@ -52,6 +53,18 @@ try {
  await panel.locator('[contenteditable=true],textarea').first().fill('镜头缓慢推进')
  await page.evaluate(()=>{const f=window.setTimeout;window.setTimeout=(fn,t,...args)=>f(fn,t===2500?1:t,...args)})
  await btn('生成',panel).click()
+ const original=page.locator('[data-node-id]').first()
+ await original.getByText(id,{exact:true}).waitFor()
+ assert.equal(posts,1)
+ assert.equal(queries,1)
+ assert.equal(await original.getByText('重试',{exact:true}).count(),0)
+ const second=page.waitForResponse(r=>r.url().endsWith(id) && queries===2)
+ await btn('立即查询',original).click()
+ await second
+ assert.equal(queries,2)
+ await page.addInitScript(()=>{const f=window.setTimeout;window.setTimeout=(fn,t,...args)=>f(fn,t===2500?1:t,...args)})
+ await page.reload({waitUntil:'domcontentloaded'})
+ console.log('PASS review kept original ID, explicit refresh and reload')
  await page.locator('[data-node-id]').first().getByText(/模拟审核拒绝 FIXTURE/).first().waitFor({timeout:45000})
  assert.equal(posts,1)
  assert.equal(peak,1)

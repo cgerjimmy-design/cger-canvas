@@ -111,8 +111,8 @@ export async function readWebVideoTaskResult(session: CanvasSession, binding: Ca
             return config;
         }, binding, {
             signal: observing,
-            onWaiting: scriptId === "cger-video" && typeof window !== "undefined" ? (refresh, interrupted) =>
-                progress.show(interrupted ? "连接中断 · 等待查询原任务" : "生成中", refresh) : undefined,
+            onWaiting: scriptId === "cger-video" && typeof window !== "undefined" ? (refresh, interrupted, review) =>
+                progress.show(interrupted ? "连接中断 · 等待查询原任务" : review ? "待核对 · 每分钟只查原单，请勿重复提交" : "生成中", refresh) : undefined,
         });
         observing.throwIfAborted();
         const source = await resolveGeneratedVideo(result, observing, progress.show, true);
