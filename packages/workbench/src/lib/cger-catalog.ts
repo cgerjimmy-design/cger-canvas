@@ -6,10 +6,10 @@ export type CatalogLabel = NonNullable<ChannelModel["catalog"]>;
 
 type ApiModel = {
     id: string; kind: ChannelModel["capability"];
-    pricing: { currency: string; call_disabled: boolean; groups: { specifications: { id: string; prices: { meter: string; amount: string }[] }[] }[] };
+    pricing: { currency: string; call_disabled: boolean; groups: { specifications: { id: string; prices: { meter: string; amount: string; reference_video_multiplier?: number; reference_video_step?: string }[] }[] }[] };
     display_specs?: string[];
     risk?: { total?: number; failed?: number; failure_pct?: number; days?: number };
-    canvas?: { seconds: number[]; resolutions: string[]; default_seconds: number; ratios: string[]; media: Record<string, number> };
+    canvas?: { seconds?: number[]; resolutions: string[]; default_seconds?: number; ratios: string[]; media: Record<string, number> };
 };
 
 export function isCatalogEndpoint(base: string) {
@@ -36,7 +36,15 @@ function label(item: ApiModel): CatalogLabel {
     const facts = item.display_specs?.filter(t => typeof t === "string" && t.length > 0);
     const summary = [resolutions?.join(" / "), ...(facts?.length ? facts : [range, video && Object.keys(video.media).length === 0 ? "仅文生视频" : ""])].filter(Boolean).join(" · ");
     const prices = Object.fromEntries(specs.map((s, i) => [s.id, amounts[i]]));
-    return { bucket, price, fee, prices, summary, warning, seconds, resolutions, ratios: video?.ratios, defaultSeconds: video?.default_seconds };
+    const referenceVideo: NonNullable<CatalogLabel["referenceVideo"]> = {};
+    for (const spec of specs) {
+        const rate = spec.prices.find(p => p.meter === meter);
+        const multiplier = Number(rate?.reference_video_multiplier);
+        const step = Number(rate?.reference_video_step);
+        if (Number.isFinite(multiplier) && multiplier > 0 && Number.isFinite(step) && step > 0)
+            referenceVideo[spec.id.toLowerCase()] = { multiplier, step };
+    }
+    return { bucket, price, fee, prices, referenceVideo: Object.keys(referenceVideo).length ? referenceVideo : undefined, summary, warning, seconds, resolutions, ratios: video?.ratios, defaultSeconds: video?.default_seconds };
 }
 
 export function mergeCatalog(group: ModelGroup, data: ApiModel[]) {

@@ -317,7 +317,7 @@ final class StagedBlob: StagedFile {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationDidResignActive(_ notification: Notification) { voice.pauseCapture() }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { voice.stop() }
-    func applicationWillTerminate(_ notification: Notification) { voice.stop(); subscriptions.stopAll(); storage.active.removeAll(); bucketTransport.active.removeAll(); mcp.disconnect(); draft.discard() }
+    func applicationWillTerminate(_ notification: Notification) { voice.stop(); subscriptions.installOnExit(); subscriptions.stopAll(); storage.active.removeAll(); bucketTransport.active.removeAll(); mcp.disconnect(); draft.discard() }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy)->Void) {
         guard let url = action.request.url else { decisionHandler(.cancel); return }
         if url.isFileURL && url.standardizedFileURL.path == document.standardizedFileURL.path { return decisionHandler(.allow) }
@@ -497,6 +497,49 @@ final class StagedBlob: StagedFile {
 
 // The system owns the login. Only expose selected text, model names and quota summaries to the canvas.
 @MainActor final class SubscriptionHost: NSObject, WKScriptMessageHandlerWithReply {
+    private var updater: Process?
+    private var receipt: String?
+    private func updateProcess(_ mode: String) throws -> Process {
+        guard let node=canvasNode, let helper=Bundle.main.url(forResource:"updates",withExtension:"cjs"),
+              let current=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String,
+              let cache=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask).first
+        else { throw CocoaError(.fileNoSuchFile) }
+        let task=Process()
+        task.environment=ProcessInfo.processInfo.environment.filter {["HOME","USER","TMPDIR","LANG","LC_ALL","PATH"].contains($0.key)}
+        task.executableURL=URL(fileURLWithPath:node)
+        task.arguments=[helper.path,mode,cache.appendingPathComponent(Bundle.main.bundleIdentifier! + "/updates").path,Bundle.main.bundlePath,current]
+        task.currentDirectoryURL=cache
+        task.standardInput=FileHandle.nullDevice
+        task.standardOutput=FileHandle.nullDevice
+        task.standardError=FileHandle.nullDevice
+        return task
+    }
+    private func prepareUpdate(_ reply: @escaping (Any?,String?) -> Void) {
+        guard updater==nil else { return reply(nil,"正在准备更新") }
+        do {
+            let task=try updateProcess("prepare"), pipe=Pipe()
+            task.standardOutput=pipe
+            task.terminationHandler={ finished in
+                let data=pipe.fileHandleForReading.readDataToEndOfFile()
+                DispatchQueue.main.async {
+                    self.updater=nil
+                    guard finished.terminationStatus==0, let result=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+                          let next=result["next"] as? String else {return reply(nil,"无法下载或校验更新")}
+                    self.receipt=String(data:data,encoding:.utf8)
+                    reply(["next":next,"failed":result["failed"] as? Bool ?? false],nil)
+                }
+            }
+            try task.run()
+            updater=task
+        } catch {reply(nil,"无法启动更新组件")}
+    }
+    func installOnExit() {
+        if let task=updater,task.isRunning { task.terminate() }
+        guard let receipt, let task=try? updateProcess("install") else {return}
+        task.arguments=(task.arguments ?? []) + [receipt,String(ProcessInfo.processInfo.processIdentifier)]
+        try? task.run()
+    }
+
     let folders=ProjectFiles()
     private var jobs = [String: Process]()
     private let clients = ["codex":"com.openai.codex", "claude":"com.anthropic.claudefordesktop",
@@ -522,6 +565,7 @@ final class StagedBlob: StagedFile {
               page.standardizedFileURL.path == Bundle.main.url(forResource:"canvas",withExtension:"html")?.standardizedFileURL.path,
               let request = message.body as? [String:Any], let op = request["op"] as? String
         else { return reply(nil,"仅限当前本机画布") }
+        if op=="prepareUpdate" { return prepareUpdate(reply) }
         if op.hasPrefix("folder"), let project=request["project"] as? String,!project.isEmpty {
             do {reply(try folders.handle(op,request,project),nil)}
             catch let e as NSError {reply(nil,e.domain=="CGER.Folder" ? e.localizedDescription : "文件夹已移动、没有访问权限或文件已变动。请刷新目录或重新选择。")}

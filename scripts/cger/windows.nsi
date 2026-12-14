@@ -1,5 +1,6 @@
 Unicode true
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 !define MUI_ICON "Canvas.ico"
 !define MUI_UNICON "Canvas.ico"
 !define MUI_ABORTWARNING
@@ -28,6 +29,12 @@ Section
   File /r "..\..\dist\native-win\*"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/STAGE" $R1
+  IfErrors normal_install
+  Return
+  normal_install:
   CreateDirectory "$DESKTOP"
   CreateDirectory "$SMPROGRAMS"
   SetOutPath "$INSTDIR\desktop"

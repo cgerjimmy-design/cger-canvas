@@ -19,7 +19,7 @@ export function MediaContent({ ctx }: CanvasNodeContentProps) {
     if (node.metadata?.status === "loading") return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
             <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-            <span role="status" className="text-xs">{progress?.label ?? "生成中"}</span>
+            <span role="status" className="text-xs">{progress?.label ?? (node.metadata.webVideoSubmissionId ? "正在提交，等待接单" : "生成中")}</span>
             {progress?.label.startsWith("待核对") && node.metadata.webVideoTask?.id.startsWith("job_") && (
                 <span className="select-text break-all px-3 font-mono text-[11px]" onMouseDown={e => e.stopPropagation()}>{node.metadata.webVideoTask.id}</span>
             )}

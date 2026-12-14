@@ -62,6 +62,7 @@ if(target==="win"){
  copy("dist/release/CGER-Canvas.html",join(app,"canvas.html"));
  copy("scripts/cger/Canvas.ico",join(app,"Canvas.ico"));
  copy("apps/web/mac/subscriptions.cjs",join(app,"subscriptions.cjs"));
+ copy("apps/web/mac/updates.cjs",join(app,"updates.cjs"));
  copy("dist/cger-canvas-mcp.cjs",join(app,"cger-canvas-mcp.cjs"));
  runtime(app,"win32-x64");
 }else if(target==="mac"){

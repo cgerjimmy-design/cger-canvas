@@ -54,6 +54,9 @@ export function toModelError(error: unknown, proxied?: ScriptHost["proxied"], ap
     else if (networkCode === "ECONNABORTED" || networkCode === "ETIMEDOUT") code = "MODEL_TIMEOUT";
     else if (axios.isAxiosError(error) && !error.response) code = "MODEL_NETWORK";
     const reason = getModelErrorMessage(response?.data, apiKey);
+    if (status === 402 && reason && /^Insufficient (account balance|key balance|credits)$/i.test(reason)) {
+        return new ModelExecutionError("MODEL_FAILED", "CGER 可用余额不足，生成已拒绝。请检查账户余额和当前 Key 的限额。");
+    }
     if (!reason && message === "TEXT_NETWORK_FAILED") code = "MODEL_NETWORK";
     if (!reason && message === "TEXT_PROXY_FAILED") code = "MODEL_PROXY";
     const fallback = !response && !axios.isAxiosError(error) && (code === "MODEL_FAILED" || code === "MODEL_RESULT_MISSING") ? lastReason : undefined;

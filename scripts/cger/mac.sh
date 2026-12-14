@@ -17,7 +17,7 @@ app="$stage/CGER 无限画布.app"
 r="$app/Contents/Resources"
 mkdir -p "$r" "$app/Contents/MacOS"
 cp dist/release/CGER-Canvas.html "$r/canvas.html"
-cp apps/web/mac/subscriptions.cjs dist/cger-canvas-mcp.cjs scripts/cger/Canvas.icns LICENSE "$r/"
+cp apps/web/mac/subscriptions.cjs apps/web/mac/updates.cjs dist/cger-canvas-mcp.cjs scripts/cger/Canvas.icns LICENSE "$r/"
 node scripts/cger/desktop-pack.mjs mac "$r"
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

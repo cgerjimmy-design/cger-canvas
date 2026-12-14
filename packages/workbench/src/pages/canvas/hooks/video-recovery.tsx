@@ -31,7 +31,7 @@ export async function reserveOrder(session: CanvasSession, node: string, config:
     return run;
 }
 
-type Recover = (node: CanvasNodeData, model: string, run: string, id: string, fingerprint: string, script: string) => Promise<void>;
+type Recover = (node: CanvasNodeData, model: string, run: string, id: string, fingerprint: string, script: string, submittedAt: number | undefined) => Promise<void>;
 export function useVideoRecovery(session: CanvasSession, recover: Recover) {
     const [choice, setChoice] = useState<Choice | null>(null);
     const [busy, setBusy] = useState(false);
@@ -54,16 +54,16 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
             const run = automatic && exact ? proof.run : crypto.randomUUID();
             const fingerprint = await videoChannelFingerprint(config, model, run);
             if (exact && (automatic ? fingerprint : await videoChannelFingerprint(config, model, proof.run)) !== proof.fingerprint) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
-            const bind = async (id: string) => {
+            const bind = async (id: string, submittedAt: number | undefined) => {
                 if (await videoChannelFingerprint(useConfigStore.getState().config, model, run) !== fingerprint)
                     throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
                 const current = session.getSnapshot().nodes.find(n => n.id === node.id);
                 if (!current || current.metadata?.model !== node.metadata?.model || current.metadata?.webVideoTask !== node.metadata?.webVideoTask ||
                     current.metadata?.cgerRecoveryId !== node.metadata?.cgerRecoveryId || current.metadata?.status !== "error")
                     throw new ModelExecutionError("MODEL_TASK_CONFLICT");
-                await recover(current, model, run, id, fingerprint, video.source);
+                await recover(current, model, run, id, fingerprint, video.source, submittedAt);
             };
-            if (automatic) return await bind("receipt:" + run);
+            if (automatic) return await bind("receipt:" + run, node.metadata?.generationSubmittedAt);
             const response = await fetch(cgerBase + "/videos?view=recent", {
                 headers: { Authorization: "Bearer " + call.apiKey.trim() }, signal: session.signal, redirect: "error", cache: "no-store", credentials: "omit",
             });
@@ -72,7 +72,7 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
             if (!Array.isArray(list)) throw new Error("暂时无法读取生成记录，请稍后再试。");
             const rows = list.filter((r: Row) => r.model === call.model && /^job_[0-9a-f]{32}$/.test(r.id));
             session.signal.throwIfAborted();
-            setChoice({ title: call.model, rows, pick: row => bind(row.id) });
+            setChoice({ title: call.model, rows, pick: row => bind(row.id, Number.isFinite(row.created) && row.created > 0 ? row.created * 1000 : undefined) });
         } catch (error) {
             if (!session.signal.aborted) toast.error(error instanceof Error ? error.message : "找回失败，未重新生成。");
         } finally { active.current.delete(node.id); }
@@ -86,7 +86,7 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
         <div className="thin-scrollbar max-h-[52vh] overflow-y-auto">
             {choice.rows.length === 0 && <p className="py-4 text-sm">未找到同模型记录，请检查原 Key、提交时间和线路。</p>}
             {choice.rows.map(r => <div key={r.id} className="flex items-center justify-between gap-3 border-t py-3 text-sm">
-                <div className="min-w-0"><p>{new Date(r.created * 1000).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })} · {r.resolution} {r.seconds ? r.seconds + " 秒" : ""}</p>
+                <div className="min-w-0"><p>{new Date(r.created * 1000).toLocaleString("zh-CN", { hour12: false })}（本地） · {r.resolution} {r.seconds ? r.seconds + " 秒" : ""}</p>
                     <p className="select-text break-all font-mono text-xs text-muted-foreground">{r.id}</p></div>
                 <Button size="sm" variant="outline" disabled={busy || !["completed","processing","queued","checking","submitting","uncertain"].includes(r.state)}
                     onClick={() => { setBusy(true); setChoice(null); void choice.pick(r).catch(e => { if (!session.signal.aborted) toast.error(e.message); }).finally(() => setBusy(false)); }}>

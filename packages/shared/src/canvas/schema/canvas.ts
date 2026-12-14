@@ -85,6 +85,7 @@ export const nodeMetadataSchema = z.object({
     bytes: z.number().optional(),
     durationMs: z.number().optional(),
     tasks: z.array(z.object({ taskId: z.string(), projectId: z.string(), nodeId: z.string(), slotId: z.string().optional(), sourceId: z.string() })).optional(),
+    generationSubmittedAt: z.number().optional(),
     webVideoSubmissionId: z.string().min(1).optional(),
     webVideoTask: webVideoTaskSchema.optional(),
     groupId: z.string().optional(),

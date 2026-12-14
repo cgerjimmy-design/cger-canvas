@@ -20,7 +20,7 @@ type VersionReleaseModalProps = {
 };
 
 export function VersionReleaseModal({ className, style }: VersionReleaseModalProps) {
-    const { open, setOpen, latest, failed, releases, checking, hasNewVersion, checkLatestRelease } = useVersionCheck();
+    const { open, setOpen, latest, failed, installation, releases, checking, hasNewVersion, checkLatestRelease } = useVersionCheck();
     const platform = /Win/i.test(navigator.platform) ? "Windows" : /Mac/i.test(navigator.platform) ? "macOS" : "网页版";
     const downloads = latest?.downloads.slice().sort((a, b) => Number(b.label === platform) - Number(a.label === platform));
     const trigger = useRef<HTMLButtonElement>(null);
@@ -63,6 +63,17 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
                             {checking ? "检查中…" : "检查更新"}
                         </button>
                     </div>
+                    {hasNewVersion && installation ? (
+                        <p role="status" className="mb-3 rounded-md bg-muted px-3 py-2 text-sm leading-6">
+                            {({
+                                loading: "正在后台下载并校验安装包，可继续使用画布。",
+                                ready: "安装包已校验。正常退出画布后自动备份并安装，下次打开生效。",
+                                retry: "上次未能安装，已保留原版。请确认应用目录可写，正常退出后会再次安装。",
+                                failed: "自动更新未就绪。请检查网络和磁盘空间，点「检查更新」重试，或手动下载安装。",
+                                browser: "单文件网页版需要手动下载。请备份画布后在原位置替换文件。",
+                            })[installation]}
+                        </p>
+                    ) : null}
                     {failed ? <p role="status" className="mb-3 text-sm text-amber-700 dark:text-amber-300">
                         暂时无法检查更新。{latest ? "上次查到的版本为 " + latest.tag + "。" : ""}请重试或打开 GitHub 查看。
                     </p> : null}

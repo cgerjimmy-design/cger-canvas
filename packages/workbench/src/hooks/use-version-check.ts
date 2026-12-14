@@ -51,6 +51,7 @@ async function readLatest() {
 }
 
 type UpdateState = {
+    installation?: "loading" | "ready" | "retry" | "failed" | "browser";
     latest?: Awaited<ReturnType<typeof readLatest>>;
     checking: boolean;
     failed: boolean;
@@ -60,12 +61,46 @@ type UpdateState = {
 // Share a single request across the project list, canvas and settings.
 const useUpdateState = create<UpdateState>(() => ({ checking: false, failed: false, lastAttempt: 0 }));
 
+let preparing = false;
+async function prepareUpdate() {
+    const { latest, installation } = useUpdateState.getState();
+    if (!latest || !newer(latest.tag) || preparing || installation === "ready" || installation === "retry") return;
+    const host = (window as unknown as {
+        webkit?: { messageHandlers?: { canvasSubscriptions?: {
+            postMessage: (r: { op: string }) => Promise<{ next: string; failed: boolean }>;
+        } } };
+    }).webkit?.messageHandlers?.canvasSubscriptions;
+    if (!host) {
+        useUpdateState.setState({ installation: "browser" });
+        return;
+    }
+    preparing = true;
+    useUpdateState.setState({ installation: "loading" });
+    try {
+        const result = await host.postMessage({ op: "prepareUpdate" });
+        if (latest.tag !== "v" + result.next) throw Error();
+        useUpdateState.setState({ installation: result.failed ? "retry" : "ready" });
+    } catch {
+        useUpdateState.setState({ installation: "failed" });
+    } finally {
+        preparing = false;
+        if (latest.tag !== useUpdateState.getState().latest?.tag) {
+            useUpdateState.setState({ installation: undefined });
+            void prepareUpdate();
+        }
+    }
+}
+
 async function checkLatestRelease(manual = false) {
     const { checking, lastAttempt } = useUpdateState.getState();
     if (checking || (!manual && Date.now() - lastAttempt < releaseInterval)) return;
     useUpdateState.setState({ checking: true, failed: false, lastAttempt: Date.now() });
     try {
-        useUpdateState.setState({ latest: await readLatest(), checking: false });
+        const latest = await readLatest();
+        useUpdateState.setState(s => ({
+            latest, checking: false, installation: latest.tag === s.latest?.tag ? s.installation : undefined,
+        }));
+        void prepareUpdate();
     } catch {
         // Keep an already discovered update visible if the network goes away.
         useUpdateState.setState({ failed: true, checking: false });
@@ -101,12 +136,12 @@ async function checkVersionHint() {
 
 export function useVersionCheck() {
     const [open, setOpen] = useState(false);
-    const { latest, checking, failed } = useUpdateState();
+    const { latest, checking, failed, installation } = useUpdateState();
     useEffect(() => {
         const refresh = () => { void checkVersionHint(); };
         const reconnect = () => {
             if (document.hidden) return;
-            if (useUpdateState.getState().failed) void checkLatestRelease(true);
+            if (useUpdateState.getState().failed || useUpdateState.getState().installation === "failed") void checkLatestRelease(true);
             else refresh();
         };
         if (!document.hidden && navigator.onLine) void checkLatestRelease();
@@ -123,5 +158,5 @@ export function useVersionCheck() {
             window.removeEventListener("online", reconnect);
         };
     }, []);
-    return { open, setOpen, latest, checking, failed, releases, hasNewVersion: !!latest && newer(latest.tag), checkLatestRelease };
+    return { open, setOpen, latest, checking, failed, installation, releases, hasNewVersion: !!latest && newer(latest.tag), checkLatestRelease };
 }

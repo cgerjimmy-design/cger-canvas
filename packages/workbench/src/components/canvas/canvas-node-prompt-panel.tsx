@@ -1,8 +1,9 @@
 import "./prompt-panel.css";
 import { NodeMemory } from "../agent/project-memory";
 import { usePromptResize } from "./prompt-resize";
+import { buildNodeGenerationInputs, hasQuotedVideo } from "./canvas-node-generation";
 import { generationPrice } from "@workbench/lib/canvas/generation-price";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CanvasSegments } from "./canvas-segments";
 import { GoogleMusic } from "./google-music";
 import { ArrowUp, LoaderCircle, Maximize2, Square } from "lucide-react";
@@ -44,9 +45,9 @@ type CanvasNodePromptPanelProps = {
 
 export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: CanvasNodePromptPanelProps) {
     const { node, isGenerating: isRunning } = ctx;
-    const nodes = ctx.getNodes();
+    const { nodes, connections } = useSyncExternalStore(ctx.subscribe, ctx.getSnapshot);
     const connectedNodes = ctx.getUpstream();
-    const mentionReferences = buildNodeMentionReferences(node, nodes, ctx.getConnections(), ctx.scope)
+    const mentionReferences = buildNodeMentionReferences(node, nodes, connections, ctx.scope)
         .filter(r => mode === "video" || r.kind === "text" || (mode !== "audio" && r.kind === "image"));
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -55,7 +56,6 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
     const nodeConfig = buildNodeConfig(globalConfig, node, mode);
     // 固定宽高比的节点只保留分辨率选择，尺寸统一按该比例换算，一次生成一张。
     const config = fixedRatio ? { ...nodeConfig, size: computeMediaSize(inferMediaScale(nodeConfig.size) === "auto" ? "2k" : inferMediaScale(nodeConfig.size), fixedRatio), count: "1" } : nodeConfig;
-    const price = generationPrice(config);
     const resize = usePromptResize(() => {
         if (!ctx.scope.signal.aborted) void ctx.commands.execute(canvasFocusNode, {nodeId: node.id}, {scope:ctx.scope}).catch(()=>{});
     });
@@ -63,6 +63,9 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
     const hasImageContent = mode === "image" && Boolean(node.metadata?.storageKey || node.metadata?.content);
     const canUseReferences = mentionReferences.some((reference) => reference.nodeId !== node.id && (mode === "audio" ? reference.kind === "text" : mode !== "text" || reference.kind === "text" || reference.kind === "image"));
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
+    const hasVideoReference = mode === "video" && mentionReferences.some(r => r.kind === "video") &&
+        hasQuotedVideo(buildNodeGenerationInputs(node.id, nodes, connections, "render", ctx.scope), prompt);
+    const price = generationPrice(config, hasVideoReference);
     const music = mode === "audio" && node.type === "audio" && node.metadata?.googleMusic;
     const musicLink = useRef<HTMLAnchorElement>(null);
     const [expanded, setExpanded] = useState(false);

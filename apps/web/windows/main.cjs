@@ -18,6 +18,33 @@ const providers={codex:"ChatGPT · Codex",antigravity:"Antigravity",minimax:"Min
 const clients={doubao:["Doubao","豆包"],minimax:["MiniMax Code","MiniMax"],codex:["Codex"],antigravity:["Antigravity"],claude:["Claude"],deepseek:["DeepSeek Harness","DeepSeek"]};
 const jobs=new Map();
 let files,win;
+let receipt, preparing;
+const updateArgs = op => [path.join(__dirname,"updates.cjs"),op,path.join(app.getPath("userData"),"updates"),
+    path.resolve(__dirname,"../../.."),app.getVersion()];
+async function prepareUpdate() {
+    if (!preparing) {
+        preparing=execute(bundled,updateArgs("prepare"),options).then(({stdout})=>{
+            const info=JSON.parse(stdout);
+            receipt=stdout;
+            return {next:info.next,failed:info.failed};
+        }).finally(()=>{preparing=undefined;});
+    }
+    return preparing;
+}
+app.once("will-quit",()=>{
+    if(!receipt)return;
+    // A process running the installed node.exe would keep the old directory locked.
+    try {
+        const args=updateArgs("install"), cache=args[2];
+        const nodeCopy=path.join(cache,"update-node.exe");
+        fs.copyFileSync(bundled,nodeCopy);
+        const child=spawn(nodeCopy,[...args,receipt,String(process.pid)],{
+            detached:true,windowsHide:true,stdio:"ignore",cwd:cache,shell:false,
+        });
+        child.on("error",()=>fs.writeFileSync(path.join(cache,"failed"),"1"));
+        child.unref();
+    } catch { /* The original application is still installed. */ }
+});
 function application(id) {
     if (!Object.hasOwn(clients,id)) return;
     for (const root of [path.join(process.env.LOCALAPPDATA,"Programs"),process.env.LOCALAPPDATA,process.env.ProgramFiles]) {
@@ -89,6 +116,7 @@ async function addClient(client){
     }
 }
 async function subscriptions(r) {
+    if(r.op==="prepareUpdate")return prepareUpdate();
     const {op,provider,id,project}=r;
     if(op==="desktops"){
         const names=Object.keys(clients).filter(application);

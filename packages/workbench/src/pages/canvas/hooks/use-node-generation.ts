@@ -1,3 +1,4 @@
+import { checkGenerationBalance } from "@workbench/lib/canvas/generation-balance";
 import { computeMediaSize, inferMediaScale } from "@workbench/lib/media-size";
 import { commitHostTransaction } from "@workbench/lib/canvas/host-transaction";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
@@ -293,14 +294,14 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         [projectId, session, finishGenerationRequest, openConfigDialog, startGenerationRequest, observeWebVideo],
     );
 
-    const recoverOrder = useCallback(async (node: CanvasNodeData, model: string, runId: string, id: string, originalFingerprint: string, script: string) => {
+    const recoverOrder = useCallback(async (node: CanvasNodeData, model: string, runId: string, id: string, originalFingerprint: string, script: string, generationSubmittedAt: number | undefined) => {
         if (models.tasks || generationRequestsRef.current.has(node.id)) throw new ModelExecutionError("MODEL_TASK_CONFLICT");
         const controller = startGenerationRequest(node.id, node.id, node.id, new AbortController(), session.signal);
         const request = generationRequestsRef.current.get(node.id)!;
         try {
             const binding = { projectId, nodeId: node.id, sourceId: node.id, runId, id, model, scriptId: "cger-video", script, paused: false };
             setGenerationNodes(nodes => nodes.map(item => item.id === node.id ? { ...item, metadata: { ...item.metadata,
-                webVideoSubmissionId: runId, webVideoTask: undefined, status: NODE_STATUS_LOADING, errorDetails: undefined } } : item));
+                generationSubmittedAt, webVideoSubmissionId: runId, webVideoTask: undefined, status: NODE_STATUS_LOADING, errorDetails: undefined } } : item));
             await observeWebVideo(request, binding, { originalFingerprint });
         } finally { finishGenerationRequest(node.id, controller); }
     }, [projectId, session, startGenerationRequest, finishGenerationRequest, setGenerationNodes, observeWebVideo]);
@@ -419,12 +420,13 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 const scale = inferMediaScale(generationConfig.size);
                 const imageConfig = fixedRatio ? { ...generationConfig, size: computeMediaSize(scale === "auto" ? "2k" : scale, fixedRatio) } : generationConfig;
                 const context = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, fullPrompt, commandContext.scope);
+                await checkGenerationBalance(session, sourceNode, { ...imageConfig, count: "1" }, false, commandContext.signal);
                 setRunningNodeId(nodeId);
                 const controller = startGenerationRequest(nodeId, nodeId, nodeId, new AbortController(), AbortSignal.any([commandContext.signal, context.signal]));
                 generationRequestsRef.current.get(nodeId)!.mediaTarget = { type: sourceNode.type, revision: session.getSnapshot().revision };
                 let accepted = false;
                 try {
-                    await commitCanvas([{ type: "update_node", id: nodeId, metadata: { mediaKind: "image", prompt: scene, status: NODE_STATUS_LOADING, errorDetails: undefined } }]);
+                    await commitCanvas([{ type: "update_node", id: nodeId, metadata: { mediaKind: "image", prompt: scene, generationSubmittedAt: Date.now(), status: NODE_STATUS_LOADING, errorDetails: undefined } }]);
                     const refs = context.referenceImages;
                     const options = task.options(nodeId, nodeId, controller.signal);
                     const image = refs.length
@@ -459,10 +461,11 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             });
             const rootId = target.id;
             const effectivePrompt = generationContext.prompt;
+            await checkGenerationBalance(session, sourceNode, generationConfig, mode === "video" && generationContext.referenceVideos.length > 0, commandContext.signal);
             setRunningNodeId(nodeId);
             const controller = startGenerationRequest(nodeId, nodeId, nodeId, new AbortController(), AbortSignal.any([commandContext.signal, generationContext.signal, ...(sourceResource ? [sourceResource.signal] : [])]));
             const begin = (metadata: CanvasNodeMetadata) => {
-                const changes = { status: NODE_STATUS_LOADING, errorDetails: undefined, tasks: undefined, prompt: effectivePrompt, composerContent: prompt, ...metadata };
+                const changes = { generationSubmittedAt: Date.now(), status: NODE_STATUS_LOADING, errorDetails: undefined, tasks: undefined, prompt: effectivePrompt, composerContent: prompt, ...metadata };
                 if (rootId === nodeId) {
                     commitCanvas([{ type: "update_node", id: nodeId, metadata: changes }]);
                 } else {
@@ -739,6 +742,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             const generationType = savedImageMetadata?.generationType;
             const useReferenceImages = generationType ? generationType === "edit" : Boolean(context?.referenceImages.length);
             const sourceResource = useReferenceImages && !hasSavedImageMetadata ? readNodeResource(node, "execute", commandContext.scope) : null;
+            const hasVideo = node.metadata?.references?.some(ref => ref.kind === "video") ?? !!context?.referenceVideos.length;
+            await checkGenerationBalance(session, node, generationConfig, node.type === CanvasNodeType.Video && hasVideo, commandContext.signal);
             setRunningNodeId(node.id);
             const webVideoSubmissionId = node.type === CanvasNodeType.Video && !models.tasks ? crypto.randomUUID() : undefined;
             const controller = startGenerationRequest(node.id, node.id, node.id, new AbortController(), AbortSignal.any([commandContext.signal, ...(context ? [context.signal] : []), ...(sourceResource ? [sourceResource.signal] : [])]));
@@ -748,7 +753,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
 
             let resultAccepted = false;
             try {
-                commitCanvas([{ type: "update_node", id: node.id, metadata: { status: NODE_STATUS_LOADING, errorDetails: undefined, webVideoSubmissionId, images: node.metadata?.images?.map((image) => image.id === imageId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image) } }]);
+                commitCanvas([{ type: "update_node", id: node.id, metadata: { generationSubmittedAt: Date.now(), status: NODE_STATUS_LOADING, errorDetails: undefined, webVideoSubmissionId, images: node.metadata?.images?.map((image) => image.id === imageId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image) } }]);
                 const saved = node.metadata?.references && (hasSavedImageMetadata || node.type === CanvasNodeType.Video) ? resolveMetadataReferences(node.metadata.references) : undefined;
                 const retryImages = saved?.images ?? (useReferenceImages ? (context?.referenceImages.length ? context.referenceImages : sourceNodeReferenceImages(node, commandContext.scope)) : []);
                 if (hasSavedImageMetadata && useReferenceImages && !saved?.images.length) throw new Error("参考图片已丢失，无法继续重试");

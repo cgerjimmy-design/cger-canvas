@@ -16,6 +16,27 @@ import { useThemeStore } from "@workbench/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type Position } from "@infinite-canvas/shared/canvas/schema/canvas";
 import type { CanvasNodeAppearance, CanvasNodeContext, CanvasPluginHost } from "@infinite-canvas/plugin-sdk";
 
+const submissionClock = new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+
+function SubmissionTime({ value, scale, color }: { value: number; scale: number; color: string }) {
+    const date = new Date(value);
+    if (value <= 0 || !Number.isFinite(date.getTime())) return null;
+    const label = submissionClock.format(date);
+    return (
+        <time
+            data-generation-time={value}
+            dateTime={date.toISOString()}
+            aria-label={`任务提交时间（本地）${label}`}
+            className="pointer-events-none absolute right-2 top-full origin-top-right whitespace-nowrap text-[11px] leading-4 tabular-nums"
+            style={{ color, transform: `scale(${Math.min(1, 1 / scale)})` }}
+        >
+            提交 {label}
+        </time>
+    );
+}
+
 type ResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 const selectionColor = "var(--canvas-node-activeStroke, #2f80ff)";
 
@@ -356,6 +377,10 @@ export const CanvasNode = React.memo(function CanvasNode({
 
             {!referenceSelectionState && !isGroup ? <ConnectionHandleDot side="left" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "target")} /> : null}
             {!referenceSelectionState && (definition?.hasSourceHandle ?? true) ? <ConnectionHandleDot side="right" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "source")} /> : null}
+
+            {!isGroup && data.metadata?.generationSubmittedAt != null && (
+                <SubmissionTime value={data.metadata.generationSubmittedAt} scale={scale} color={theme.node.muted} />
+            )}
 
             {/* Counter-scale the panel so its on-screen size stays constant while the canvas zooms. */}
             {showPanel && !isGroup && renderPanel ? (

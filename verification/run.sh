@@ -33,7 +33,9 @@ else
   pnpm build:mac
   mkdir -p "$RUNNER_TEMP/mounted"
   hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mounted" dist/release/CGER-Canvas-macOS-universal.dmg
-  app="$RUNNER_TEMP/mounted/CGER 无限画布.app"
+  app="$RUNNER_TEMP/CGER 无限画布.app"
+  ditto "$RUNNER_TEMP/mounted/CGER 无限画布.app" "$app"
+  hdiutil detach "$RUNNER_TEMP/mounted"
   codesign --verify --deep --strict "$app"
   node verification/portable.cjs "$app/Contents/Resources"
   "$app/Contents/MacOS/Canvas" >"$RUNNER_TEMP/app.log" 2>&1 &
@@ -42,5 +44,5 @@ else
   kill -0 "$pid"
   kill "$pid"
   wait "$pid" || true
-  hdiutil detach "$RUNNER_TEMP/mounted"
 fi
+node verification/desktop-update.cjs

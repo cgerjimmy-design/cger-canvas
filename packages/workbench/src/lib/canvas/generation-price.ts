@@ -7,7 +7,7 @@ import { getGenerationCount } from "./canvas-generation-helpers";
 const unknown = { label: "暂无报价", title: "当前渠道未提供对应报价，实际费用以渠道结算为准。" };
 
 // This is a local estimate from the same account's last catalog, never a billable request.
-export function generationPrice(config: AiConfig) {
+export function generationPrice(config: AiConfig, hasVideoReference = false) {
     const found = findGroupModel(config, config.model);
     const meta = found?.model,
         price = meta?.catalog;
@@ -35,9 +35,19 @@ export function generationPrice(config: AiConfig) {
     if (rate === undefined || !Number.isFinite(rate) || rate < 0 || !Number.isFinite(count) || count <= 0) return unknown;
     const unit = ["条", "秒", "张", "", "次"][price.bucket];
     if (!unit) return unknown;
-    const total = Number((count * rate).toFixed(8));
-    if (total === 0 && rate > 0) return unknown;
+    const ref = bySecond && hasVideoReference && spec ? price.referenceVideo?.[spec.toLowerCase()] : undefined;
+    // Convert the unit rate back to integer credits before rounding the whole order.
+    const total = ref
+        ? Number((Math.round(Math.round(rate / ref.step) * count * ref.multiplier) * ref.step).toFixed(8))
+        : Number((count * rate).toFixed(8));
+    if (!Number.isFinite(total) || (total === 0 && rate > 0)) return unknown;
+    if (ref) return {
+        amount: total,
+        label: "约 ¥" + total,
+        title: spec + " · " + count + " 秒，含参考视频，基础积分 × " + ref.multiplier + "，按整单四舍五入，预计 ¥" + total + "。以实际结算为准。",
+    };
     return {
+        amount: total,
         label: "约 ¥" + total,
         title:
             (spec && meta.capability === "video" ? spec + " · " : "") +

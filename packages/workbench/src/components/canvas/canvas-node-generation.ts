@@ -43,10 +43,23 @@ type NodeGenerationGroupInput = {
 
 export type NodeGenerationInput = NodeGenerationResourceInput | NodeGenerationGroupInput;
 
+function usesComposerSelection(inputs: NodeGenerationInput[], tokens: ReturnType<typeof parseComposerTokens>) {
+    return tokens.some((token) => token.type === "reference" && inputs.some(i => i.nodeId === token.nodeId && (i.type === "group" || i.type === "text")));
+}
+
+// A text or group token switches generation to the explicitly selected inputs.
+export function hasQuotedVideo(inputs: NodeGenerationInput[], prompt: string) {
+    const tokens = parseComposerTokens(prompt);
+    const selected = usesComposerSelection(inputs, tokens)
+        ? inputs.filter(input => tokens.some(t => t.type === "reference" && t.nodeId === input.nodeId))
+        : inputs;
+    return flattenGenerationInputs(selected).some(resource => !!resource.video);
+}
+
 export function buildNodeGenerationContext(nodeId: string, nodes: readonly ReadonlyCanvasNode[], connections: readonly ReadonlyCanvasConnection[], prompt: string, binding?: ScopeBinding): NodeGenerationContext {
     const inputs = buildNodeGenerationInputs(nodeId, nodes, connections, "execute", binding);
     const tokens = parseComposerTokens(prompt);
-    if (tokens.some((token) => token.type === "reference" && inputs.some(i => i.nodeId === token.nodeId && (i.type === "group" || i.type === "text")))) {
+    if (usesComposerSelection(inputs, tokens)) {
         return buildComposerGenerationContext(inputs, tokens);
     }
 
