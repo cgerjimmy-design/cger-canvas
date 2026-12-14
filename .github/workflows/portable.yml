@@ -1,14 +1,14 @@
-name: CGER Canvas 1.4.0
+name: CGER Canvas 1.4.1
 on:
   push:
     branches: [verify/native-portability]
-    paths: [studio-140b.patch]
+    paths: [nodes-141.patch]
 permissions:
   contents: read
 env:
-  BASE: 4216efe4cac4bfc19a40cb8c90d97459823df8d0
-  TREE: 41570be7f80b836a01e2132779ef505bcf40fa9a
-  PATCH_SHA: 0c5e27de0ec45f089031dc92245695e1c3ff9e03e805cbcb3965c6a295658c51
+  BASE: 559c7f4db4c13b9f955ef08ce1c9fa88c1adeafd
+  TREE: 9bcc215558e39a326771fc18676121b214fdfcc4
+  PATCH_SHA: 9b60a1c5f7dc2ccc1ef380b4a3f2ec60ce0aeabd865264663134d95b74b97e98
 jobs:
   desktop:
     strategy:
@@ -32,14 +32,79 @@ jobs:
         run: |
           set -eu
           git config --local core.autocrlf false
-          git show HEAD:studio-140b.patch > studio-140b.patch
-          node -e "if(require('crypto').createHash('sha256').update(require('fs').readFileSync('studio-140b.patch')).digest('hex')!==process.env.PATCH_SHA)throw Error('source mismatch')"
+          git show HEAD:nodes-141.patch > nodes-141.patch
+          node -e "if(require('crypto').createHash('sha256').update(require('fs').readFileSync('nodes-141.patch')).digest('hex')!==process.env.PATCH_SHA)throw Error('source mismatch')"
           git read-tree "$BASE"
-          git apply --cached studio-140b.patch
+          git apply --cached nodes-141.patch
           test "$(git write-tree)" = "$TREE"
           git checkout-index --all --prefix=verified/
           cd verified
           CGER_VERIFY_WINDOWS_UPGRADE=1 bash verification/run.sh
+          cat > verification/nodes-check.mjs <<'SMOKE'
+          import {page,browser} from './base.mjs'
+          import assert from 'node:assert/strict'
+          const btn=name=>page.getByRole('button',{name,exact:true}).first(),dlg=page.getByRole('dialog').last()
+          try {
+           await btn("新建画布").click();await btn('分享画布').waitFor()
+           await page.waitForFunction(async()=>{const db=await new Promise(resolve=>{const r=indexedDB.open('infinite-canvas-v1');r.onsuccess=()=>resolve(r.result)});const keys=await new Promise(resolve=>{const r=db.transaction('projects_v1').objectStore('projects_v1').getAllKeys();r.onsuccess=()=>resolve(r.result)});db.close();return keys.length===1})
+           await page.evaluate(async()=>{
+             const canvas=document.createElement('canvas');canvas.width=320;canvas.height=200
+             const ctx=canvas.getContext('2d');ctx.fillStyle='#587a9c';ctx.fillRect(0,0,320,200)
+             const still=await new Promise(r=>canvas.toBlob(r,'image/png'))
+             const buf=new ArrayBuffer(44+44100*4),view=new DataView(buf)
+             for(const [at,txt] of [[0,"RIFF"],[8,"WAVEfmt "],[36,"data"]])for(let i=0;i<txt.length;i++)view.setUint8(at+i,txt.charCodeAt(i))
+             for(const [at,val] of [[4,buf.byteLength-8],[16,16],[24,44100],[28,176400],[40,176400]])view.setUint32(at,val,true)
+             for(const [at,val] of [[20,1],[22,2],[32,4],[34,16]])view.setUint16(at,val,true)
+             for(let i=0;i<88200;i++)view.setInt16(44+2*i,Math.round(Math.sin((i%2?.009:.017)*i)*27000),true)
+             const get=r=>new Promise((yes,no)=>{r.onsuccess=()=>yes(r.result);r.onerror=()=>no(r.error)})
+             const db=await get(indexedDB.open('infinite-canvas-v1'))
+             const tx=db.transaction(['projects_v1','image_files','media_files'],'readwrite'),table=tx.objectStore('projects_v1'),[project]=await get(table.getAll())
+             tx.objectStore('image_files').put(still,'image:test')
+             tx.objectStore('media_files').put(new Blob([buf],{type:'audio/wav'}),'file:test')
+             const put=(id,type,x,y,metadata)=>({id,type,title:id,width:320,height:212,position:{x,y},metadata})
+             project.nodes=[put('a','image',100,100,{storageKey:'image:test'}),put('b','audio',100,440,{storageKey:'file:test'}),put('c','video',570,200,{composerContent:'原文'})]
+             table.put(project,project.id);await new Promise((yes,no)=>{tx.oncomplete=yes;tx.onerror=no});db.close()
+           })
+           const reload=async()=>{await page.reload({timeout:45000,waitUntil:'domcontentloaded'});await btn('分享画布').waitFor()}
+           await reload()
+           const go=async(id,name)=>{
+             const x=page.locator('[data-node-id="'+id+'"]')
+             await x.evaluate(el=>{const r=el.getBoundingClientRect();for(const e of ['pointerdown','mousedown','pointerup','mouseup','click'])el.dispatchEvent(new (e.startsWith('pointer')?PointerEvent:MouseEvent)(e,{bubbles:true,button:0,buttons:e.endsWith('down')?1:0,pointerId:1,isPrimary:true,pointerType:'mouse',clientX:r.x+5,clientY:r.y+12}))})
+             await page.locator('[data-node-toolbar="'+id+'"]').getByRole('button',{name,exact:true}).click()
+           }
+           const submit=async name=>{await dlg.getByRole('button',{name,exact:true}).click();await dlg.waitFor({state:'hidden'})}
+           await go('a','绑定主体');await dlg.getByLabel('主体名称').fill('林夏');await submit('新建并绑定')
+           await go('a','绑定场景');await dlg.getByLabel('场景名称').fill('北站');await submit('新建并绑定')
+           await go('b','绑定音色');await dlg.getByLabel('选择主体').selectOption({label:'林夏'});await submit('确认绑定')
+           await go('c','引用档案')
+           for(const name of ['林夏 · 主体','林夏 · 音色','北站 · 场景'])await dlg.getByRole('checkbox',{name:new RegExp(name)}).check()
+           await submit('连线并引用 · 3')
+           const read=async()=>page.evaluate(async()=>{
+             const get=r=>new Promise((yes,no)=>{r.onsuccess=()=>yes(r.result);r.onerror=()=>no(r.error)})
+             const db=await get(indexedDB.open('infinite-canvas-v1'))
+             const [p]=await get(db.transaction("projects_v1").objectStore("projects_v1").getAll())
+             const rows=p.nodes.filter(n=>n.type==='audio'),data=[]
+             for (const n of rows) {
+               const blob=await get(db.transaction('media_files').objectStore('media_files').get(n.metadata.storageKey))
+               data.push(new Int16Array(await blob.arrayBuffer(),44))
+             }
+             db.close()
+             return {prompt:p.nodes.find(n=>n.id==='c')?.metadata?.composerContent,edges:p.connections.length,parts:data.length,exact:data.length===3&&data[0].length===data[1].length+data[2].length&&data[0].every((v,i)=>v===(i<data[1].length?data[1][i]:data[2][i-data[1].length]))}
+           })
+           for(let n=0;n<60&&(await read()).edges!==2;n++)await page.waitForTimeout(200)
+           const saved=await read()
+           assert.equal(saved.edges,2);assert.match(saved.prompt,/原文.*林夏.*音色.*北站/s)
+           await reload()
+           await page.locator('[data-node-binding="a"]').waitFor()
+           console.log('PASS canvas-only subject, scene, voice, prompt and edges after reload')
+           await go('b','音频修剪');await submit('从播放头剪开')
+           for(let n=0;n<60&&(await read()).parts!==3;n++)await page.waitForTimeout(200)
+           assert.equal((await read()).exact,true)
+           assert.equal(await page.locator('.cger-cut').count(),0)
+           console.log('PASS audio node split, two-channel exact PCM roundtrip, timeline stayed closed')
+          }finally{await browser.close()}
+          SMOKE
+          (cd verification && node nodes-check.mjs)
           mkdir ../packages-out
           if [ "$RUNNER_OS" = Windows ]; then
             cp dist/release/CGER-Canvas-Windows-Setup.exe ../packages-out/
@@ -73,12 +138,12 @@ jobs:
         run: |
           set -eu
           test "$(git rev-parse origin/main)" = "$BASE"
-          test -z "$(git tag -l v1.4.0)"
-          echo "$PATCH_SHA  studio-140b.patch" | sha256sum -c -
+          test -z "$(git tag -l v1.4.1)"
+          echo "$PATCH_SHA  nodes-141.patch" | sha256sum -c -
           git read-tree "$BASE"
-          git apply --cached studio-140b.patch
+          git apply --cached nodes-141.patch
           test "$(git write-tree)" = "$TREE"
-          test "$(git show :VERSION)" = v1.4.0
+          test "$(git show :VERSION)" = v1.4.1
           (
             cd packages-out
             for f in CGER-Canvas-Windows-Setup.exe CGER-Canvas-macOS-universal.dmg CGER-Canvas.html CGER-{codex,claude,antigravity,minimax,doubao,deepseek}.{cmd,command}; do
@@ -88,35 +153,29 @@ jobs:
             sha256sum CGER-* > SHA256SUMS.txt
             sha256sum -c SHA256SUMS.txt
           )
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit-tree "$TREE" -p "$BASE" -m 'CGER 无限画布 v1.4.0 · 桌面订阅、分享跨域与短剧制作' > revision
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit-tree "$TREE" -p "$BASE" -m 'CGER 无限画布 v1.4.1 · 画布主体与场景绑定、节点分离人声与音频修剪' > revision
           REV=$(cat revision)
           echo "Verified public revision $REV"
-          git push --atomic origin "$REV:refs/heads/main" "$REV:refs/tags/v1.4.0"
+          git push --atomic origin "$REV:refs/heads/main" "$REV:refs/tags/v1.4.1"
           cat > release-notes.md <<'NOTES'
-          ## 从 v1.3.0 升级
-          
-          请先导出重要画布，保留原浏览器资料和素材。v1.3.0 需手动下载一次，之后可在画布里检查更新。安装前请保存并退出正在运行的画布。
-          
-          - Windows x64 用户下载 **CGER-Canvas-Windows-Setup.exe**，从桌面「CGER 无限画布」启动。旧项目可从开始菜单的「CGER 网页版（原画布数据）」用原浏览器打开，再导出到新版。
-          - Mac 用户下载 **CGER-Canvas-macOS-universal.dmg**，适用于 macOS 15 及以上。把应用拖到应用程序目录再打开。
-          - **CGER-Canvas.html** 适合直接用浏览器打开。需要桌面订阅或首次设置跨域，请选上方对应的安装包。
-          - Windows 安装包未做发行者签名。Mac 应用为本地签名，未经 Apple 公证。请核对 SHA256SUMS.txt，系统可能提示来源。
-          
-          ## 桌面订阅与分享
-          
-          - 进入「Agent → 聊天 → 官方订阅」，选择客户端、刷新订阅。Codex 用 ChatGPT 登录，反重力需要官方 agy，MiniMax Code 需登录 Token Plan。豆包需要在官方电脑版连接 cger_canvas 并在本地电脑专用对话接单。Claude 与 DeepSeek 提供桌面转交。
-          - 「Agent → MCP」负责让客户端操作画布。Windows 连接 Codex 有检测、确认安装缺失组件和回执。
-          - 「配置 → 对象存储」填自己的腾讯云 COS 或阿里云 OSS，测试上传和回读后亮绿灯。点「一键配置跨域」检查分享权限，已有规则不会重复添加。新建规则需要当前桶的跨域读写权限，私有桶仍保持私有。
-          
-          ## 短剧与剪辑
-          
-          - 「分镜表 → 短剧制作」支持多造型、三视图、服装妆造、专属音色、出场集数和场景多机位。可导入 DOCX、TXT、MD、TSV 或 Fountain 文本，按行拆解。关系提取基于显式句式，勾选确认后才带入同场镜头。
-          - 逐镜选造型与机位，按时长预演整组分镜或视频，生成相连的文字、图片和视频节点，支持连戏检查、尾帧接镜、剪辑和节点组合模板。
-          - 「剪辑 → 片段局部重拍」选定起止时间，提取首尾帧并建重拍节点。请确认模型支持首尾帧，核对时长和费用后再点生成。出片后在原片段选择候选替换，可撤销。
-          - Agent 可按项目整理跨对话进度、查阅原话并选择要引用的内容。新增并行会话、语音入口、图片标注、项目文件夹和更新提示。
+          ## 直接在画布节点操作
+
+          - 每张画布单独保存主体、场景和音色。选中图片，点「绑定主体」或「绑定场景」，新建档案或为已有档案补充三视图、造型和机位。
+          - 选中有对白的视频，点「分离人声」。本机处理后会在旁边创建音频节点。多人同时说话时不能拆出指定说话人，建议使用有权使用的单人对白。
+          - 选中音频，点「音频修剪」。拖动播放头，设起点、终点，试听后点「保存选段」。点「从播放头剪开」会把整段原声分成两个新节点。保留原件，可撤销。
+          - 在音频节点点「绑定音色」选择主体。在图片或视频节点点「引用档案」勾选参考，确认后自动连线并追加提示词。视频可勾选音色，并切换到参考模式。不会自动生成。
+          - 绑定只作用于本机当前画布，与「分镜表 → 短剧制作」共享档案。导出普通画布不会打包本机档案库。
+
+          ## 升级
+
+          请先导出重要项目，保存并退出正在运行的画布。v1.4.0 可以点顶部版本号检查更新。v1.3.0 及以前需要手动下载一次。
+
+          Windows x64 下载 CGER-Canvas-Windows-Setup.exe，macOS 15 及以上下载 CGER-Canvas-macOS-universal.dmg。需要桌面订阅和一键跨域请使用桌面安装包。浏览器可单独下载 CGER-Canvas.html。
+
+          Windows 安装包未做发行者签名，Mac 采用本地签名且未经 Apple 公证。可用 SHA256SUMS.txt 核对文件。
           NOTES
-          gh release create v1.4.0 --verify-tag --draft --title 'CGER 无限画布 v1.4.0 · 桌面订阅、分享跨域与短剧制作' --notes-file release-notes.md packages-out/*
-          gh release view v1.4.0 --json assets -q '.assets[].name' | sort > uploaded
+          gh release create v1.4.1 --verify-tag --draft --title 'CGER 无限画布 v1.4.1 · 画布主体与场景绑定、节点分离人声与音频修剪' --notes-file release-notes.md packages-out/*
+          gh release view v1.4.1 --json assets -q '.assets[].name' | sort > uploaded
           (cd packages-out && ls -1 | sort) > expected
           diff -u expected uploaded
-          gh release edit v1.4.0 --draft=false --latest
+          gh release edit v1.4.1 --draft=false --latest
