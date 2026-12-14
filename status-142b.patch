@@ -1,0 +1,2184 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index d71c3f095cbe04ab1cc8e7659411b2dabe8aa948..56ecb0b9f9fc9cb19b1ad675a6bfe9bbcc75e8d1 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,17 @@
+ 
+ ## Unreleased
+ 
++## v1.4.2
++
+++ [修复] 新任务先保留原提交号，网络断开后核对原回执。旧版丢号的节点可按原 Key 查找并取回视频，提交失败时保留具体原因。
+++ [新增] 画布生成结果自动分类写入绑定目录，可检查并补存原件。Windows 新建画布和选择项目目录时提醒避开 C 盘。
+++ [优化] 画布在前台每分钟读取一次 GitHub Pages 的公开版本号，切回时补查。下载入口仍通过 GitHub 正式发布页核对。
+++ [修复] 检查 MCP 回执的结构，发送 Agent 请求时跳过未设置的协议头。
+++ [优化] CGER 视频支持短时等待新结果，收到完成或拒绝后立即更新，等待已满一轮时直接继续查原单。
+++ [修复] CGER 视频取消 120 次查单上限，长任务持续查询原单，网络恢复或回到画布后及时跟进。
+++ [修复] 视频节点和分镜表区分生成、下载及保存状态，CGER 视频可立即查原单，回到画布时补查已到期的任务。
+++ [优化] 桌面离线包使用 LZMA 压缩，排除非目标平台的 MiniMax 组件和编译源码，保留官方校验所需资源。Mac 可按 Apple 芯片或 Intel 构建。
++
+ ## v1.4.1
+ 
+ + [新增] 图片和音频节点可在本画布绑定主体、造型、场景、机位与音色，图片和视频节点可从项目档案勾选参考并自动连线。
+diff --git a/README.md b/README.md
+index ff134e4cc02c5f60c09b148e420c3f2c75c875db..a4c113521d12d7bc5f1c51ff849942da132520a7 100644
+--- a/README.md
++++ b/README.md
+@@ -3,7 +3,7 @@
+ <h1 align="center">CGER 无限画布</h1>
+ <p align="center">把文字、参考图、分镜和视频连成一张可编辑的画布。</p>
+ 
+-## 下载 v1.4.1
++## 下载 v1.4.2
+ 
+ | 平台 | 下载 | 打开方式 |
+ | --- | --- | --- |
+@@ -13,7 +13,18 @@
+ 
+ [全部安装包与 SHA-256 校验清单](https://github.com/cgerjimmy-design/cger-canvas/releases/latest) · [问题反馈](https://github.com/cgerjimmy-design/cger-canvas/issues)
+ 
+-带更新提醒的版本会在启动及运行期间查询本仓库的 GitHub 正式发布页，只读取公开版本信息。发现新版时，点击顶部「新版本」可查看说明并下载对应安装包，也可以点当前版本号手动检查。不会自动安装。升级前请导出重要画布备份。v1.3.0 及以前的正式版需先从发布页手动升级一次。
++v1.4.2 启动时查询 GitHub 正式版，画布在前台每分钟读取一次 [公开版本号](https://cgerjimmy-design.github.io/cger-canvas/version.txt)，切回时补查。发现新版本后向 GitHub 核对发布信息，点击顶部绿色提示即可查看说明并下载。Pages 不可用时保留原有 GitHub 检查。检查不携带账号、API Key 或画布内容，不自动安装。
++
++v1.4.0 和 v1.4.1 可点击顶部版本号 →「检查更新」。v1.3.0 及更早的桌面版请从正式发布页手动升级。升级前请导出重要画布备份。
++
++## 找回视频与本机保存
++
++- 升级后，请先用原来的 Key 打开原画布。显示「未取得视频任务编号」的旧节点可以点「找回原单」，按北京时间、规格和编号选择「取回视频」。列表仅含该 Key 同模型最近 48 小时提交或结束的订单。相似订单不会自动配对。重新生成会另行收费。
++- 新任务在提交前记录本机核对信息。回执丢失可按原提交号查询。云端已完成但下载中断时，点「查询原任务」补存，保留原订单。
++- 点击顶部「本机保存」选择每张画布专用的项目文件夹，Windows 建议避开 C 盘。生成文字、图片、视频、音频自动分类保存。修改目录会补存已有结果，原文件保留。「检查并补存」可以重新核对文件并尝试下载未保存的原件。
++- 未选目录时，原件保存在本机应用库。浏览器版写入项目文件夹需要支持目录写入的浏览器和用户授权。请及时核对数量，云端超期或已无法取得的原片无法保证恢复。项目文件夹中的原件不含画布连线和编辑历史，完整迁移请另行导出画布备份。
++
++CGER 视频长任务会跟进原订单，暂时断网、网络超时、切回画布后可恢复查询。结果已生成但下载出错时，先用「查询原任务」，避免重复提交。用户主动暂停、订单需复核、密钥失效或线路改变时请按提示处理。
+ 
+ Windows 安装包没有发行者签名。Mac 应用采用本地签名，未经 Apple 公证，系统可能阻止打开。遇到拦截可以直接使用 HTML 版。画布本身无需 Node.js，无需启动本地服务器。在线查询与生成需要联网，费用按所选线路计收。
+ 
+diff --git a/VERSION b/VERSION
+index 9bdb566fc84dcff5ee2747b6a69c7128c5da3f4b..87ff52e2b595672b4c75ac3c82de8d4ac46c6a09 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-v1.4.1
+\ No newline at end of file
++v1.4.2
+\ No newline at end of file
+diff --git a/apps/web/mac/subscriptions.cjs b/apps/web/mac/subscriptions.cjs
+index a7e003817140959aadf2a8ccd9a1c60dda8dde89..30086c73ac47145e5dcd708f35fccc04e751cd7f 100644
+--- a/apps/web/mac/subscriptions.cjs
++++ b/apps/web/mac/subscriptions.cjs
+@@ -175,7 +175,7 @@ async function codexCatalog() {
+     });
+ 
+     try {
+-        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.1" } });
++        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.2" } });
+         send({ method: "initialized", params: {} });
+         const { account } = await rpc("account/read", { refreshToken: false });
+         if (!account) refuse("未登录 Codex。请在官方桌面版用 ChatGPT 登录。" + (windows ? "使用 WSL 时还需在 Windows 端登录。" : ""));
+@@ -391,7 +391,7 @@ async function miniCatalog() {
+     const call = (id, method, params) => proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+     proc.once("error", () => lines.close());
+     try {
+-        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.1" } });
++        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.2" } });
+         for await (const line of lines) {
+             if (!line.startsWith("{")) continue;
+             const res = JSON.parse(line);
+diff --git a/apps/web/windows/files.cjs b/apps/web/windows/files.cjs
+index 987e21edacbbfb5f5475a598bcf067d46ce614ac..5270de30de92722dfff58341bf2e12c17467ad16 100644
+--- a/apps/web/windows/files.cjs
++++ b/apps/web/windows/files.cjs
+@@ -135,6 +135,7 @@ function createFiles(data, pick, reveal) {
+         if (!base && op === "folderList") return {entries:[]};
+         ensure(base);
+         if (op === "folderPrepare") {prepare(base);return true;}
++        if (req.expectedRoot !== undefined) ensure(req.expectedRoot === base);
+         const dir = within(base, parts);
+         if (op === "folderReveal") return reveal(dir);
+         if (op === "folderList") {
+diff --git a/apps/web/windows/main.cjs b/apps/web/windows/main.cjs
+index f7662bcf0f205eca7a36c45b8e3e6b093e21165d..5a34e88fd5c4ee27a318955c1d1585043d03bdbf 100644
+--- a/apps/web/windows/main.cjs
++++ b/apps/web/windows/main.cjs
+@@ -176,8 +176,18 @@ else {
+         win=new BrowserWindow({title:"CGER 无限画布",width:1450,height:930,autoHideMenuBar:true,icon:path.join(__dirname,"Canvas.ico"),
+             webPreferences:{preload:path.join(__dirname,"preload.cjs"),contextIsolation:true,nodeIntegration:false,sandbox:true,webviewTag:false}});
+         files=createFiles(app.getPath("userData"),async()=>{
+-            const result=await dialog.showOpenDialog(win,{title:"选择画布项目文件夹",properties:["openDirectory","createDirectory"]});
+-            return result.canceled ? undefined : result.filePaths[0];
++            for (;;) {
++                const result=await dialog.showOpenDialog(win,{title:"选择画布项目文件夹（建议避开 C 盘）",properties:["openDirectory","createDirectory"]});
++                if (result.canceled || !result.filePaths.length) return;
++                const folder=result.filePaths[0];
++                if (!/^c:[\\/]/i.test(folder)) return folder;
++                const answer=await dialog.showMessageBox(win,{
++                    type:"warning",title:"项目在 C 盘",message:"视频可能占满系统盘，建议改选 D 盘或其他数据盘。",
++                    buttons:["重新选择","仍用 C 盘","取消"],defaultId:0,cancelId:2
++                });
++                if (answer.response===1) return folder;
++                if (answer.response!==0) return;
++            }
+         },async dir=>!(await shell.openPath(dir)));
+         session.defaultSession.setPermissionRequestHandler((_wc,permission,callback)=>callback(permission==="clipboard-sanitized-write"));
+         win.webContents.setWindowOpenHandler(({url})=>{external(url);return {action:"deny"};});
+diff --git a/apps/web/windows/package.json b/apps/web/windows/package.json
+index c60a8fefb1dcc61f586b16ae1449a380bd8376d5..0a541cdc098c8cfe269dc05a2cf771762a01937e 100644
+--- a/apps/web/windows/package.json
++++ b/apps/web/windows/package.json
+@@ -1 +1 @@
+-{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.4.1","main":"main.cjs"}
++{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.4.2","main":"main.cjs"}
+diff --git a/packages/model-runtime/src/call-scripts/cger.ts b/packages/model-runtime/src/call-scripts/cger.ts
+index 48a07728a27bf070b805d3a5438eae73b6aca0e8..657c73aef14c44c3c0840eb64db4e4700cf610a2 100644
+--- a/packages/model-runtime/src/call-scripts/cger.ts
++++ b/packages/model-runtime/src/call-scripts/cger.ts
+@@ -76,7 +76,11 @@ return answer;`),
+         description: "按连线顺序传图片、视频和音频链接。单一清晰度的模型按其固定规格提交。HappyWan 支持首尾帧。",
+         source: createCallScriptSource("video", String.raw`const { model, prompt, images, videos, audios, options, taskId, utils } = params;
+ if (taskId) {
+-    const state = await utils.http.get("/videos/" + encodeURIComponent(taskId));
++    const byReceipt = /^receipt:[0-9a-f-]{36}$/i.test(taskId);
++    const state = byReceipt
++        ? await utils.http.get("/video-receipts", { headers: { "Idempotency-Key": taskId.slice(8) } })
++        : await utils.http.get("/videos/" + encodeURIComponent(taskId), { headers: { Accept: "application/json; cger-wait=2.5" } });
++    if (state.model && state.model !== model) throw new Error("MODEL_TASK_CONFLICT");
+     if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
+     if (state.status === "completed" && state.url) return { status: "completed", result: { url: state.url } };
+     if (["queued", "processing"].includes(state.status)) return { status: "pending" };
+@@ -84,7 +88,7 @@ if (taskId) {
+     throw new Error("MODEL_TASK_PAUSED");
+ }
+ ${references}
+-${submit}
++const order = { headers: { "Idempotency-Key": options.cgerSubmissionId || crypto.randomUUID() } };
+ const fixed = {
+     "tm-seedance2.5-480p": "480p",
+     "dg-happywan-flat-480p": "480p",
+@@ -123,15 +127,21 @@ try {
+     state = await utils.http.post("/videos", data, order);
+ } catch (error) {
+     // When a reply was lost, look up the existing order. Never resubmit automatically.
+-    if (error.code !== "ERR_NETWORK" && ![502, 504].includes(error.response?.status)) throw error;
++    if (!["ERR_NETWORK","ETIMEDOUT","ECONNABORTED"].includes(error.code) && ![502, 503, 504].includes(error.response?.status)) throw error;
+     try { state = await utils.http.get("/video-receipts", order); }
+     catch (receiptError) {
+         if (receiptError.response?.data?.status === "failed") throw receiptError;
++        if (options.cgerSubmissionId && (!receiptError.response || [502,503,504].includes(receiptError.response.status))) {
++            return { id: "receipt:" + options.cgerSubmissionId };
++        }
+         throw new Error("CGER_REVIEW_REQUIRED");
+     }
+ }
+ if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
+-if (state.status === "completed" && state.url) return state.url;
++if (state.status === "completed" && state.url) {
++    if (options.cgerSubmissionId && state.id) return { id: state.id };
++    return state.url;
++}
+ if (state.status === "failed") throw new Error("MODEL_TASK_FAILED", { cause: { data: state } });
+ if (!state.id) throw new Error("CGER_REVIEW_REQUIRED");
+ return { id: state.id };`),
+diff --git a/packages/server/src/models/tasks.ts b/packages/server/src/models/tasks.ts
+index 7c13fb10d05a9e593e1589371f914c27f9216ef1..5819ac2ca1562b02ea7b55e5a82f986bfae58001 100644
+--- a/packages/server/src/models/tasks.ts
++++ b/packages/server/src/models/tasks.ts
+@@ -1,6 +1,6 @@
+ import { createHash, randomUUID } from "node:crypto";
+ import { setTimeout as delay } from "node:timers/promises";
+-import { ModelExecutionError, type LocalModelRequest, type ModelTaskTarget, type ModelTask, type ModelErrorCode } from "@infinite-canvas/shared/model-http";
++import { isTransientVideoQueryError, videoQueryDelay, videoQueryLimit, ModelExecutionError, type LocalModelRequest, type ModelTaskTarget, type ModelTask, type ModelErrorCode } from "@infinite-canvas/shared/model-http";
+ import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
+ import type { FsStorage } from "../storage/fs-storage.js";
+ import { logger } from "../utils/logger.js";
+@@ -110,14 +110,22 @@ export class ModelTasks {
+                     }
+                 }
+                 const remote = record.remote!;
+-                for (let attempt = 0; attempt < 120; attempt++) {
++                const limit = videoQueryLimit(remote.call.scriptId);
++                for (let attempt = 1; attempt <= limit; attempt++) {
+                     signal.throwIfAborted();
+-                    const result = await executeModel(this.storage, { action: "video-query", call: remote.call }, signal, onText, { taskId, remote });
++                    const started = performance.now();
++                    let interrupted = false;
++                    const result = await executeModel(this.storage, { action: "video-query", call: remote.call }, signal, onText, { taskId, remote })
++                        .catch((error) => {
++                            if (!isTransientVideoQueryError(remote.call.scriptId, error)) throw error;
++                            interrupted = true;
++                            return { pending: true };
++                        });
+                     if (typeof result === "object" && "collection" in result) {
+                         await save({ status: "completed", result });
+                         return;
+                     }
+-                    if (attempt < 119) await delay(2500, undefined, { signal });
++                    if (attempt < limit) await delay(videoQueryDelay(remote.call.scriptId, started, interrupted), undefined, { signal });
+                 }
+                 await save({ status: "paused", code: "MODEL_TASK_PAUSED" });
+             } catch (error) {
+diff --git a/packages/server/src/personal/stdio.ts b/packages/server/src/personal/stdio.ts
+index e88059fd2ee16e36319b9748a9ea427388a11e19..c02321120a33f90fa8ae5958624c9e92bdd575d5 100644
+--- a/packages/server/src/personal/stdio.ts
++++ b/packages/server/src/personal/stdio.ts
+@@ -92,7 +92,10 @@ async function main() {
+             const { tools } = await client.listTools();
+             if (!tools.some((t) => t.name === "canvas_capabilities")) throw Error("连接器未提供画布工具。");
+             const response = await client.callTool({ name: "canvas_capabilities", arguments: {} });
+-            if (response.isError || response.structuredContent?.transport !== "stdio") throw Error("未收到画布回执。");
++            const content = response.structuredContent;
++            if (response.isError || !content || typeof content !== "object" || !("transport" in content) || content.transport !== "stdio") {
++                throw Error("未收到画布回执。");
++            }
+             console.log("本机画布自检通过");
+         } finally {
+             await client.close();
+diff --git a/packages/server/src/server/models.ts b/packages/server/src/server/models.ts
+index b14a36695039cd72534300ee45d810efb9ce9b57..6ad6dc5d8ab6839c48d24b644b4760a5022526ed 100644
+--- a/packages/server/src/server/models.ts
++++ b/packages/server/src/server/models.ts
+@@ -122,8 +122,12 @@ export function mountModels(app: Express, storage: FsStorage, tasks: ModelTasks)
+             const base = channel.baseUrl.replace(/\/+$/, "");
+             const googleRoot = /\/v1(?:beta)?$/.test(base) ? base : `${base}/v1beta`;
+             const url = protocol === "gemini" ? `${googleRoot}/models/${encodeURIComponent(model)}:${stream ? "streamGenerateContent?alt=sse" : "generateContent"}` : buildModelApiUrl(base, protocol === "responses" ? "/responses" : protocol === "anthropic" ? "/messages" : "/chat/completions");
+-            const headers = protocol === "gemini" ? { "x-goog-api-key": group.apiKey } : protocol === "anthropic" ? { "x-api-key": group.apiKey, "anthropic-version": "2023-06-01" } : { Authorization: `Bearer ${group.apiKey}` };
+-            const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers, ...input.data.protocolHeaders }, body: JSON.stringify(protocol === "gemini" ? body : { ...body, model }), signal });
++            const headers: Record<string, string> = protocol === "gemini" ? { "x-goog-api-key": group.apiKey } : protocol === "anthropic" ? { "x-api-key": group.apiKey, "anthropic-version": "2023-06-01" } : { Authorization: `Bearer ${group.apiKey}` };
++            headers["content-type"] = "application/json";
++            for (const [name, value] of Object.entries(input.data.protocolHeaders)) {
++                if (value !== undefined) headers[name] = value;
++            }
++            const response = await fetch(url, { method: "POST", headers, body: JSON.stringify(protocol === "gemini" ? body : { ...body, model }), signal });
+             if (!response.ok) return void res.status(response.status).type(response.headers.get("content-type") ?? "application/json").send(await response.text());
+             if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+                 const data = await response.json();
+diff --git a/packages/shared/src/model-http.ts b/packages/shared/src/model-http.ts
+index 4b61fa4ee850cbcb5a4d139405223edb8a261659..f10461790d0db2e509fc6aee522734a24f1ad730 100644
+--- a/packages/shared/src/model-http.ts
++++ b/packages/shared/src/model-http.ts
+@@ -57,6 +57,21 @@ export class ModelExecutionError extends Error {
+     constructor(public code: ModelErrorCode, public detail?: string) { super(detail ?? modelErrorMessages[code]); }
+ }
+ 
++// CGER 的原单持续跟进到终态。其他渠道保留原有查询次数。
++export function videoQueryLimit(scriptId?: string) {
++    return scriptId === "cger-video" ? Infinity : 120;
++}
++
++// A held CGER status request already consumed the polling interval.
++export function videoQueryDelay(scriptId: string | undefined, started: number, interrupted = false) {
++    return scriptId === "cger-video" && !interrupted && performance.now() - started >= 2500 ? 0 : 2500;
++}
++
++export function isTransientVideoQueryError(scriptId: string | undefined, error: unknown) {
++    return scriptId === "cger-video" && error instanceof ModelExecutionError &&
++        ["MODEL_NETWORK", "MODEL_TIMEOUT", "MODEL_BAD_GATEWAY", "MODEL_BUSY"].includes(error.code);
++}
++
+ export type ModelMediaInput = { url?: string; storageKey?: string };
+ export const modelResourceSchema = z.object({ collection: z.enum(["images", "media"]), key: z.string() });
+ export type ModelResource = z.infer<typeof modelResourceSchema>;
+diff --git a/packages/workbench/src/components/canvas/canvas-chrome.tsx b/packages/workbench/src/components/canvas/canvas-chrome.tsx
+index 13f09de425d91023b252363906ca8942b4a68d32..12e3409609c03faa163a650f80eaf1ba904b191c 100644
+--- a/packages/workbench/src/components/canvas/canvas-chrome.tsx
++++ b/packages/workbench/src/components/canvas/canvas-chrome.tsx
+@@ -34,7 +34,7 @@ export function CanvasChrome({ session, view }: { session: CanvasSession; view:
+     useLayoutEffect(() => bindHostActions(session, { canvasOpenShortcuts: () => setOpen(true) }), [session]);
+ 
+     return <>
+-        <CanvasTopBar canvasScope={view.scope} />
++        <CanvasTopBar canvasScope={view.scope} session={session} />
+         <CanvasZoomControls session={session} view={view} shortcutsOpen={open} />
+         <Dialog.Root open={open} onOpenChange={setOpen}>
+             <Dialog.Portal>
+diff --git a/packages/workbench/src/components/canvas/canvas-top-bar.tsx b/packages/workbench/src/components/canvas/canvas-top-bar.tsx
+index 197d0fb4107df98a83c7fa7d53e3976d792d1939..7e889380bf0a2b448d111afa58dc46540082ce64 100644
+--- a/packages/workbench/src/components/canvas/canvas-top-bar.tsx
++++ b/packages/workbench/src/components/canvas/canvas-top-bar.tsx
+@@ -1,3 +1,5 @@
++import { LocalResults } from "./work/local-results";
++import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
+ import { ArrowUpRight } from "lucide-react";
+ import type { ScopeBinding } from "@infinite-canvas/plugin-sdk/runtime";
+ import { UserStatusActions } from "@workbench/components/layout/user-status-actions";
+@@ -6,10 +8,11 @@ import "./canvas-top-bar.css";
+ 
+ const relayHost = new URL(CGER_SITE).host;
+ 
+-export function CanvasTopBar({ canvasScope }: { canvasScope: ScopeBinding }) {
++export function CanvasTopBar({ canvasScope, session }: { canvasScope: ScopeBinding; session: CanvasSession }) {
+     return <div className="canvas-top-bar pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-16 items-center justify-between pl-1 pr-4">
+         <div className="pointer-events-auto flex min-w-0 items-center gap-2">
+             <UserStatusActions variant="canvas" region="canvas-leading" canvasScope={canvasScope} />
++            {location.protocol === "file:" && <LocalResults key={session.projectId} session={session} />}
+         </div>
+         <div className="canvas-top-tools pointer-events-auto flex shrink-0 items-center gap-1.5">
+             <a className="canvas-relay inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold hover:underline focus-visible:outline"
+diff --git a/packages/workbench/src/components/canvas/edit/nodes.ts b/packages/workbench/src/components/canvas/edit/nodes.ts
+index 1df3a27fd08dc44ae4ecbd971c6ae726df4ace4e..a40a17e4a4a69a994d48b59eea7c1951a4c2c97c 100644
+--- a/packages/workbench/src/components/canvas/edit/nodes.ts
++++ b/packages/workbench/src/components/canvas/edit/nodes.ts
+@@ -37,6 +37,7 @@ export async function insertMedia(
+                 : createCanvasNode(CanvasNodeType.Audio, origin, audioMetadata(saved));
+             if (video && saved.width && saved.height) Object.assign(node, fitNodeSize(saved.width, saved.height, 420, 420));
+         }
++        node.metadata = { ...node.metadata, cgerOutput: true };
+         node.title = item.title;
+         made.push(node);
+     }
+diff --git a/packages/workbench/src/components/canvas/nodes/media.tsx b/packages/workbench/src/components/canvas/nodes/media.tsx
+index fc2b4cc85aa66db85b9b1f43c632803db612d3ff..91c408b91c8a70d9da837dc8af1765b17de43af2 100644
+--- a/packages/workbench/src/components/canvas/nodes/media.tsx
++++ b/packages/workbench/src/components/canvas/nodes/media.tsx
+@@ -1,3 +1,5 @@
++import { missingOrder } from "@workbench/lib/canvas/canvas-generation-helpers";
++import { useVideoProgress, videoProgressKey } from "@workbench/stores/canvas/use-video-progress";
+ import { toast } from "sonner";
+ import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
+ import { Music2, RefreshCw, Video } from "lucide-react";
+@@ -6,19 +8,39 @@ import { nodeRetry } from "@infinite-canvas/plugin-sdk/builtin";
+ import { CanvasNodeType } from "@infinite-canvas/shared/canvas/schema/canvas";
+ import { getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
+ import { MediaPlayer } from "@workbench/components/media-player";
++import { hasNodeMedia } from "@workbench/lib/media-source";
+ import { readNodeResource } from "@workbench/lib/canvas/node-registry";
+ 
+ export function MediaContent({ ctx }: CanvasNodeContentProps) {
+     const { node, theme } = ctx;
++    const video = node.type === CanvasNodeType.Video;
++    const key = videoProgressKey(ctx.scope.projectId ?? "", node.id);
++    const progress = useVideoProgress((state) => state.get(key));
+     if (node.metadata?.status === "loading") return (
+         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
+             <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
+-            <span className="text-[10px] tracking-[0.2em]">生成中</span>
++            <span role="status" className="text-xs">{progress?.label ?? "生成中"}</span>
++            {progress?.refresh !== undefined && (
++                <button
++                    type="button"
++                    className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10"
++                    style={{ color: theme.node.text }}
++                    title="只查询当前任务，不重新生成"
++                    disabled={!progress.refresh}
++                    onMouseDown={(event) => event.stopPropagation()}
++                    onClick={(event) => { event.stopPropagation(); progress.refresh?.(); }}
++                >
++                    <RefreshCw className={progress.refresh ? "size-3.5" : "size-3.5 animate-spin"} />立即查询
++                </button>
++            )}
+         </div>
+     );
+-    if (node.metadata?.status === "error" && !node.metadata.googleMusic) return (
++    const paused = node.metadata?.webVideoTask?.paused && !hasNodeMedia(node);
++    if (node.metadata && (paused || (node.metadata.status === "error" && !node.metadata.googleMusic))) return (
+         <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
+-            <div className="text-xs leading-5 text-red-300">{node.metadata.errorDetails || "生成失败"}</div>
++            {paused
++                ? <span className="text-xs" style={{ color: theme.node.text }}>已暂停查询，原任务可能仍在生成</span>
++                : <div className="text-xs leading-5 text-red-300">{node.metadata.errorDetails || "生成失败"}</div>}
+             <button
+                 type="button"
+                 className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
+@@ -32,11 +54,10 @@ export function MediaContent({ ctx }: CanvasNodeContentProps) {
+                 onMouseDown={(event) => event.stopPropagation()}
+             >
+                 <RefreshCw className="size-3.5" />
+-                {node.metadata.tasks?.length ? "查询原任务" : "重试"}
++                {missingOrder(node) ? "找回原单" : paused ? "恢复查询" : node.metadata.webVideoTask || node.metadata.tasks?.length ? "查询原任务" : video ? "重新生成" : "重试"}
+             </button>
+         </div>
+     );
+-    const video = node.type === CanvasNodeType.Video;
+     const resource = readNodeResource(node, "render", ctx.scope);
+     if (!resource || (resource.kind !== "video" && resource.kind !== "audio") || !(resource.storageKey || resource.url)) return (
+         <div className={`flex h-full w-full flex-col items-center justify-center ${video ? "gap-3" : "gap-2"}`} style={{ color: theme.node.placeholder }}>
+diff --git a/packages/workbench/src/components/canvas/shots/drama-tail.ts b/packages/workbench/src/components/canvas/shots/drama-tail.ts
+index 9404db99af76e2c1592572861279efe6f3af1e34..5baecd3dae969b4ff4893cc87c1eca8dfe16aa1d 100644
+--- a/packages/workbench/src/components/canvas/shots/drama-tail.ts
++++ b/packages/workbench/src/components/canvas/shots/drama-tail.ts
+@@ -42,7 +42,7 @@ export async function attachTails(session: CanvasSession, pairs: { from: string;
+             size.width,
+             size.height,
+         );
+-        const frame = createCanvasNode(CanvasNodeType.Image, position, imageMetadata(image));
++        const frame = createCanvasNode(CanvasNodeType.Image, position, { ...imageMetadata(image), cgerOutput: true });
+         Object.assign(frame, size, { title: source.title + " · 尾帧", position });
+         occupied.push(frame);
+         ops.push({ type: "add_node", node: frame });
+diff --git a/packages/workbench/src/components/canvas/shots/shots.css b/packages/workbench/src/components/canvas/shots/shots.css
+index 4a23e4a8f1dd078628de835ec006cac991838bc9..86634a57bd717f06980160b5766bbcce428d4f73 100644
+--- a/packages/workbench/src/components/canvas/shots/shots.css
++++ b/packages/workbench/src/components/canvas/shots/shots.css
+@@ -216,7 +216,8 @@
+     flex: 1;
+ }
+ .sb-state {
+-    width: 68px;
++    min-width: 68px;
++    white-space: nowrap;
+     text-align: center;
+     background: var(--soft);
+     border-radius: 6px;
+diff --git a/packages/workbench/src/components/canvas/shots/shots.tsx b/packages/workbench/src/components/canvas/shots/shots.tsx
+index 7f3b932decbb40297190b71705c433de17a75522..48d99b46f2a29dc898c93314c6839be29f952ac8 100644
+--- a/packages/workbench/src/components/canvas/shots/shots.tsx
++++ b/packages/workbench/src/components/canvas/shots/shots.tsx
+@@ -1,3 +1,4 @@
++import { useVideoProgress, videoProgressKey } from "@workbench/stores/canvas/use-video-progress";
+ import { useEffect, useMemo, useState } from "react";
+ import {
+     ArrowDown,
+@@ -86,6 +87,7 @@ function useDraft(project: string) {
+ 
+ export function Shots({ session, center, start, close, locate, append }: Params) {
+     const { nodes, connections, selection } = session.getSnapshot();
++    const progress = useVideoProgress();
+     const imagesAndAudio = useMemo(() => availableMedia(nodes), [nodes]);
+     const versions = useMemo(() => availableMedia(nodes, true), [nodes]);
+     const ready = new Map(imagesAndAudio.map((item) => [item.node.id, item]));
+@@ -151,12 +153,15 @@ export function Shots({ session, center, start, close, locate, append }: Params)
+                 video.metadata?.prompt ||
+                 video.metadata?.composerContent?.replace(/@\[node:[^\]]+\]/g, "") ||
+                 "";
++            const phase = progress.get(videoProgressKey(session.projectId, video.id));
+             const state =
+                 video.metadata?.status === "loading"
+-                    ? "生成中"
++                    ? phase?.label ?? "生成中"
+                     : video.metadata?.status === "error"
+-                      ? "生成失败"
+-                      : media
++                      ? (video.metadata.webVideoTask ? "待查原单" : "生成失败")
++                      : video.metadata?.webVideoTask?.paused
++                        ? "已暂停查询"
++                        : media
+                         ? "可剪辑"
+                         : image && !ready.get(image.id)
+                           ? "待出图"
+@@ -415,7 +420,7 @@ export function Shots({ session, center, start, close, locate, append }: Params)
+                                                   ? video.metadata.seconds + "s"
+                                                   : ""}
+                                         </span>
+-                                        <span className={"sb-state " + (media ? "ok" : state === "生成失败" ? "failed" : "")}>
++                                        <span className={"sb-state " + (state === "可剪辑" ? "ok" : state === "生成失败" ? "failed" : "")}>
+                                             {state}
+                                         </span>
+                                         {image && <button onClick={() => locate(image.id)}>分镜图</button>}
+diff --git a/packages/workbench/src/components/canvas/use-image-node-edits.tsx b/packages/workbench/src/components/canvas/use-image-node-edits.tsx
+index 2fecefc441f9a4062b92bbcd9e61b410f478e134..ae122f334d222bda4611def4a89083728d6eaebd 100644
+--- a/packages/workbench/src/components/canvas/use-image-node-edits.tsx
++++ b/packages/workbench/src/components/canvas/use-image-node-edits.tsx
+@@ -81,7 +81,7 @@ async function editImage(session: CanvasSession, nodeId: string, edit: ImageEdit
+                     position: edit.tool === "mark"
+                         ? nextSpace(session.getSnapshot().nodes,{x:node.position.x+node.width+96+size.width/2,y:node.position.y+120},size.width,size.height)
+                         : { x: node.position.x + node.width + 96 + piece.column * (size.width + 16), y: node.position.y + piece.row * (size.height + 16) },
+-                    ...size, metadata: { ...imageMetadata(image), prompt: node.metadata?.prompt },
++                    ...size, metadata: { ...imageMetadata(image), cgerOutput: true, prompt: node.metadata?.prompt },
+                 } satisfies CanvasNodeData;
+             } catch (error) { controller.abort(error); throw error; }
+         }));
+diff --git a/packages/workbench/src/components/canvas/work/Folder.tsx b/packages/workbench/src/components/canvas/work/Folder.tsx
+index 8166a4035bda780149dee6fae6c551b2c8c78bc9..70915e54e0254ff35cbcc10919c97c903dd42ba9 100644
+--- a/packages/workbench/src/components/canvas/work/Folder.tsx
++++ b/packages/workbench/src/components/canvas/work/Folder.tsx
+@@ -1,3 +1,4 @@
++import { changeFolder } from "./originals";
+ import { useEffect, useState } from "react";
+ import { Folder, FolderOpen, RefreshCw, ChevronLeft, FolderPlus, FileText, Film, Image as Picture, AudioLines } from "lucide-react";
+ import { hasHost, post, mime, save, read, type Listing, type Entry } from "./bridge";
+@@ -82,7 +83,7 @@ export function FolderPane({
+                 <button
+                     onClick={() =>
+                         action(async () => {
+-                            if (await post(project, "folderPick")) {
++                            if (await changeFolder(project)) {
+                                 await refresh([]);
+                                 notice("项目文件夹已绑定。已补齐 9 个工作目录及其子目录，原文件保留。");
+                             }
+@@ -93,6 +94,7 @@ export function FolderPane({
+                     {listing.root ? "更换" : "选择文件夹"}
+                 </button>
+             </div>
++            <small>绑定后自动补存生成原件。{ /Windows/i.test(navigator.userAgent) ? "建议选择 D 盘等非系统盘，避免占满 C 盘。" : "" }</small>
+             {error && <p role="alert">{error}</p>}
+             {listing.root ? (
+                 <>
+@@ -182,7 +184,7 @@ export function FolderPane({
+                             onClick={() =>
+                                 action(async () => {
+                                     if (confirm("仅解除此画布和文件夹的关联，目录和文件都将保留。")) {
+-                                        await post(project, "folderForget");
++                                        await changeFolder(project, true);
+                                         await refresh([]);
+                                     }
+                                 })
+diff --git a/packages/workbench/src/components/canvas/work/bridge.ts b/packages/workbench/src/components/canvas/work/bridge.ts
+index ad0434d6ad88f52bac002b950f796eaa12c14198..18eff30ea10bb274248f2215be716d011df8aeb9 100644
+--- a/packages/workbench/src/components/canvas/work/bridge.ts
++++ b/packages/workbench/src/components/canvas/work/bridge.ts
+@@ -79,14 +79,19 @@ export async function read(project: string, parts: string[], file: Entry, signal
+         throw e;
+     }
+ }
+-export async function save(project: string, parts: string[], blob: Blob, signal: AbortSignal) {
+-    const ext = blob.type.startsWith("text/") ? "txt" : Object.keys(types).find((k) => types[k] === blob.type.split(";")[0]);
++export function originalExtension(blob: Blob) {
++    const type = blob.type.split(";")[0].toLowerCase();
++    const aliases: Record<string, string> = { "audio/x-wav": "wav", "audio/mp3": "mp3", "audio/x-m4a": "m4a", "audio/webm": "webm", "image/jpg": "jpg" };
++    return type.startsWith("text/") ? "txt" : aliases[type] || Object.keys(types).find(k => types[k] === type);
++}
++export async function save(project: string, parts: string[], blob: Blob, signal: AbortSignal, expectedRoot?: string) {
++    const ext = originalExtension(blob);
+     if (!ext) throw Error("不支持保存这种素材格式。");
+     const id = crypto.randomUUID(),
+         body = { id, parts };
+     const chunk = 1024 * 1024;
+     try {
+-        await post(project, "folderWrite", { ...body, ext, bytes: blob.size });
++        await post(project, "folderWrite", { ...body, ext, bytes: blob.size, ...(expectedRoot && { expectedRoot }) });
+         for (let i = 0; i < blob.size; i += chunk) {
+             signal.throwIfAborted();
+             const data = (await blobToDataUrl(blob.slice(i, i + chunk))).split(",")[1];
+diff --git a/packages/workbench/src/components/canvas/work/local-results.tsx b/packages/workbench/src/components/canvas/work/local-results.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6f3be28014c82ac0be37c0c915b87c5af96024c
+--- /dev/null
++++ b/packages/workbench/src/components/canvas/work/local-results.tsx
+@@ -0,0 +1,72 @@
++import { useEffect, useRef, useState } from "react";
++import { Check, FolderOpen, FolderPlus, HardDrive, LoaderCircle, RefreshCw, TriangleAlert, X } from "lucide-react";
++import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
++import { toast } from "sonner";
++import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
++import { CanvasDialog } from "../canvas-dialog";
++import { hasHost, post } from "./bridge";
++import { canPick, changeFolder, initialStatus, watchOriginals } from "./originals";
++
++const win = /Windows/i.test(navigator.userAgent);
++const warning = "项目文件请尽量放到 D 盘或其他非系统盘，避免视频占满 C 盘。";
++export function LocalResults({ session }: { session: CanvasSession }) {
++    const [state, setState] = useState(initialStatus);
++    const [open, setOpen] = useState(false);
++    const [tip, setTip] = useState(() => win && session.getSnapshot().nodes.length === 0);
++    const [picking, setPicking] = useState(false);
++    const watcher = useRef<ReturnType<typeof watchOriginals> | null>(null);
++    useEffect(() => {
++        const w = watchOriginals(session, setState);
++        watcher.current = w;
++        return () => { w.close(); watcher.current = null; };
++    }, [session]);
++    const { root, busy, copied, remote, message, total } = state;
++    const alert = !!message || remote > 0;
++    const Icon = busy ? LoaderCircle : alert ? TriangleAlert : root ? Check : HardDrive;
++    const label = busy ? "核对原件" : remote ? remote + " 项待下载" : message ? "待补存" : root ? "项目文件夹" : "本机保存";
++    const pick = async (forget = false) => {
++        if (picking) return;
++        if (forget && !confirm("解除当前画布与文件夹的关联？已保存的文件会保留。")) return;
++        setPicking(true);
++        try {
++            if (await changeFolder(session.projectId, forget)) setTip(false);
++        } catch (error) {
++            if (!(error instanceof DOMException && error.name === "AbortError")) toast.error("无法设置项目目录，请检查写入权限或改选其他文件夹。");
++        } finally { setPicking(false); }
++    };
++    return <>
++        <button type="button" aria-label="生成结果本机保存" data-originals-status title={message || root || "设置项目文件夹，自动保存生成原件"}
++            onClick={() => { setTip(false); setOpen(true); }}
++            className={"pointer-events-auto inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs hover:bg-muted " + (alert ? "text-amber-700 dark:text-amber-300" : "")}>
++            <Icon className={"size-4 " + (busy ? "animate-spin" : root && !alert ? "text-emerald-600 dark:text-emerald-400" : "")} />
++            <span className="hidden lg:inline" aria-live="polite">{label}</span>
++        </button>
++        {tip && !root && !busy && <div role="status" className="pointer-events-auto absolute left-4 top-full flex max-w-[calc(100vw-32px)] flex-wrap items-center gap-2 rounded-lg border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg">
++            <HardDrive className="size-4" /><span>{warning}</span>
++            <button className="font-semibold underline" onClick={() => { setTip(false); setOpen(true); }}>设置保存位置</button>
++            <button aria-label="关闭磁盘提示" onClick={() => setTip(false)}><X className="size-4" /></button>
++        </div>}
++        <CanvasDialog title="生成结果本机保存" open={open} onClose={() => setOpen(false)} width={486}>
++            <div className="space-y-4 text-sm">
++                <div className="rounded-lg border p-3">
++                    <p className="flex items-center gap-2 font-medium"><FolderOpen className="size-4" />{root ? "自动保存到项目文件夹" : "当前保存在本机应用库"}</p>
++                    <p className="mt-2 break-all text-xs leading-5 text-muted-foreground">{root || "还没有独立文件副本。请选择本画布专用的本地目录，避免清理应用或浏览器数据时丢失原件。"}</p>
++                    {win && <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">{/^c:[\\/]/i.test(root) ? "当前项目在 C 盘。 " : ""}{warning}</p>}
++                </div>
++                <p className="text-xs leading-5 text-muted-foreground">生成结果按文字、图片、视频和音频分别存入 01、04、05、06 目录。选择或更换目录后会补存已有结果。云端只临时保留，建议在 48 小时内确认本机原件。</p>
++                <div className="space-y-1 text-xs" aria-live="polite">
++                    <p>{busy ? "正在核对原件…" : root ? "项目目录已保存 " + copied + " / " + total + " 项" : "本机已登记 " + total + " 项"}</p>
++                    {remote > 0 && <p className="text-amber-700 dark:text-amber-300">{remote} 项只有临时链接。补存会从原地址下载，过期后可能无法找回。</p>}
++                    {message && <p role="alert" className="text-destructive">{message}</p>}
++                    {!canPick && <p>此浏览器无法直接写目录，请使用桌面版或导出画布备份。</p>}
++                </div>
++                <div className="flex flex-wrap gap-2">
++                    {canPick && <Button size="sm" disabled={picking} onClick={() => void pick()}><FolderPlus />{root ? "更换文件夹" : "选择项目文件夹"}</Button>}
++                    {root && hasHost && <Button size="sm" variant="outline" onClick={() => void post(session.projectId, "folderReveal", { parts: [] }).catch(() => toast.error("无法打开此文件夹。"))}>打开目录</Button>}
++                    <Button size="sm" variant="outline" disabled={busy || picking} onClick={() => watcher.current?.retry()}><RefreshCw />检查并补存</Button>
++                    {root && <Button size="sm" variant="ghost" disabled={picking} onClick={() => void pick(true)}>解绑</Button>}
++                </div>
++            </div>
++        </CanvasDialog>
++    </>;
++}
+diff --git a/packages/workbench/src/components/canvas/work/originals.ts b/packages/workbench/src/components/canvas/work/originals.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..fe09083c4abe1d34b1bdf70b21f2be75eaa58517
+--- /dev/null
++++ b/packages/workbench/src/components/canvas/work/originals.ts
+@@ -0,0 +1,256 @@
++import type { CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
++import { sha256 } from "@infinite-canvas/shared/utils/sha256";
++import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
++import { storage } from "@workbench/services/storage/runtime";
++import { readImageBlob, saveImageBlob } from "@workbench/services/image-storage";
++import { readMediaBlob, uploadMediaFile } from "@workbench/services/file-storage";
++import { findGroupModel, useConfigStore } from "@workbench/stores/use-config-store";
++import { isCgerUrl, cgerBase } from "@workbench/lib/model-utils";
++import { hasHost, originalExtension, post, save, type Listing } from "./bridge";
++
++const dirs = { image: "04-生成图片", video: "05-生成视频", audio: "06-音频", text: "01-剧本" };
++type Kind = keyof typeof dirs;
++type Item = { kind: Kind; storageKey?: string; text?: string; mime?: string };
++type Receipt = { root: string; name: string; bytes: number };
++type RecordItem = Item & { copies?: Receipt[] };
++type External = { kind: Exclude<Kind, "text">; nodeId: string; url: string; model?: string };
++type Directory = FileSystemDirectoryHandle & { queryPermission(options: { mode: string }): Promise<PermissionState> };
++type Folder = { root: string; web?: Directory };
++export type SaveStatus = { root: string; total: number; copied: number; failed: number; remote: number; busy: boolean; message: string };
++export const initialStatus: SaveStatus = { root: "", total: 0, copied: 0, failed: 0, remote: 0, busy: true, message: "" };
++const folderKey = (id: string) => "cger:output-dir:" + id;
++const picker = (window as unknown as { showDirectoryPicker?: (o: object) => Promise<Directory> }).showDirectoryPicker;
++export const canPick = !!(hasHost || picker);
++const changed = new EventTarget();
++const queues = new Map<string, Promise<void>>();
++
++function serial<T>(project: string, run: () => Promise<T>) {
++    const task = (queues.get(project) || Promise.resolve()).then(run);
++    const barrier = task.then(() => {}, () => {});
++    queues.set(project, barrier);
++    void barrier.then(() => { if (queues.get(project) === barrier) queues.delete(project); });
++    return task;
++}
++
++export async function changeFolder(project: string, forget = false) {
++    // Keep binding changes outside active writes. Browser pickers need the original user gesture.
++    const dir = !hasHost && !forget && picker ? await picker({ mode: "readwrite" }) : null;
++    return serial(project, async () => {
++        if (hasHost) {
++            if (!await post(project, forget ? "folderForget" : "folderPick")) return false;
++        } else if (forget) await storage.preferences.removeItem(folderKey(project));
++        else if (dir) {
++            const prev = await storage.preferences.getItem<Folder>(folderKey(project));
++            if (!prev?.web || !await dir.isSameEntry(prev.web)) {
++                await storage.preferences.setItem(folderKey(project), { root: crypto.randomUUID(), web: dir });
++            }
++        } else return false;
++        changed.dispatchEvent(new CustomEvent(project));
++        return true;
++    });
++}
++
++async function target(project: string): Promise<Folder | null> {
++    if (!hasHost) return storage.preferences.getItem<Folder>(folderKey(project));
++    const { root } = await post<Listing>(project, "folderList", { parts: [] });
++    return root ? { root } : null;
++}
++
++async function write(project: string, folder: Folder, item: Item, blob: Blob) {
++    const dir = dirs[item.kind];
++    if (!blob.size) throw Error();
++    const raw = !originalExtension(blob) && item.mime ? blob.slice(0, blob.size, item.mime) : blob;
++    if (!raw.type.startsWith(item.kind + "/")) throw Error();
++    const ext = originalExtension(raw);
++    if (!ext) throw Error();
++    if (!folder.web) {
++        const name = await save(project, [dir], raw, new AbortController().signal, folder.root);
++        if (!name) throw Error();
++        return name;
++    }
++    const child = await folder.web.getDirectoryHandle(dir, { create: true });
++    const name = "CGER-" + crypto.randomUUID() + "." + ext;
++    try { await child.getFileHandle(name); throw Error(); }
++    catch (e) { if (!(e instanceof DOMException && e.name === "NotFoundError")) throw e; }
++    const file = await child.getFileHandle(name, { create: true });
++    const out = await file.createWritable();
++    try { await out.write(raw); await out.close(); }
++    catch (e) { await out.abort().catch(() => {}); throw e; }
++    if ((await file.getFile()).size !== raw.size) throw Error();
++    return name;
++}
++
++function collect(nodes: CanvasNodeData[]) {
++    const items: Item[] = [];
++    const links = new Map<string, External>();
++    for (const { id, type, metadata: m } of nodes) {
++        if (!m || !(m.cgerOutput || m.generationType || m.model || m.googleMusic || m.prompt !== undefined || m.texts?.length)) continue;
++        const kind = m.mediaKind || type;
++        if (kind === "text") {
++            for (const t of m.texts || []) if (t.status === "success" && t.content) items.push({ kind: "text", text: t.content });
++            if (m.status === "success" && m.content) items.push({ kind: "text", text: m.content });
++        } else if (kind === "video" || kind === "image" || kind === "audio") {
++            const add = (s: { storageKey?: string; content?: string; mimeType?: string }) => {
++                if (s.storageKey) items.push({ kind: kind as Kind, storageKey: s.storageKey, mime: s.mimeType && s.mimeType.startsWith(kind + "/") ? s.mimeType : undefined });
++                else if (s.content && /^https:\/\//.test(s.content)) links.set(JSON.stringify([id, s.content]),
++                    { url: s.content, kind: kind as External["kind"], nodeId: id, model: m.model });
++            };
++            if (m.status === "success" || m.storageKey || (!m.status && m.content)) add(m);
++            for (const image of m.images || []) if (image.status === "success") add(image);
++        }
++    }
++    return { items, links };
++}
++
++function cgerLink(url: string) {
++    const parsed = new URL(url);
++    return isCgerUrl(parsed.origin) && !parsed.username && !parsed.password &&
++        /^\/media\/(job_[a-f0-9]{32})\/[0-9]{10}\/[a-f0-9]{64}\.(mp4|img)$/.exec(parsed.pathname);
++}
++
++// Rehydrate signed links left behind by older clients. Never send a Key to a media host.
++async function restore(session: CanvasSession, link: External, manual: boolean) {
++    const { kind, url, nodeId, model } = link;
++    const match = cgerLink(url);
++    if (!match && !manual) return;
++    let source = url;
++    const { signal } = session;
++    const route = model && findGroupModel(useConfigStore.getState().config, model);
++    if (match && route && isCgerUrl(route.channel.baseUrl) && route.group.apiKey && Number(new URL(url).pathname.split("/")[3]) <= Date.now() / 1000) {
++        const endpoint = kind === "video" ? "/videos/" : "/images/";
++        const res = await fetch(cgerBase + endpoint + match[1], { signal, redirect: "error", credentials: "omit", cache: "no-store",
++            headers: { Authorization: "Bearer " + route.group.apiKey.trim() } });
++        if (!res.ok) throw Error();
++        const state = await res.json();
++        source = state.url || state.data?.[0]?.url;
++        const refreshed = source && cgerLink(source);
++        if (!refreshed || refreshed[1] !== match[1]) throw Error();
++    }
++    const blob = await (kind === "image" ? readImageBlob : readMediaBlob)(undefined, source, { signal });
++    if (!blob.size || !(blob.type.startsWith(kind + "/") || blob.type === "application/octet-stream")) throw Error();
++    if (kind === "image") await createImageBitmap(blob).then(img => img.close());
++    const storageKey = kind === "image" ? await saveImageBlob(blob) : (await uploadMediaFile(blob, "file", signal)).storageKey;
++    signal.throwIfAborted();
++    const props = { bytes: blob.size, storageKey, ...(blob.type.startsWith(kind + "/") && { mimeType: blob.type }) };
++    session.updateDocument(doc => ({ ...doc, nodes: doc.nodes.map(n => {
++        const m = n.metadata;
++        if (n.id !== nodeId || (m?.mediaKind || n.type) !== kind || !m || m.status !== "success") return n;
++        const primary = !m.storageKey && m.content === url;
++        if (!primary && !m.images?.some(i => !i.storageKey && i.content === url)) return n;
++        return { ...n, metadata: { ...m, ...(primary && { ...props, content: undefined }),
++            images: m.images?.map(i => !i.storageKey && i.content === url ? { ...i, ...props, content: "" } : i) } };
++    }) }), { source: { kind: "system", id: "local-original" }, history: false });
++    await session.flush();
++}
++
++export function rememberText(project: string, text: string) {
++    if (text) changed.dispatchEvent(new CustomEvent(project, { detail: text }));
++}
++
++export function watchOriginals(session: CanvasSession, notify: (state: SaveStatus) => void) {
++    const project = session.projectId;
++    const index = "cger:originals:" + project;
++    const seen = new Map<string, CanvasNodeData["metadata"]>();
++    let revision = 0;
++    const attempted = new Set<string>();
++    const pending = new Set<string>();
++    let running = true;
++    function refresh(verify = true, manual = false, text?: string) {
++        if (!running || session.signal.aborted) return;
++        const nodes = session.getSnapshot().nodes;
++        const changedNodes = verify ? nodes : nodes.filter(n => seen.get(n.id) !== n.metadata);
++        for (const node of changedNodes) seen.set(node.id, node.metadata);
++        if (seen.size > nodes.length) {
++            const ids = new Set(nodes.map(n => n.id));
++            for (const id of seen.keys()) if (!ids.has(id)) seen.delete(id);
++        }
++        const batch = collect(changedNodes);
++        if (text) batch.items.push({ kind: "text", text });
++        if (!verify && !batch.items.length && !batch.links.size) return;
++        const ticket = ++revision;
++        const status = { ...initialStatus };
++        const update = () => { if (running && revision === ticket) notify({ ...status }); };
++        update();
++        void serial(project, async () => {
++            const store = storage.preferences;
++            const records = new Map(await store.getItem<[string, RecordItem][]>(index) || []);
++            const additions = new Set<string>();
++            for (const item of batch.items) {
++                const id = item.kind + ":" + (item.storageKey || await sha256(new TextEncoder().encode(item.text).buffer));
++                if (!records.has(id)) { records.set(id, item); additions.add(id); }
++            }
++            const persist = () => store.setItem(index, [...records]);
++            if (additions.size) await persist();
++            status.total = records.size;
++            const folder = await target(project);
++            if (folder) {
++                status.root = folder.web?.name || folder.root;
++                if (folder.web && await folder.web.queryPermission({ mode: "readwrite" }) !== "granted")
++                    throw Error("permission");
++                const listings = new Map<string, Map<string, number>>();
++                for (const [id, item] of records) {
++                    const previous = item.copies?.find(c => c.root === folder.root);
++                    const dir = dirs[item.kind];
++                    try {
++                        if (previous) {
++                            let exists = true;
++                            if (verify && folder.web) {
++                                try {
++                                    const sub = await folder.web.getDirectoryHandle(dir);
++                                    exists = (await (await sub.getFileHandle(previous.name)).getFile()).size === previous.bytes;
++                                } catch (error) {
++                                    if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error;
++                                    exists = false;
++                                }
++                            } else if (verify) {
++                                if (!listings.has(dir)) {
++                                    const list = await post<Listing>(project, "folderList", { parts: [dir] });
++                                    if (list.root !== folder.root) throw Error();
++                                    listings.set(dir, new Map(list.entries.map(e => [e.name, e.bytes])));
++                                }
++                                exists = listings.get(dir)!.get(previous.name) === previous.bytes;
++                            }
++                            if (exists) { status.copied++; continue; }
++                        } else if (!verify && !additions.has(id)) { status.failed++; continue; }
++                        const blob = item.kind === "text" ? new Blob([item.text!], { type: "text/plain" })
++                            : await (item.kind === "image" ? readImageBlob : readMediaBlob)(item.storageKey, undefined);
++                        const name = await write(project, folder, item, blob);
++                        item.copies = [...(item.copies || []).filter(c => c.root !== folder.root), { root: folder.root, name, bytes: blob.size }];
++                        await persist();
++                        status.copied++;
++                    } catch { status.failed++; }
++                }
++            }
++            if (status.failed) status.message = "部分原件未写入项目文件夹，请检查空间、权限和外接盘后补存。";
++        }).catch(e => {
++            status.message = e?.message === "permission" ? "请重新选择文件夹，允许浏览器写入。" : "无法核实本机保存，请检查磁盘和文件夹权限。";
++        }).finally(async () => {
++            if (!running || session.signal.aborted) return;
++            const links = collect(session.getSnapshot().nodes).links;
++            status.remote = links.size;
++            update();
++            for (const [id, link] of links) {
++                if (pending.has(id) || (attempted.has(id) && !manual)) continue;
++                pending.add(id);
++                attempted.add(id);
++                await restore(session, link, manual).catch(() => {}).finally(() => pending.delete(id));
++                if (!running || session.signal.aborted) return;
++            }
++            status.remote = collect(session.getSnapshot().nodes).links.size;
++            status.busy = false;
++            update();
++        });
++    }
++    const stop = session.on("document.committed", () => refresh(false));
++    const onChange = (event: Event) => refresh(true, false, (event as CustomEvent<string>).detail || undefined);
++    const online = () => { attempted.clear(); refresh(); };
++    changed.addEventListener(project, onChange);
++    window.addEventListener("online", online);
++    refresh();
++    return { retry: () => refresh(true, true), close() {
++        running = false;
++        stop();
++        changed.removeEventListener(project, onChange);
++        window.removeEventListener("online", online);
++    } };
++}
+diff --git a/packages/workbench/src/components/canvas/work/work.tsx b/packages/workbench/src/components/canvas/work/work.tsx
+index 049874ffc95dadcef9bc1a532f7962318d80fd6f..dab509ac2b42980559c72939374286681b862004 100644
+--- a/packages/workbench/src/components/canvas/work/work.tsx
++++ b/packages/workbench/src/components/canvas/work/work.tsx
+@@ -1,3 +1,4 @@
++import { rememberText } from "./originals";
+ import { addMusicNode } from "./music-node";
+ import { Music2 } from "lucide-react";
+ import { installCanvasClient } from "../../agent/personal-bridge";
+@@ -161,6 +162,7 @@ export function Work({ session, center, close, importFiles }: Props) {
+         if (!ticket) return;
+         const written = state.nodes.find((n) => n.type === "text" && n.title === ticket && n.metadata?.content);
+         if (written) {
++            rememberText(project, written.metadata!.content!);
+             patch({ ticket: undefined, result: written.metadata!.content!, source: ticket });
+             notice("桌面端结果已回到原画布。");
+         }
+@@ -196,7 +198,12 @@ export function Work({ session, center, close, importFiles }: Props) {
+         const other = files.filter((f) => !documents.includes(f));
+         let id: string | undefined;
+         for (const doc of documents) id = create(session, center(), await doc.text(), doc.name);
+-        if (other.length) id = await importFiles(other);
++        if (other.length) {
++            id = await importFiles(other);
++            if (id && other.some(f => f.name.startsWith("Codex-"))) {
++                session.transact([{ type: "update_node", id, metadata: { cgerOutput: true } }], { source: { kind: "ui" } });
++            }
++        }
+         if (id) close(id);
+     };
+     const add = (s: string) => patch({ prompt: [prompt, s].filter(Boolean).join("\n\n") });
+@@ -224,6 +231,7 @@ export function Work({ session, center, close, importFiles }: Props) {
+                     { signal },
+                 );
+                 signal.throwIfAborted();
++                rememberText(project, answer);
+                 patch({ result: answer, source: "CGER · " + picked.name, ticket: undefined });
+                 window.dispatchEvent(new CustomEvent("cger:balance", { detail: group.id }));
+                 notice("已完成，可编辑或写入画布。");
+@@ -243,6 +251,7 @@ export function Work({ session, center, close, importFiles }: Props) {
+                     return;
+                 }
+                 if (!reply.text) throw Error("订阅没有返回正文。");
++                rememberText(project, reply.text);
+                 patch({ result: reply.text, source: label + " · " + reply.model, ticket: undefined });
+                 notice("订阅任务完成。可检查结果，再写入画布。");
+                 reload((n) => n + 1);
+diff --git a/packages/workbench/src/hooks/use-version-check.ts b/packages/workbench/src/hooks/use-version-check.ts
+index 59c997c5ae25860425a1b330b834925df429c8b8..d3969964f768637d6ed59a5133ff9d8fde95cd84 100644
+--- a/packages/workbench/src/hooks/use-version-check.ts
++++ b/packages/workbench/src/hooks/use-version-check.ts
+@@ -13,7 +13,15 @@ const packages = [
+ ] as const;
+ const history: ReleaseInfo[] = __APP_RELEASES__ || [];
+ const releases = location.protocol === "file:" ? history.filter((r) => r.version === APP_VERSION) : history;
+-const interval = 6 * 60 * 60 * 1000;
++const releaseInterval = 6 * 60 * 60 * 1000;
++const minute = 60_000;
++const versionUrl = "https://cgerjimmy-design.github.io/cger-canvas/version.txt";
++
++function publicRequest(url: string) {
++    return fetch(network.url(url), {
++        cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(12000),
++    });
++}
+ 
+ function newer(tag: string) {
+     const latest = versionPattern.exec(tag);
+@@ -26,9 +34,7 @@ function newer(tag: string) {
+ }
+ 
+ async function readLatest() {
+-    const response = await fetch(network.url(releaseUrl), {
+-        cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(12000),
+-    });
++    const response = await publicRequest(releaseUrl);
+     if (!response.ok) throw new Error("GitHub 暂时无法访问");
+     const data = await response.json();
+     const tag = data.tag_name;
+@@ -56,7 +62,7 @@ const useUpdateState = create<UpdateState>(() => ({ checking: false, failed: fal
+ 
+ async function checkLatestRelease(manual = false) {
+     const { checking, lastAttempt } = useUpdateState.getState();
+-    if (checking || (!manual && Date.now() - lastAttempt < interval)) return;
++    if (checking || (!manual && Date.now() - lastAttempt < releaseInterval)) return;
+     useUpdateState.setState({ checking: true, failed: false, lastAttempt: Date.now() });
+     try {
+         useUpdateState.setState({ latest: await readLatest(), checking: false });
+@@ -66,19 +72,54 @@ async function checkLatestRelease(manual = false) {
+     }
+ }
+ 
++// The static file is a hint only. Downloads, version and release notes must
++// come from the validated public Release, never from a URL in the hint.
++let readingHint = false;
++async function checkVersionHint() {
++    if (document.hidden || !navigator.onLine || readingHint || useUpdateState.getState().checking) return;
++    readingHint = true;
++    try {
++        // Pages can cache a path for several minutes. Share one URL per UTC
++        // minute across users without sending device or project identifiers.
++        const response = await publicRequest(versionUrl + "?m=" + Math.floor(Date.now() / minute));
++        if (!response.ok) throw Error();
++        const tag = (await response.text()).trim();
++        if (!versionPattern.test(tag)) throw Error();
++        const { latest } = useUpdateState.getState();
++        if (newer(tag) && tag !== latest?.tag) {
++            await checkLatestRelease(true);
++        } else {
++            await checkLatestRelease();
++        }
++    } catch {
++        // Maintain the original API schedule if Pages is unavailable.
++        await checkLatestRelease();
++    } finally {
++        readingHint = false;
++    }
++}
++
+ export function useVersionCheck() {
+     const [open, setOpen] = useState(false);
+     const { latest, checking, failed } = useUpdateState();
+     useEffect(() => {
+-        const refresh = () => { if (!document.hidden) void checkLatestRelease(); };
+-        const reconnect = () => { if (useUpdateState.getState().failed) void checkLatestRelease(true); };
+-        refresh();
+-        const timer = window.setInterval(refresh, interval);
++        const refresh = () => { void checkVersionHint(); };
++        const reconnect = () => {
++            if (document.hidden) return;
++            if (useUpdateState.getState().failed) void checkLatestRelease(true);
++            else refresh();
++        };
++        if (!document.hidden && navigator.onLine) void checkLatestRelease();
++        const timer = window.setInterval(refresh, minute);
+         document.addEventListener("visibilitychange", refresh);
++        window.addEventListener("focus", refresh);
++        window.addEventListener("pageshow", refresh);
+         window.addEventListener("online", reconnect);
+         return () => {
+             clearInterval(timer);
+             document.removeEventListener("visibilitychange", refresh);
++            window.removeEventListener("focus", refresh);
++            window.removeEventListener("pageshow", refresh);
+             window.removeEventListener("online", reconnect);
+         };
+     }, []);
+diff --git a/packages/workbench/src/lib/canvas/canvas-generation-helpers.ts b/packages/workbench/src/lib/canvas/canvas-generation-helpers.ts
+index 50b501db1bcd074f67e3ae639dfd8e225ed18698..8e70d1e083c65719210622ea39aedd95aa980d85 100644
+--- a/packages/workbench/src/lib/canvas/canvas-generation-helpers.ts
++++ b/packages/workbench/src/lib/canvas/canvas-generation-helpers.ts
+@@ -75,13 +75,20 @@ export function hasResumableVideoTask(projectId: string, node: ReadonlyCanvasNod
+     return !localMode && !!task && !task.paused && isWebVideoTaskOwner(projectId, node, task);
+ }
+ 
++export function missingOrder(node: ReadonlyCanvasNode) {
++    const m = node.metadata;
++    return node.type === "video" && m?.status === "error" && (!m.webVideoTask || m.webVideoTask.id.startsWith("receipt:")) && !m.tasks?.length &&
++        (m.webVideoTask?.id.startsWith("receipt:") || typeof m.cgerRecoveryId === "string" || !!m.errorDetails?.includes("未取得视频任务编号"));
++}
++
+ export function resetWebVideoSubmission(node: CanvasNodeData): CanvasNodeData {
+     if (!node.metadata?.webVideoSubmissionId) return node;
+     const metadata = { ...node.metadata };
+     delete metadata.webVideoSubmissionId;
+     if (node.type === CanvasNodeType.Video && !metadata.webVideoTask) {
+         metadata.status = "error";
+-        metadata.errorDetails = "未取得视频任务编号，请先核对已提交的生成，再决定是否重新生成。";
++        metadata.cgerRecoveryId = node.metadata.webVideoSubmissionId;
++        metadata.errorDetails = "未取得视频任务编号，请先找回原单，避免重复扣费。";
+     }
+     return { ...node, metadata };
+ }
+diff --git a/packages/workbench/src/lib/canvas/node-copy.ts b/packages/workbench/src/lib/canvas/node-copy.ts
+index 67db45adef210f9b522df47c8a6e09fe92590490..07094e2b667966957d156cc0a360792814691cfb 100644
+--- a/packages/workbench/src/lib/canvas/node-copy.ts
++++ b/packages/workbench/src/lib/canvas/node-copy.ts
+@@ -6,7 +6,7 @@ export function cloneNodeForCopy(node: ReadonlyCanvasNode): CanvasNodeData {
+     const original = node as CanvasNodeData;
+     const metadata = original.metadata;
+     if (!metadata) return original;
+-    const hasTask = "tasks" in metadata || "webVideoSubmissionId" in metadata || "webVideoTask" in metadata;
++    const hasTask = "cgerRecoveryId" in metadata || "tasks" in metadata || "webVideoSubmissionId" in metadata || "webVideoTask" in metadata;
+     const loadingImages = metadata.images?.some((image) => image.status === "loading");
+     const loadingTexts = metadata.texts?.some((text) => text.status === "loading");
+     if (!hasTask && metadata.status !== "loading" && !loadingImages && !loadingTexts) return original;
+@@ -14,6 +14,7 @@ export function cloneNodeForCopy(node: ReadonlyCanvasNode): CanvasNodeData {
+     const next = { ...metadata };
+     delete next.tasks;
+     delete next.webVideoSubmissionId;
++    delete next.cgerRecoveryId;
+     delete next.webVideoTask;
+     if (loadingImages) next.images = metadata.images!.map((image) => {
+         if (image.status !== "loading") return image;
+diff --git a/packages/workbench/src/lib/canvas/video-frame-command.ts b/packages/workbench/src/lib/canvas/video-frame-command.ts
+index f8bd0271b336feb7bbc425b5293d0d7db1c91fbd..c4ff5cd86223f4acf3f3d169e969183ad9990971 100644
+--- a/packages/workbench/src/lib/canvas/video-frame-command.ts
++++ b/packages/workbench/src/lib/canvas/video-frame-command.ts
+@@ -64,7 +64,7 @@ export function registerVideoFrameCommand(session: CanvasSession) {
+                     title: `${node.title || "视频"} ${{ first: "首帧", last: "尾帧", current: "当前帧" }[input.position]}`,
+                     position: { x, y },
+                     ...size,
+-                    metadata: imageMetadata(image),
++                    metadata: { ...imageMetadata(image), cgerOutput: true },
+                 };
+                 commitHostTransaction(canvas, [
+                     { type: "add_node", node: child },
+diff --git a/packages/workbench/src/pages/canvas/hooks/use-node-generation.ts b/packages/workbench/src/pages/canvas/hooks/use-node-generation.ts
+index f89be0f105716dba9c6bacff7b9ba1ee052be657..a5b1fc236d28ab2d9d872f75a5b8177212ccb662 100644
+--- a/packages/workbench/src/pages/canvas/hooks/use-node-generation.ts
++++ b/packages/workbench/src/pages/canvas/hooks/use-node-generation.ts
+@@ -18,6 +18,7 @@ import { builtinPlugin } from "@workbench/lib/plugins/registry";
+ import { emitPluginEvent } from "@workbench/lib/plugins/runtime";
+ import { getNodeDefinition, getNodeSpec, readNodeResource } from "@workbench/lib/canvas/node-registry";
+ import { registerCanvasNodeAsset } from "@workbench/lib/canvas/register-canvas-asset";
++import { reserveOrder, useVideoRecovery } from "./video-recovery";
+ import { useCanvasTasks } from "../use-canvas-tasks";
+ import { models } from "@workbench/services/api/models/runtime";
+ import { requestEdit, requestGeneration, requestImageQuestion } from "@workbench/services/api/image";
+@@ -26,10 +27,11 @@ import { createVideoGenerationTask, isVideoTaskFailed, resolveGeneratedVideo, vi
+ import type { UploadedFile } from "@workbench/services/file-storage";
+ import { useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
+ import { useAssetStore } from "@workbench/stores/use-asset-store";
++import { trackVideo } from "@workbench/stores/canvas/use-video-progress";
+ import { getDataUrlByteSize } from "@workbench/lib/image-utils";
+ import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
+ import { audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@workbench/lib/canvas/canvas-node-factory";
+-import { buildGenerationConfig, generationReferences, getGenerationCount, hasResumableVideoTask, isGenerationCanceled, resetWebVideoSubmission, resolveMetadataReferences, sourceNodeReferenceImages } from "@workbench/lib/canvas/canvas-generation-helpers";
++import { missingOrder, buildGenerationConfig, generationReferences, getGenerationCount, hasResumableVideoTask, isGenerationCanceled, resetWebVideoSubmission, resolveMetadataReferences, sourceNodeReferenceImages } from "@workbench/lib/canvas/canvas-generation-helpers";
+ import { buildNodeGenerationContext, buildNodeResponseMessages } from "@workbench/components/canvas/canvas-node-generation";
+ import type { CanvasNodeGenerationMode } from "@workbench/components/canvas/canvas-node-prompt-panel";
+ import type { ReferenceVideo, ReferenceAudio } from "@workbench/types/media";
+@@ -58,7 +60,7 @@ function applyGeneratedVideo(item: CanvasNodeData, video: UploadedFile, extra: C
+         width: videoSize.width,
+         height: videoSize.height,
+         position: { x: item.position.x + item.width / 2 - videoSize.width / 2, y: item.position.y + item.height / 2 - videoSize.height / 2 },
+-        metadata: { ...item.metadata, ...videoMetadata(video), webVideoSubmissionId: undefined, webVideoTask: undefined, ...extra },
++        metadata: { ...item.metadata, ...videoMetadata(video), cgerRecoveryId: undefined, webVideoSubmissionId: undefined, webVideoTask: undefined, ...extra },
+     };
+ }
+ 
+@@ -164,11 +166,18 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+         return true;
+     }, []);
+ 
+-    const releaseWebSubmission = useCallback((nodeId: string, submissionId: string) => {
++    const releaseWebSubmission = useCallback((nodeId: string, submissionId: string, error?: unknown) => {
+         if (session.signal.aborted || session.getSnapshot().nodes.find((node) => node.id === nodeId)?.metadata?.webVideoSubmissionId !== submissionId) return;
+         const request = generationRequestsRef.current.get(nodeId);
+         if (request?.webVideoSubmissionId === submissionId) request.webVideoSubmissionId = undefined;
+-        setGenerationNodes((nodes) => nodes.map((node) => node.id === nodeId ? resetWebVideoSubmission(node) : node));
++        setGenerationNodes((nodes) => nodes.map((node) => {
++            if (node.id !== nodeId) return node;
++            const reset = resetWebVideoSubmission(node);
++            if (!error || isGenerationCanceled(error)) return reset;
++            const uncertain = error instanceof ModelExecutionError && ["CGER_REVIEW_REQUIRED", "MODEL_TIMEOUT", "MODEL_NETWORK", "MODEL_BAD_GATEWAY", "MODEL_BUSY"].includes(error.code);
++            return { ...reset, metadata: { ...reset.metadata, errorDetails: generationErrorMessage(error),
++                cgerRecoveryId: uncertain ? submissionId : undefined } };
++        }));
+     }, [session, setGenerationNodes]);
+ 
+     const mediaReceipt = useCallback((nodeId: string, signal: AbortSignal, taskId: string | undefined, onAccepted: () => void) => {
+@@ -228,16 +237,24 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+             }
+             const options = task.options(nodeId, request.originNodeId, signal);
+             const originalFingerprint = submissionId ? await videoChannelFingerprint(config, config.model || config.videoModel, submissionId) : undefined;
++            const cgerSubmissionId = submissionId && originalFingerprint
++                ? await reserveOrder(session, nodeId, config, submissionId, originalFingerprint) : undefined;
+             signal.throwIfAborted();
+-            const videoTask = await createVideoGenerationTask(config, prompt, images, { ...options, videos, audios });
++            const videoTask = await createVideoGenerationTask(config, prompt, images, { ...options, videos, audios, cgerSubmissionId });
+             signal.throwIfAborted();
+             if (generationRequestsRef.current.get(nodeId) !== request) throw new PluginError("PLUGIN_INACTIVE");
+             if (videoTask.result) {
+-                await session.commitMediaResult(await resolveGeneratedVideo(videoTask.result, signal), signal, (video) => {
+-                    request.webVideoSubmissionId = undefined;
+-                    return applyResult(nodeId, "video", signal, (nodes) => nodes.map((node) =>
+-                        node.id === nodeId && node.type === CanvasNodeType.Video && node.metadata?.webVideoSubmissionId === submissionId && !node.metadata?.webVideoTask ? applyGeneratedVideo(node, video) : node), options.taskId);
+-                }, mediaReceipt(nodeId, signal, options.taskId, onAccepted));
++                const progress = trackVideo(projectId, nodeId, signal);
++                try {
++                    const source = await resolveGeneratedVideo(videoTask.result, signal, progress.show, !!cgerSubmissionId);
++                    await session.commitMediaResult(source, signal, (video) => {
++                        request.webVideoSubmissionId = undefined;
++                        return applyResult(nodeId, "video", signal, (nodes) => nodes.map((node) =>
++                            node.id === nodeId && node.type === CanvasNodeType.Video && node.metadata?.webVideoSubmissionId === submissionId && !node.metadata?.webVideoTask ? applyGeneratedVideo(node, video) : node), options.taskId);
++                    }, mediaReceipt(nodeId, signal, options.taskId, onAccepted));
++                } finally {
++                    progress.clear();
++                }
+                 return;
+             }
+             if (submissionId) {
+@@ -276,6 +293,19 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+         [projectId, session, finishGenerationRequest, openConfigDialog, startGenerationRequest, observeWebVideo],
+     );
+ 
++    const recoverOrder = useCallback(async (node: CanvasNodeData, model: string, runId: string, id: string, originalFingerprint: string, script: string) => {
++        if (models.tasks || generationRequestsRef.current.has(node.id)) throw new ModelExecutionError("MODEL_TASK_CONFLICT");
++        const controller = startGenerationRequest(node.id, node.id, node.id, new AbortController(), session.signal);
++        const request = generationRequestsRef.current.get(node.id)!;
++        try {
++            const binding = { projectId, nodeId: node.id, sourceId: node.id, runId, id, model, scriptId: "cger-video", script, paused: false };
++            setGenerationNodes(nodes => nodes.map(item => item.id === node.id ? { ...item, metadata: { ...item.metadata,
++                webVideoSubmissionId: runId, webVideoTask: undefined, status: NODE_STATUS_LOADING, errorDetails: undefined } } : item));
++            await observeWebVideo(request, binding, { originalFingerprint });
++        } finally { finishGenerationRequest(node.id, controller); }
++    }, [projectId, session, startGenerationRequest, finishGenerationRequest, setGenerationNodes, observeWebVideo]);
++    const recovery = useVideoRecovery(session, recoverOrder);
++
+     const stopGenerationByRunningId = useCallback(async (runningId: string, original?: ReadonlySet<AbortController>) => {
+         let historyChanged = false;
+         const unsubscribe = session.on("document.committed", ({ operation }) => { if (operation === "undo" || operation === "redo") historyChanged = true; });
+@@ -336,11 +366,22 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+             }
+         };
+         recover();
+-        return session.on("document.committed", ({ operation }) => {
++        const resumeDownload = () => {
++            for (const node of session.getSnapshot().nodes) {
++                if (!hasResumableVideoTask(projectId, node, false) || !node.metadata?.errorDetails?.includes("视频已生成，但下载未完成") ||
++                    generationRequestsRef.current.has(node.id)) continue;
++                void handlers.current.pollVideoNodeTask(node, true).catch(error => {
++                    if (!session.signal.aborted && !isGenerationCanceled(error)) toast.error(generationErrorMessage(error), workbenchMessageOptions.error);
++                });
++            }
++        };
++        window.addEventListener("online", resumeDownload);
++        const unsubscribe = session.on("document.committed", ({ operation }) => {
+             if (operation !== "undo" && operation !== "redo") return;
+             if (session.getSnapshot().nodes.some((node) => node.metadata?.webVideoSubmissionId)) setGenerationNodes((nodes) => nodes.map(resetWebVideoSubmission));
+             recover();
+         });
++        return () => { unsubscribe(); window.removeEventListener("online", resumeDownload); };
+         // 配置和普通编辑更新不会自行恢复或新建任务。
+         // eslint-disable-next-line react-hooks/exhaustive-deps
+     }, [session]);
+@@ -354,6 +395,12 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+             if (sourceNode.type === CanvasNodeType.Audio && sourceNode.metadata?.googleMusic) throw new PluginError("CANVAS_MUSIC_MANUAL");
+             const definition = getNodeDefinition(sourceNode.type);
+             if ((definition?.useBuiltinPanel && definition.useBuiltinPanel.mode !== mode) || sourceNode.type === CanvasNodeType.Group) throw new PluginError("PLUGIN_OPERATION_FAILED");
++            if (mode === "video" && !models.tasks && missingOrder(sourceNode) &&
++                !window.confirm("这个节点有一笔未确认的订单。继续会重新提交并可能再次扣费。要另付费生成吗？取消后可点「找回原单」。")) return;
++            if (mode === "video" && !models.tasks && sourceNode.metadata?.webVideoTask && !missingOrder(sourceNode)) {
++                if (!generationRequestsRef.current.has(nodeId)) await pollVideoNodeTask(sourceNode, false, commandContext.signal);
++                return;
++            }
+             const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
+             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
+                 openConfigDialog(true, "builtin:channels", generationConfig.model);
+@@ -626,7 +673,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+                 if (!firstText) throw new ModelExecutionError("MODEL_FAILED", firstFailure);
+             } catch (error) {
+                 if (webVideoSubmissionId) {
+-                    releaseWebSubmission(rootId, webVideoSubmissionId);
++                    releaseWebSubmission(rootId, webVideoSubmissionId, error);
+                     throw error;
+                 }
+                 if (resultAccepted || controller.signal.aborted || isGenerationCanceled(error)) throw error;
+@@ -645,6 +692,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+         async (node: CanvasNodeData, commandContext: CommandContext, imageId?: string) => {
+             const commitCanvas = (ops: CanvasDocumentOp[]) => commitHostTransaction(commandContext.canvas!, ops);
+             if (node.type === CanvasNodeType.Audio && node.metadata?.googleMusic) throw new PluginError("CANVAS_MUSIC_MANUAL");
++            if (!models.tasks && missingOrder(node)) return recovery.find(node);
+             const retryTarget = resolveNodeRetryTarget(projectId, node, imageId, Boolean(models.tasks));
+             if (retryTarget.kind === "tasks") {
+                 if (generationRequestsRef.current.has(node.id)) throw new PluginError("PLUGIN_INACTIVE");
+@@ -788,7 +836,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+                 if (!applied) throw new PluginError("PLUGIN_INACTIVE");
+             } catch (error) {
+                 if (webVideoSubmissionId) {
+-                    releaseWebSubmission(node.id, webVideoSubmissionId);
++                    releaseWebSubmission(node.id, webVideoSubmissionId, error);
+                     throw error;
+                 }
+                 if (resultAccepted || controller.signal.aborted || isGenerationCanceled(error)) throw error;
+@@ -934,5 +982,5 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+     }, [session, setDialogNodeId, setReferencePickerNodeId, presentStop]);
+ 
+     const isGenerating = useCallback((nodeId: string) => runningNodeId === nodeId || Boolean(generationRequestsRef.current.get(nodeId) && !generationRequestsRef.current.get(nodeId)!.controller.signal.aborted), [runningNodeId]);
+-    return { stopConfirmation: stopConfirmations[0], runningNodeId, setRunningNodeId, isGenerating, startGenerationRequest, finishGenerationRequest, generationRequestsRef, setGenerationNodes, applyImageResult, task };
++    return { recoveryDialog: recovery.dialog, stopConfirmation: stopConfirmations[0], runningNodeId, setRunningNodeId, isGenerating, startGenerationRequest, finishGenerationRequest, generationRequestsRef, setGenerationNodes, applyImageResult, task };
+ }
+diff --git a/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx b/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..12cafb77ec77d7b9c319f917da524b973dff4d53
+--- /dev/null
++++ b/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx
+@@ -0,0 +1,99 @@
++import { useCallback, useEffect, useRef, useState } from "react";
++import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
++import { CanvasDialog } from "@workbench/components/canvas/canvas-dialog";
++import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
++import type { CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
++import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
++import { missingOrder } from "@workbench/lib/canvas/canvas-generation-helpers";
++import { cgerBase, isCgerUrl } from "@workbench/lib/model-utils";
++import { storage } from "@workbench/services/storage/runtime";
++import { videoChannelFingerprint } from "@workbench/services/api/video";
++import { callScriptsReady } from "@workbench/stores/use-call-script-store";
++import { channelWrites, encodeGroupModel, resolveModelRequestConfig, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
++import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
++import { toast } from "sonner";
++
++type Row = { id: string; created: number; model: string; state: string; seconds?: number; resolution?: string };
++type Choice = { title: string; rows: Row[]; pick: (row: Row) => Promise<void> };
++type Proof = { run: string; model: string; fingerprint: string };
++const key = (session: CanvasSession, node: string) => "cger:video-order:" + JSON.stringify([session.projectId, node]);
++const video = builtinCallScripts.find(s => s.id === "cger-video")!;
++const states: Record<string, string> = { completed: "已完成", processing: "生成中", checking: "查询中", queued: "排队中", submitting: "提交中", failed: "已失败", uncertain: "待核对" };
++// Write the receipt before POST. Only the original device, project, node and channel can resume automatically.
++export async function reserveOrder(session: CanvasSession, node: string, config: AiConfig, run: string, fingerprint: string) {
++    const call = resolveModelRequestConfig(config, config.model || config.videoModel);
++    if (call.scriptId !== video.id || call.script !== video.source || !isCgerUrl(call.baseUrl)) return undefined;
++    await session.flush();
++    const model = encodeGroupModel(call.groupId, call.model);
++    await storage.preferences.setItem<Proof>(key(session, node), { run, model, fingerprint });
++    if (session.getSnapshot().nodes.find(n => n.id === node)?.metadata?.webVideoSubmissionId !== run)
++        throw new ModelExecutionError("MODEL_TASK_CONFLICT");
++    return run;
++}
++
++type Recover = (node: CanvasNodeData, model: string, run: string, id: string, fingerprint: string, script: string) => Promise<void>;
++export function useVideoRecovery(session: CanvasSession, recover: Recover) {
++    const [choice, setChoice] = useState<Choice | null>(null);
++    const [busy, setBusy] = useState(false);
++    const active = useRef(new Set<string>());
++    const find = useCallback(async (node: CanvasNodeData, automatic = false) => {
++        if (active.current.has(node.id)) return;
++        active.current.add(node.id);
++        try {
++            await Promise.all([callScriptsReady, channelWrites.flush()]);
++            const proof = await storage.preferences.getItem<Proof>(key(session, node.id));
++            const exact = !!proof && proof.run === node.metadata?.cgerRecoveryId;
++            if (automatic && !exact) return;
++            const config = useConfigStore.getState().config;
++            const selected = exact ? proof.model : node.metadata?.model;
++            if (!selected) throw new Error("请先选定原来的 CGER 视频模型和 Key。");
++            const call = resolveModelRequestConfig(config, selected);
++            if (!isCgerUrl(call.baseUrl) || !call.apiKey || call.scriptId !== video.id)
++                throw new Error("请先切回原 CGER 视频分组和 Key。");
++            const model = encodeGroupModel(call.groupId, call.model);
++            const run = automatic && exact ? proof.run : crypto.randomUUID();
++            const fingerprint = await videoChannelFingerprint(config, model, run);
++            if (exact && (automatic ? fingerprint : await videoChannelFingerprint(config, model, proof.run)) !== proof.fingerprint) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
++            const bind = async (id: string) => {
++                if (await videoChannelFingerprint(useConfigStore.getState().config, model, run) !== fingerprint)
++                    throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
++                const current = session.getSnapshot().nodes.find(n => n.id === node.id);
++                if (!current || current.metadata?.model !== node.metadata?.model || current.metadata?.webVideoTask !== node.metadata?.webVideoTask ||
++                    current.metadata?.cgerRecoveryId !== node.metadata?.cgerRecoveryId || current.metadata?.status !== "error")
++                    throw new ModelExecutionError("MODEL_TASK_CONFLICT");
++                await recover(current, model, run, id, fingerprint, video.source);
++            };
++            if (automatic) return await bind("receipt:" + run);
++            const response = await fetch(cgerBase + "/videos?view=recent", {
++                headers: { Authorization: "Bearer " + call.apiKey.trim() }, signal: session.signal, redirect: "error", cache: "no-store", credentials: "omit",
++            });
++            if (!response.ok) throw new Error("未能读取原单，请检查网络和原 Key。未提交生成。");
++            const list = (await response.json()).data;
++            if (!Array.isArray(list)) throw new Error("暂时无法读取生成记录，请稍后再试。");
++            const rows = list.filter((r: Row) => r.model === call.model && /^job_[0-9a-f]{32}$/.test(r.id));
++            session.signal.throwIfAborted();
++            setChoice({ title: call.model, rows, pick: row => bind(row.id) });
++        } catch (error) {
++            if (!session.signal.aborted) toast.error(error instanceof Error ? error.message : "找回失败，未重新生成。");
++        } finally { active.current.delete(node.id); }
++    }, [recover, session]);
++    useEffect(() => {
++        for (const node of session.getSnapshot().nodes) if (missingOrder(node) && node.metadata?.cgerRecoveryId) void find(node, true);
++    }, [session, find]);
++    const dialog = choice && <CanvasDialog open title="找回原单" width={540} onClose={() => setChoice(null)}>
++        <p className="mb-3 text-sm">当前 Key · {choice.title} · 近 48 小时</p>
++        <p className="mb-3 text-xs text-muted-foreground">按北京时间和任务号核对。选中后只查原任务，结果会回到当前节点，不会重复扣费。</p>
++        <div className="thin-scrollbar max-h-[52vh] overflow-y-auto">
++            {choice.rows.length === 0 && <p className="py-4 text-sm">未找到同模型记录，请检查原 Key、提交时间和线路。</p>}
++            {choice.rows.map(r => <div key={r.id} className="flex items-center justify-between gap-3 border-t py-3 text-sm">
++                <div className="min-w-0"><p>{new Date(r.created * 1000).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })} · {r.resolution} {r.seconds ? r.seconds + " 秒" : ""}</p>
++                    <p className="select-text break-all font-mono text-xs text-muted-foreground">{r.id}</p></div>
++                <Button size="sm" variant="outline" disabled={busy || !["completed","processing","queued","checking","submitting"].includes(r.state)}
++                    onClick={() => { setBusy(true); setChoice(null); void choice.pick(r).catch(e => { if (!session.signal.aborted) toast.error(e.message); }).finally(() => setBusy(false)); }}>
++                    {r.state === "completed" ? "取回视频" : states[r.state] || "待复核"}
++                </Button>
++            </div>)}
++        </div>
++    </CanvasDialog>;
++    return { find, dialog };
++}
+diff --git a/packages/workbench/src/pages/canvas/hooks/web-video-task.ts b/packages/workbench/src/pages/canvas/hooks/web-video-task.ts
+index 0cfc6da218b62a611352af49a312a2aa13cd831f..7e91a503f0e1943630c4ddedad0975b284099cee 100644
+--- a/packages/workbench/src/pages/canvas/hooks/web-video-task.ts
++++ b/packages/workbench/src/pages/canvas/hooks/web-video-task.ts
+@@ -4,6 +4,7 @@ import { sha256 } from "@infinite-canvas/shared/utils/sha256";
+ import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
+ import { models } from "@workbench/services/api/models/runtime";
+ import { resolveGeneratedVideo, videoChannelFingerprint, waitForVideoGenerationTask } from "@workbench/services/api/video";
++import { trackVideo } from "@workbench/stores/canvas/use-video-progress";
+ import type { UploadedFile } from "@workbench/services/file-storage";
+ import { storage } from "@workbench/services/storage/runtime";
+ import { callScriptsReady } from "@workbench/stores/use-call-script-store";
+@@ -48,7 +49,7 @@ function setBinding(session: CanvasSession, binding: CanvasWebVideoTask, previou
+     const status = binding.paused ? "idle" : "loading";
+     if (!same || node.metadata?.webVideoSubmissionId !== undefined || node.metadata?.status !== status || node.metadata.errorDetails !== undefined) {
+         session.updateDocument((document) => ({ ...document, nodes: document.nodes.map((node) => node.id === binding.nodeId ? {
+-            ...node, metadata: { ...node.metadata, webVideoSubmissionId: undefined, webVideoTask: binding, status, errorDetails: undefined },
++            ...node, metadata: { ...node.metadata, webVideoSubmissionId: undefined, cgerRecoveryId: undefined, webVideoTask: binding, status, errorDetails: undefined },
+         } : node) }), { source: { kind: "system", id: "web-video-task" }, history: false });
+     }
+ }
+@@ -81,6 +82,7 @@ export async function readWebVideoTaskResult(session: CanvasSession, binding: Ca
+     check();
+     observing.throwIfAborted();
+     const unsubscribe = session.subscribe(check);
++    const progress = trackVideo(binding.projectId, binding.nodeId, observing);
+     let accepted = false;
+     try {
+         const { projectId, nodeId, sourceId, runId, id, model, scriptId, script } = binding;
+@@ -107,12 +109,19 @@ export async function readWebVideoTaskResult(session: CanvasSession, binding: Ca
+             if (await videoChannelFingerprint(config, model, runId) !== original) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
+             if (getModelConfigIssue(config, model, undefined, scriptId)) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
+             return config;
+-        }, binding, { signal: observing });
++        }, binding, {
++            signal: observing,
++            onWaiting: scriptId === "cger-video" && typeof window !== "undefined" ? (refresh, interrupted) =>
++                progress.show(interrupted ? "连接中断 · 等待查询原任务" : "生成中", refresh) : undefined,
++        });
+         observing.throwIfAborted();
+-        const source = await resolveGeneratedVideo(result, observing);
++        const source = await resolveGeneratedVideo(result, observing, progress.show, true);
+         await session.commitMediaResult(source, observing, apply, { onAccepted: () => { accepted = true; options?.onAccepted?.(); } });
+     } catch (error) {
+         if (!accepted) observing.throwIfAborted();
+         throw error;
+-    } finally { unsubscribe(); }
++    } finally {
++        progress.clear();
++        unsubscribe();
++    }
+ }
+diff --git a/packages/workbench/src/pages/canvas/project.tsx b/packages/workbench/src/pages/canvas/project.tsx
+index cfd226272b3ddd0813219c4bcd07bc8184b88fa3..6b1886c4eab7c0a1342174e4429857690a30f9b9 100644
+--- a/packages/workbench/src/pages/canvas/project.tsx
++++ b/packages/workbench/src/pages/canvas/project.tsx
+@@ -222,7 +222,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
+     const [isNodeResizing, setIsNodeResizing] = useState(false);
+     const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(null);
+     const [referencePickerNodeId, setReferencePickerNodeId] = useState<string | null>(null);
+-    const { stopConfirmation, setRunningNodeId, isGenerating, generationRequestsRef } = useNodeGeneration(session, { setDialogNodeId, capturePanel, setReferencePickerNodeId, setExpandedBatchNodeIds });
++    const { recoveryDialog, stopConfirmation, setRunningNodeId, isGenerating, generationRequestsRef } = useNodeGeneration(session, { setDialogNodeId, capturePanel, setReferencePickerNodeId, setExpandedBatchNodeIds });
+     const imageEditors = useImageNodeEdits(session, setDialogNodeId);
+     useImageNodeActions(session);
+     useLayoutEffect(() => registerCanvasMediaImport(session, generationRequestsRef.current), [session, generationRequestsRef]);
+@@ -1312,6 +1312,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
+                     </div>
+                 </CanvasDialog>
+ 
++                {recoveryDialog}
+                 {stopConfirmation && <CanvasDialog key={stopConfirmation.id} title="停止生成？" description="当前生成请求会被中断，已经生成完成的内容会保留。" open onClose={stopConfirmation.cancel}>
+                     <footer className="mt-3 flex justify-end gap-2">
+                         <Button type="button" variant="outline" size="sm" data-cancel disabled={stopConfirmation.pending} onClick={stopConfirmation.cancel}>继续生成</Button>
+diff --git a/packages/workbench/src/services/api/models/browser.ts b/packages/workbench/src/services/api/models/browser.ts
+index 08750a4a7cc30b990b8bafb742b897d971d12876..1154b680207c12682464b95c111a28f9882cad69 100644
+--- a/packages/workbench/src/services/api/models/browser.ts
++++ b/packages/workbench/src/services/api/models/browser.ts
+@@ -5,7 +5,7 @@ import { useCallScriptStore } from "@workbench/stores/use-call-script-store";
+ import { createBrowserScriptHost } from "../model-plugin";
+ import type { ModelAdapter, ModelRequestOptions } from "./types";
+ import { observeModels } from "./observe";
+-import { ModelExecutionError, modelErrorMessages, type ModelMediaInput } from "@infinite-canvas/shared/model-http";
++import { isTransientVideoQueryError, ModelExecutionError, modelErrorMessages, type ModelMediaInput } from "@infinite-canvas/shared/model-http";
+ import { imageToDataUrl } from "@workbench/services/image-storage";
+ import { readMediaBlob } from "@workbench/services/file-storage";
+ 
+@@ -71,7 +71,10 @@ export function createBrowserModels(): ModelAdapter {
+         async createVideoTask({ call, images, videos, audios, ...request }, options) {
+             const temporaryUrls = new Map<string, Blob>();
+             try {
+-                const submission = await executeModel({ ...browserRun(call, options), ...request, action: "video", inputs: async (signal) => {
++                const submission = await executeModel({ ...browserRun(call, options), ...request, action: "video",
++                    options: call.scriptId === "cger-video" && options?.cgerSubmissionId
++                        ? { ...request.options, cgerSubmissionId: options.cgerSubmissionId } : request.options,
++                    inputs: async (signal) => {
+                     const sources = await readReferences([
+                         ...images.map((media) => ({ media, kind: "image" as const })),
+                         ...(videos?.map((media) => ({ media, kind: "media" as const, temporaryUrls })) ?? []),
+@@ -88,8 +91,15 @@ export function createBrowserModels(): ModelAdapter {
+             }
+         },
+         async queryVideoTask({ call, taskId }, options) {
+-            const state = await executeModel({ ...browserRun(call, options), action: "video-query", taskId }, createBrowserScriptHost(options?.signal));
+-            return state.status === "failed" ? { status: "failed", error: state.message ?? modelErrorMessages.MODEL_TASK_FAILED } : state;
++            try {
++                const state = await executeModel({ ...browserRun(call, options), action: "video-query", taskId }, createBrowserScriptHost(options?.signal));
++                return state.status === "failed" ? { status: "failed", error: state.message ?? modelErrorMessages.MODEL_TASK_FAILED } : state;
++            } catch (error) {
++                options?.signal?.throwIfAborted();
++                // 查单暂时失联时保留原单，避免把生成记成失败或反复请求余额。
++                if (!options?.followVideo || !isTransientVideoQueryError(call.scriptId, error)) throw error;
++                return { status: "pending", interrupted: true };
++            }
+         },
+     });
+ }
+diff --git a/packages/workbench/src/services/api/models/types.ts b/packages/workbench/src/services/api/models/types.ts
+index aef89a4252de040b984de6974c456a716862ee82..ba989c586d1fa3232c284a87bf53b7de0c4dd0dc 100644
+--- a/packages/workbench/src/services/api/models/types.ts
++++ b/packages/workbench/src/services/api/models/types.ts
+@@ -2,7 +2,7 @@ import type { ModelTask, ModelTaskTarget } from "@infinite-canvas/shared/model-h
+ import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
+ import type { AudioModelRequest, ImageModelRequest, ModelExecutionConfig, ModelTextEvent, TextAgentProtocol, TextModelRequest, VideoModelRequest, VideoTaskIdentity, VideoTaskQuery } from "@infinite-canvas/shared/model-execution";
+ 
+-export type ModelRequestOptions = { signal?: AbortSignal; taskId?: string; target?: ModelTaskTarget; beforeSubmit?: () => Promise<void>; onTaskSubmission?: (receipt: Promise<ModelTask>) => void; onTerminal?: () => void; onUpstream?: (entry: ModelCallUpstream) => void };
++export type ModelRequestOptions = { cgerSubmissionId?: string; followVideo?: boolean; signal?: AbortSignal; taskId?: string; target?: ModelTaskTarget; beforeSubmit?: () => Promise<void>; onTaskSubmission?: (receipt: Promise<ModelTask>) => void; onTerminal?: () => void; onUpstream?: (entry: ModelCallUpstream) => void };
+ type ModelTaskWaitOptions = {
+     signal?: AbortSignal;
+     onText?: (text: string, snapshot: ModelTask) => void;
+@@ -13,7 +13,7 @@ type ModelTaskWaitOptions = {
+ export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string };
+ export type VideoGenerationTask = VideoTaskIdentity & { result?: VideoGenerationResult };
+ export type VideoTaskSubmission = { id: string } | { result: VideoGenerationResult };
+-export type VideoGenerationTaskState = { status: "pending" } | { status: "completed"; result: VideoGenerationResult } | { status: "failed"; error: string };
++export type VideoGenerationTaskState = { status: "pending"; interrupted?: boolean } | { status: "completed"; result: VideoGenerationResult } | { status: "failed"; error: string };
+ 
+ /**
+  * 页面使用的模型执行接口。取消信号、回调和媒体对象由各实现处理。
+diff --git a/packages/workbench/src/services/api/video.ts b/packages/workbench/src/services/api/video.ts
+index 1df9d9b8bf621690c39fc02138e1a4e433e34b4e..6210f046cb88c78c98946d439a675da6665353e9 100644
+--- a/packages/workbench/src/services/api/video.ts
++++ b/packages/workbench/src/services/api/video.ts
+@@ -1,6 +1,6 @@
+ import type { CatalogLabel } from "@workbench/lib/cger-catalog";
+ import { nanoid } from "nanoid";
+-import { modelAssetUrl, type ModelAsset, ModelExecutionError } from "@infinite-canvas/shared/model-http";
++import { videoQueryDelay, videoQueryLimit, modelAssetUrl, type ModelAsset, ModelExecutionError } from "@infinite-canvas/shared/model-http";
+ import { modelConnectionFingerprint } from "@infinite-canvas/shared/channels";
+ 
+ import { clampVideoSeconds, computeVideoSize, inferVideoRatio } from "@workbench/lib/media-size";
+@@ -25,20 +25,24 @@ export function videoChannelFingerprint(config: AiConfig, model: string, token:
+     return modelConnectionFingerprint(token, target.channel, target.group);
+ }
+ 
+-export async function waitForVideoGenerationTask(config: AiConfig | (() => Promise<AiConfig>), task: VideoGenerationTask, options?: ModelRequestOptions): Promise<VideoGenerationResult> {
+-    for (let attempt = 0; attempt < 120; attempt += 1) {
++type VideoPollOptions = ModelRequestOptions & { onWaiting?: (refresh: (() => void) | null, interrupted: boolean) => void };
++
++export async function waitForVideoGenerationTask(config: AiConfig | (() => Promise<AiConfig>), task: VideoGenerationTask, options?: VideoPollOptions): Promise<VideoGenerationResult> {
++    const limit = videoQueryLimit(task.scriptId);
++    for (let attempt = 1; attempt <= limit; attempt++) {
+         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+         const current = typeof config === "function" ? await config() : config;
+         options?.signal?.throwIfAborted();
+-        const state = await pollVideoGenerationTask(current, task, options);
++        const started = performance.now();
++        const state = await pollVideoGenerationTask(current, task, { ...options, followVideo: true });
+         if (state.status === "completed") return state.result;
+         if (state.status === "failed") {
+             const error = new ModelExecutionError("MODEL_TASK_FAILED", state.error || undefined);
+             error.name = "VideoTaskFailed";
+             throw error;
+         }
+-        if (attempt === 119) break;
+-        await delay(2500, options?.signal);
++        if (attempt === limit) break;
++        await delay(videoQueryDelay(task.scriptId, started, state.interrupted), options?.signal, options?.onWaiting, state.interrupted);
+     }
+     throw new ModelExecutionError("MODEL_TASK_PAUSED", "查询已超时，生成结果尚未确认。请继续查询原任务，避免重复提交。");
+ }
+@@ -96,16 +100,21 @@ export async function storeGeneratedVideo(result: VideoGenerationResult, signal?
+     return "external" in source ? source.external : uploadMediaFile(source.input, "video", signal);
+ }
+ 
+-export async function resolveGeneratedVideo(result: VideoGenerationResult, signal?: AbortSignal): Promise<{ input: string | Blob } | { external: UploadedFile & { url: string } }> {
++export async function resolveGeneratedVideo(result: VideoGenerationResult, signal?: AbortSignal, show?: (label: string) => void, requireLocal = false): Promise<{ input: string | Blob } | { external: UploadedFile & { url: string } }> {
+     signal?.throwIfAborted();
+     if (result.blob) return { input: result.blob };
+     if (result.url) {
+         if (!/^https?:\/\//i.test(result.url) || !URL.canParse(result.url)) return { input: result.url };
+         try {
+-            return { input: await readMediaBlob(undefined, result.url, { signal }) };
++            show?.("已生成 · 正在下载");
++            const input = await readMediaBlob(undefined, result.url, { signal });
++            if (!input.size || /^(text\/|application\/(json|xml))/i.test(input.type)) throw new Error("EMPTY_VIDEO");
++            show?.("已生成 · 正在保存");
++            return { input };
+         } catch (error) {
+             signal?.throwIfAborted();
+-            if (!(error instanceof TypeError)) throw new ModelExecutionError("MODEL_RESULT_MISSING");
++            if (requireLocal || !(error instanceof TypeError)) throw new ModelExecutionError("MODEL_RESULT_MISSING", "视频已生成，但下载未完成。请查询原任务补存，勿重新生成。");
++            show?.("已生成 · 正在保存链接");
+             return { external: { url: result.url, bytes: 0, mimeType: result.mimeType || "video/mp4" } };
+         }
+     }
+@@ -142,20 +151,38 @@ export function normalizeVideoResolution(value: string) {
+     return `${resolution}p`;
+ }
+ 
+-function delay(ms: number, signal?: AbortSignal) {
++// 手动刷新只唤醒本次等待，仍由原循环复核渠道并串行查原单。
++function delay(ms: number, signal?: AbortSignal, onWaiting?: VideoPollOptions["onWaiting"], interrupted = false) {
+     return new Promise<void>((resolve, reject) => {
+-        if (signal?.aborted) {
+-            reject(new DOMException("Aborted", "AbortError"));
+-            return;
++        signal?.throwIfAborted();
++        const offline = () => !!onWaiting && navigator.onLine === false;
++        const timer = offline() ? undefined : setTimeout(finish, ms);
++        let settled = false;
++        function resume() {
++            if (document.visibilityState === "visible" && !offline()) finish();
++        }
++        function finish() {
++            if (settled) return;
++            settled = true;
++            clearTimeout(timer);
++            signal?.removeEventListener("abort", finish);
++            if (onWaiting) {
++                document.removeEventListener("visibilitychange", resume);
++                window.removeEventListener("focus", resume);
++                window.removeEventListener("pageshow", resume);
++                window.removeEventListener("online", finish);
++                onWaiting(null, interrupted);
++            }
++            if (signal?.aborted) reject(signal.reason);
++            else resolve();
++        }
++        signal?.addEventListener("abort", finish, { once: true });
++        if (onWaiting) {
++            document.addEventListener("visibilitychange", resume);
++            window.addEventListener("focus", resume);
++            window.addEventListener("pageshow", resume);
++            window.addEventListener("online", finish);
++            onWaiting(finish, interrupted || offline());
+         }
+-        const timer = setTimeout(resolve, ms);
+-        signal?.addEventListener(
+-            "abort",
+-            () => {
+-                clearTimeout(timer);
+-                reject(new DOMException("Aborted", "AbortError"));
+-            },
+-            { once: true },
+-        );
+     });
+ }
+diff --git a/packages/workbench/src/stores/canvas/use-video-progress.ts b/packages/workbench/src/stores/canvas/use-video-progress.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..706349d1cf35277e08aff74863e7dbbc7bc747a9
+--- /dev/null
++++ b/packages/workbench/src/stores/canvas/use-video-progress.ts
+@@ -0,0 +1,24 @@
++import { create } from "zustand";
++
++// 仅在当前页面展示，项目、分享和撤销记录均不写入临时下载信息。
++type Progress = { label: string; refresh?: (() => void) | null };
++export const useVideoProgress = create<Map<string, Progress>>(() => new Map());
++export const videoProgressKey = (projectId: string, nodeId: string) => JSON.stringify([projectId, nodeId]);
++
++export function trackVideo(projectId: string, nodeId: string, signal: AbortSignal) {
++    const key = videoProgressKey(projectId, nodeId);
++    let current: Progress | undefined;
++    function show(label: string, refresh?: (() => void) | null) {
++        if (signal.aborted) return;
++        current = { label, refresh };
++        useVideoProgress.setState(new Map(useVideoProgress.getState()).set(key, current), true);
++    }
++    function clear() {
++        const state = useVideoProgress.getState();
++        if (!current || state.get(key) !== current) return;
++        const next = new Map(state);
++        next.delete(key);
++        useVideoProgress.setState(next, true);
++    }
++    return { show, clear };
++}
+diff --git a/packages/workbench/tests/call-scripts.test.ts b/packages/workbench/tests/call-scripts.test.ts
+index 1d631c79fa7dca2666be0b38b79abc1ac6d5cb48..bdd0270c2a2e7407378bd3e01d2c6e12bf4b2ff2 100644
+--- a/packages/workbench/tests/call-scripts.test.ts
++++ b/packages/workbench/tests/call-scripts.test.ts
+@@ -913,6 +913,7 @@ const orderHeaders = { ...bearer, "Idempotency-Key": "uuid" };
+ const cgerImage = "gpt-image-2.6-sunburst-02";
+ const cgerPost = (path: string, data: unknown, response: unknown): Step => ({ method: "post", url: root + "/v1/" + path, headers: orderHeaders, data, response });
+ const cgerGet = (path: string, response: unknown): Step => ({ method: "get", url: root + "/v1/" + path, headers: bearer, response });
++const cgerVideoGet = (path: string, response: unknown): Step => ({ ...cgerGet(path, response), headers: { ...bearer, Accept: "application/json; cger-wait=2.5" } });
+ const mixed = { model: "bd-seedance2.5", images: [imageUrl, lastImageUrl], videos: [videoUrl], audios: [audioUrl] };
+ const videoDataCger = { ...mixed, prompt: "测试提示词", seconds: 6, resolution: "720p", ratio: "16:9" };
+ fixtures.push(
+@@ -935,10 +936,10 @@ fixtures.push(
+             cgerPost("videos", videoDataCger, Object.assign(new Error("network"), { code: "ERR_NETWORK" })),
+             { ...cgerGet("video-receipts", { id: "job_aa" }), headers: orderHeaders },
+         ], result: { id: "job_aa" } },
+-        { name: "保留失败字段和素材编号", input: { taskId: "job_aa" }, steps: [cgerGet("videos/job_aa", { status: "failed", reason: "第 2 张图片无法读取" })], result: { status: "failed", reason: "第 2 张图片无法读取" } },
+-        { name: "待核对订单不标记为失败", input: { taskId: "job_aa" }, steps: [cgerGet("videos/job_aa", { status: "processing", review_required: true })], error: /CGER_REVIEW_REQUIRED/ },
+-        { name: "待查不重提", input: { taskId: "job_aa" }, steps: [cgerGet("videos/job_aa", { status: "processing" })], result: { status: "pending" } },
+-        { name: "取回结果", input: { taskId: "job_aa" }, steps: [cgerGet("videos/job_aa", { status: "completed", url: videoUrl })], result: { status: "completed", result: { url: videoUrl } } },
++        { name: "保留失败字段和素材编号", input: { taskId: "job_aa" }, steps: [cgerVideoGet("videos/job_aa", { status: "failed", reason: "第 2 张图片无法读取" })], result: { status: "failed", reason: "第 2 张图片无法读取" } },
++        { name: "待核对订单不标记为失败", input: { taskId: "job_aa" }, steps: [cgerVideoGet("videos/job_aa", { status: "processing", review_required: true })], error: /CGER_REVIEW_REQUIRED/ },
++        { name: "待查不重提", input: { taskId: "job_aa" }, steps: [cgerVideoGet("videos/job_aa", { status: "processing" })], result: { status: "pending" } },
++        { name: "取回结果", input: { taskId: "job_aa" }, steps: [cgerVideoGet("videos/job_aa", { status: "completed", url: videoUrl })], result: { status: "completed", result: { url: videoUrl } } },
+         { name: "校验多参最小时长", input: { ...mixed, options: { seconds: "4" } }, steps: [], error: /CGER_BD_SECONDS/ },
+     ] },
+ );
+diff --git a/scripts/cger/desktop-pack.mjs b/scripts/cger/desktop-pack.mjs
+index a1b69c767bb5e7cf3a614e705a2c448fb90cfe90..4f418744a98a4d4e92ee3f41ee444191771fd3e6 100644
+--- a/scripts/cger/desktop-pack.mjs
++++ b/scripts/cger/desktop-pack.mjs
+@@ -1,5 +1,5 @@
+-import {cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync} from "node:fs";
+-import {join, resolve} from "node:path";
++import {cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync} from "node:fs";
++import {join, resolve, relative, sep} from "node:path";
+ import {createHash} from "node:crypto";
+ const cache=resolve(process.env.CGER_RUNTIME_DIR || "dist/runtime");
+ const target=process.argv[2];
+@@ -8,7 +8,29 @@ const sqlite={
+  "darwin-x64":"682f2d9850acd02e6209a2c1c5f7db19ec8c51ecc761b71a5501df56557c2f11",
+  "darwin-arm64":"c6fac315df023cf5efec45a3511e6515c6b0f7461a4a284b1b7a79c7ef8febe7",
+ };
+-const copy=(from,to)=>cpSync(from,to,{recursive:true,verbatimSymlinks:true,filter:(name)=>!/[\\/](?:\.bin|\.package-lock\.json|\.cache|\.DS_Store)$/.test(name)});
++function includeModule(file, platform) {
++ const [os]=platform.split("-");
++ // We ship prebuilt native libraries. Their build trees are not needed at runtime.
++ if (/^better-sqlite3\/(?:deps|src|binding\.gyp)$/.test(file))return false;
++ if (/^@mariozechner\/clipboard\/(?:src|Cargo\.toml|build\.rs|exp\.ts|\.yarnrc\.yml)$/.test(file))return false;
++ const prefix="@minimax-ai/code/";
++ if(!file.startsWith(prefix))return true;
++ const path=file.slice(prefix.length);
++ // The separate mcode-tools/manifest.json requires every registry file for integrity.
++ const bundle=/^embedded\/computer-use\/[^/]+\/([^/]+)$/.exec(path);
++ if(bundle)return bundle[1]===platform;
++ const native=/^native\/([^/]+)(?:\/prebuilds\/([^/]+))?$/.exec(path);
++ if(native)return native[1]===os && (!native[2] || native[2]===platform);
++ if(os==="win32" && /\/references\/(?:macos|commands-macos-linux)\.md$/.test(path))return false;
++ if(os==="darwin" && (/\/references\/(?:windows|commands-windows-powershell)\.md$/.test(path) || path==="assets/skills/windows-tool-bootstrap"))return false;
++ return true;
++}
++function copy(from,to,platform){
++ cpSync(from,to,{recursive:true,verbatimSymlinks:true,filter:name=>{
++  if (/[\\/](?:\.bin|\.package-lock\.json|\.cache|\.DS_Store)$/.test(name))return false;
++  return !platform || includeModule(relative(from,name).split(sep).join("/"),platform);
++ }});
++}
+ function runtime(dir,platform) {
+  const base=join(cache,platform),dest=join(dir,"runtime",platform);
+  const modules=join(base,"node_modules");
+@@ -17,7 +39,17 @@ function runtime(dir,platform) {
+  if(JSON.parse(readFileSync(join(modules,"@minimax-ai/code/package.json"))).version!=="0.8.8") throw Error("MiniMax Code package mismatch");
+  mkdirSync(dest,{recursive:true});
+  for(const file of platform==="win32-x64"?["node.exe","NODE-LICENSE.txt"]:["node","LICENSE"])copy(join(base,file),join(dest,file));
+- copy(modules,join(dest,"node_modules"));
++ const packed=join(dest,"node_modules");
++ copy(modules,packed,platform);
++ const tools=join(packed,"@minimax-ai/code/embedded/mcode-tools");
++ for(const entry of JSON.parse(readFileSync(join(tools,"manifest.json"),"utf8")).resources){
++  if(createHash("sha256").update(readFileSync(join(tools,entry.path))).digest("hex")!==entry.sha256)throw Error("Invalid MiniMax tool: "+entry.path);
++ }
++ if(platform==="win32-x64"){
++  const entries=readdirSync(dest,{recursive:true});
++  const other=entries.find(f=>/(^|[/\\])(?:darwin(?:-[^/\\]+)?|macos|linux)(?:[/\\.]|$)|\.(?:dylib|so|app)$/i.test(f));
++  if(other)throw Error("Non-Windows component: "+other);
++ }
+ }
+ if(target==="win"){
+  const root=resolve("dist/native-win");
+@@ -33,5 +65,7 @@ if(target==="win"){
+  copy("dist/cger-canvas-mcp.cjs",join(app,"cger-canvas-mcp.cjs"));
+  runtime(app,"win32-x64");
+ }else if(target==="mac"){
+- for(const arch of ["darwin-arm64","darwin-x64"])runtime(process.argv[3],arch);
++ const arch=process.env.CGER_MAC_ARCH || "universal";
++ if(!["arm64","x64","universal"].includes(arch))throw Error("Unexpected Mac architecture");
++ for(const cpu of arch==="universal"?["arm64","x64"]:[arch])runtime(process.argv[3],"darwin-"+cpu);
+ }else throw Error("Expected win or mac");
+diff --git a/scripts/cger/mac.sh b/scripts/cger/mac.sh
+index e326d6c3b639d13b67dea2288157d22bd1df6bd0..94aefea143446d2b6fbf2b94958d44632e322747 100755
+--- a/scripts/cger/mac.sh
++++ b/scripts/cger/mac.sh
+@@ -3,6 +3,14 @@ set -eu
+ cd "$(dirname "$0")/../.."
+ test -f dist/release/CGER-Canvas.html
+ ver=$(sed 's/^v//' VERSION)
++cpu=${CGER_MAC_ARCH:-universal}
++case "$cpu" in
++    universal) targets="arm64 x86_64" ;;
++    arm64) targets=arm64 ;;
++    x64) targets=x86_64 ;;
++    *) echo "Unsupported CGER_MAC_ARCH" >&2; exit 1 ;;
++esac
++out="dist/release/CGER-Canvas-macOS-$cpu.dmg"
+ work=$(mktemp -d "$PWD/dist/mac.XXXXXXXX")
+ stage="$work/image"
+ app="$stage/CGER 无限画布.app"
+@@ -30,20 +38,21 @@ cat > "$app/Contents/Info.plist" <<EOF
+ </dict></plist>
+ EOF
+ plutil -lint "$app/Contents/Info.plist"
+-for arch in arm64 x86_64; do
++for arch in $targets; do
+     xcrun swiftc -parse-as-library -swift-version 5 -O -target "$arch-apple-macosx15.0" \
+         -module-cache-path "$PWD/dist/ModuleCache" -framework AppKit -framework WebKit \
+         apps/web/mac/Canvas.swift apps/web/mac/CanvasVoice.swift apps/web/mac/CanvasMCP.swift -o "$work/$arch"
+ done
+ bin="$app/Contents/MacOS/Canvas"
+-lipo -create "$work/arm64" "$work/x86_64" -output "$bin"
+-case "$(lipo -archs "$bin")" in
+-    "arm64 x86_64"|"x86_64 arm64") ;;
+-    *) echo "Missing macOS architecture" >&2; exit 1 ;;
+-esac
++if [ "$cpu" = universal ]; then
++    lipo -create "$work/arm64" "$work/x86_64" -output "$bin"
++else
++    cp "$work/$targets" "$bin"
++fi
++for arch in $targets; do lipo "$bin" -verify_arch "$arch"; done
+ codesign --force --sign - "$app"
+ codesign --verify --deep --strict "$app"
+ ln -s /Applications "$stage/Applications"
+-hdiutil create -quiet -ov -format UDZO -volname 'CGER Canvas' -srcfolder "$stage" dist/release/CGER-Canvas-macOS-universal.dmg
+-hdiutil verify -quiet dist/release/CGER-Canvas-macOS-universal.dmg
++hdiutil create -quiet -ov -format ULMO -volname 'CGER Canvas' -srcfolder "$stage" "$out"
++hdiutil verify -quiet "$out"
+ printf 'Verified %s\n' "$app"
+diff --git a/scripts/cger/windows.nsi b/scripts/cger/windows.nsi
+index e94de831d2374933b5f7ec7a8b0aac529ac42861..ecfc7774d0e394e0da5b07ed2a854f5022f569d1 100644
+--- a/scripts/cger/windows.nsi
++++ b/scripts/cger/windows.nsi
+@@ -9,7 +9,8 @@ Name "${APP}"
+ OutFile "..\..\dist\release\CGER-Canvas-Windows-Setup.exe"
+ InstallDir "$LOCALAPPDATA\CGER-Canvas"
+ RequestExecutionLevel user
+-SetCompressor zlib
++SetCompressor /SOLID lzma
++SetCompressorDictSize 64
+ !insertmacro MUI_PAGE_WELCOME
+ !insertmacro MUI_PAGE_INSTFILES
+ !insertmacro MUI_PAGE_FINISH
+diff --git a/verification/local-originals.mjs b/verification/local-originals.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..aaad4a97a4094a1967d67787cfabc72cb2d4c044
+--- /dev/null
++++ b/verification/local-originals.mjs
+@@ -0,0 +1,121 @@
++import {page,browser,show} from './base.mjs'
++import {resolve,join} from 'node:path'
++import {mkdtempSync,readFileSync,existsSync,writeFileSync,mkdirSync,readdirSync} from 'node:fs'
++import assert from 'node:assert/strict'
++import {createFiles} from '../apps/web/windows/files.cjs'
++const dir=mkdtempSync(resolve('save-')), root=join(dir,'项目 · 第一组'), another=join(dir,'项目 · 第二组')
++for (const d of [root,another]) mkdirSync(d)
++let current=root
++const disk=createFiles(dir,()=>current,()=>true)
++let bad=false,reqs=[]
++const btn=n=>page.getByRole('button',{name:n,exact:true}).first()
++const update=async()=>{await page.reload({waitUntil:'domcontentloaded',timeout:45000});await btn('分享画布').waitFor()}
++const get=(dir,cat)=>readdirSync(join(dir,cat)).filter(n=>n.startsWith('CGER-')).map(n=>readFileSync(join(dir,cat,n)))
++const until=async fn=>{for(let i=0;i<250;i++){if(await fn())return;await page.waitForTimeout(40)}throw Error('condition failed: '+fn)}
++const [img,video]=(await page.evaluate(async()=>{
++ const canvas=document.createElement('canvas')
++ canvas.width=180;canvas.height=120
++ const ctx=canvas.getContext('2d')
++ ctx.fillStyle='#304865';ctx.fillRect(0,0,180,120)
++ const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'))
++ const stream=canvas.captureStream(20),recorder=new MediaRecorder(stream,{mimeType:'video/webm'})
++ const output=new Promise(resolve=>recorder.ondataavailable=e=>resolve(e.data))
++ recorder.start()
++ for(let i=0;i<10;i++){
++  ctx.fillStyle='#c06644';ctx.fillRect(5*i,8,5,12)
++  await new Promise(resolve=>requestAnimationFrame(resolve))
++ }
++ recorder.stop()
++ const clip=await output
++ stream.getTracks().forEach(t=>t.stop())
++ return Promise.all([frame,clip].map(async f=>Array.from(new Uint8Array(await f.arrayBuffer()))))
++})).map(x=>Buffer.from(x))
++assert(video.length)
++const second=Buffer.concat([img,Buffer.from('ALT')])
++const wav=Buffer.from('UklGRigAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQQAAACAgoGA','base64')
++await page.exposeFunction('bridgeForVerification',async req=>{
++ reqs.push(req.op)
++ if(req.op==='folderPut'&&bad)throw Error('simulated disk failure')
++ if(req.op.startsWith("folder"))return disk.folder(req)
++ return null
++})
++await page.addInitScript(()=>{window.webkit={messageHandlers:{canvasSubscriptions:{postMessage:r=>bridgeForVerification(r)}}}})
++await page.route('https://**/*',route=>route.abort())
++page.setDefaultTimeout(20000)
++const status=()=>btn('生成结果本机保存')
++const insert=async(data)=>page.evaluate(async data=>{
++ const get=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})
++ const db=await get(indexedDB.open('infinite-canvas-v1'))
++ const tx=db.transaction(['projects_v1','image_files','media_files'],'readwrite')
++ const projects=tx.objectStore('projects_v1'),[p]=await get(projects.getAll())
++ const save=(id,kind,base64,mime)=>{
++   const key=(kind==='image'?'image:':'file:')+id
++   tx.objectStore(kind==='image'?'image_files':'media_files').put(new Blob([Uint8Array.from(atob(base64),c=>c.charCodeAt(0))],{type:mime}),key)
++   return {storageKey:key,mimeType:mime,status:'success'}
++ }
++ const make=(id,type,m)=>({id,type,title:id,position:{x:500,y:230},width:300,height:220,metadata:{model:"fixture",status:"success",...m}})
++ if(data.extra)p.nodes.push(make('extra','text',{content:'第二段结果'}))
++ else{
++   const image=save('one','image',data.img,'image/png'),other=save('two','image',data.second,'image/png')
++   p.nodes=[make('img','image',{...image,images:[image,other].map((x,i)=>({...x,content:'',bytes:1,naturalWidth:2,naturalHeight:2,id:'slot'+i}))}),
++    make('vid','video',save('clip','video',data.video,'video/webm')),
++    make('aud','audio',save('sound','audio',data.wav,'audio/wav')),
++    make('txt','text',{content:'剧本文字',texts:[{id:'tx1',content:'剧本文字',status:'success'},{id:'tx2',content:'独立分镜',status:'success'}]})]
++ }
++ projects.put(p,p.id);await new Promise((ok,no)=>{tx.oncomplete=ok;tx.onerror=no});db.close()
++},data)
++try{
++ await page.reload({waitUntil:'domcontentloaded',timeout:45000})
++ await btn('新建画布').click();await btn('分享画布').waitFor()
++ await btn('关闭磁盘提示').waitFor()
++
++ await btn('设置保存位置').click()
++ await btn('选择项目文件夹').click()
++ await btn('更换文件夹').waitFor()
++ await page.keyboard.press('Escape')
++ console.log('PASS new project warning, bound')
++ await page.locator('[data-originals-status]').waitFor()
++ await insert(Object.fromEntries(Object.entries({img,second,video,wav}).map(([k,v])=>[k,v.toString('base64')])))
++ await update()
++ await until(()=>get(root,'01-剧本').length===2)
++ await status().click()
++ await page.getByText('项目目录已保存 6 / 6 项',{exact:true}).waitFor()
++
++ const verify=dir=>{
++  const imgs=get(dir,'04-生成图片')
++  assert.equal(imgs.length,2)
++  assert(imgs.some(x=>img.equals(x))&&imgs.some(x=>second.equals(x)))
++  assert.deepEqual(get(dir,'05-生成视频'),[video])
++  assert.deepEqual(get(dir,'06-音频'),[wav])
++  assert.deepEqual(get(dir,'01-剧本').map(b=>b.toString()).sort(),['剧本文字','独立分镜'].sort())
++ }
++ verify(root)
++ console.log('PASS 6 files, videos, 2 image slots, audio, 2 texts exactly match')
++ await page.context().setOffline(true)
++ await update();await status().click()
++ await page.getByText('项目目录已保存 6 / 6 项',{exact:true}).waitFor()
++ verify(root);assert.equal(reqs.filter(op=>op==='folderWrite').length,6)
++ console.log('PASS offline reopen, zero duplicates')
++ current=another
++ await btn('更换文件夹').click()
++ await until(()=>existsSync(join(another,'01-剧本'))&&get(another,'01-剧本').length===2)
++ verify(another);verify(root)
++ console.log('PASS rebind copies, previous directory unchanged')
++ bad=true;await insert({extra:true});await update()
++ await until(async()=>await status().innerText()==='待补存')
++ assert.equal(get(another,'01-剧本').length,2)
++ assert(!readdirSync(join(another,'01-剧本')).some(f=>f.endsWith('.part')))
++ bad=false;await status().click();await btn('检查并补存').click()
++ await page.getByText('项目目录已保存 7 / 7 项',{exact:true}).waitFor()
++ assert.equal(get(another,'01-剧本').length,3)
++ assert.equal(get(root,'01-剧本').length,2)
++ console.log('PASS write failure, no orphan part, no false success, idempotent recovery')
++ const vpath=join(another,'05-生成视频',readdirSync(join(another,'05-生成视频'))[0])
++ writeFileSync(vpath,'simulated external change')
++ await btn('检查并补存').click()
++ await until(()=>get(another,'05-生成视频').length===2)
++ assert.equal(readFileSync(vpath,'utf8'),'simulated external change')
++ assert(get(another,'05-生成视频').some(v=>video.equals(v)))
++ console.log('PASS missing bytes restored without replacing other files')
++}catch(e){console.error(String(e).slice(0,390));console.log('ops',reqs.slice(-10));await show();process.exitCode=1}
++finally{disk.dispose();await browser.close()}
+diff --git a/verification/minute.mjs b/verification/minute.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0af9869317e78f9f31bd5df168cf37a973728fc1
+--- /dev/null
++++ b/verification/minute.mjs
+@@ -0,0 +1,95 @@
++import {page,browser} from './base.mjs'
++import assert from 'node:assert/strict'
++import {readFileSync} from 'node:fs'
++const endpoint='https://api.github.com/repos/cgerjimmy-design/cger-canvas/releases/latest'
++const pages='https://cgerjimmy-design.github.io/cger-canvas/version.txt'
++const current=readFileSync('../VERSION','utf8').trim()
++const next='v'+(Number(current.slice(1).split('.')[0])+1)+'.0.0'
++const tag=page.getByTitle('查看版本更新',{exact:true}).first()
++const headers={'Access-Control-Allow-Origin':'*'}
++let hint=current,release=current,api=0,hints=[]
++const win='CGER-Canvas-Windows-Setup.exe'
++const assetUrl=ver=>'https://github.com/cgerjimmy-design/cger-canvas/releases/download/'+ver+'/'+win
++const checkReq=req=>{
++ assert.equal(req.method(),'GET')
++ assert(!req.headers().authorization && !req.headers().cookie && !req.headers().referer && !req.postData())
++}
++const foreground=async state=>page.evaluate(value=>{
++ window.notVisible=!value
++ document.dispatchEvent(new Event('visibilitychange'))
++ if(value)window.dispatchEvent(new Event('focus'))
++},state)
++const minute=async (count=1)=>page.evaluate(n=>{
++ window.timeLeap+=60000*n
++ for(const f of window.minuteChecks.values())f()
++},count)
++const probe=async f=>{
++ // A rejected response may have its body discarded by Chromium.
++ // Assert HTTP status and the actual fallback request instead of waiting for that body.
++ const [res]=await Promise.all([page.waitForResponse(r=>r.url().startsWith(pages+'?m=')),f()])
++ assert.equal(res.status(),hint===null?503:200)
++ await page.waitForTimeout(100)
++}
++try {
++ await page.addInitScript(()=>{
++  const now=Date.now,interval=window.setInterval,clear=window.clearInterval
++  window.minuteChecks=new Map()
++  window.timeLeap=0
++  Date.now=()=>now()+window.timeLeap
++  Object.defineProperty(document,'hidden',{configurable:true,get:()=>!!window.notVisible})
++  window.setInterval=(f,ms,...args)=>{
++   if(ms!==60000)return interval(f,ms,...args)
++   const id=interval(()=>{},ms)
++   window.minuteChecks.set(id,()=>f(...args))
++   return id
++  }
++  window.clearInterval=id=>{window.minuteChecks.delete(id);clear(id)}
++ })
++ await page.route(pages+'**',route=>{
++  const req=route.request()
++  checkReq(req)
++  const url=new URL(req.url())
++  assert.match(url.search,/^\?m=\d+$/)
++  hints.push(Number(url.searchParams.get('m')))
++  return route.fulfill({status:hint===null?503:200,body:hint??'',headers})
++ })
++ await page.route(endpoint,route=>{
++  checkReq(route.request())
++  api++
++  return route.fulfill({json:{tag_name:release,body:'test',draft:false,prerelease:false,assets:[{name:win,state:'uploaded',size:123,browser_download_url:assetUrl(release)}]},headers})
++ })
++ await page.reload({timeout:45000})
++ await tag.waitFor()
++ await page.waitForTimeout(800)
++ assert.equal(api,1)
++ const offset=hints.length
++ await probe(minute)
++ await probe(minute)
++ assert.equal(hints.length,offset+2)
++ assert(hints.at(-1)>hints.at(-2))
++ assert.equal(api,1)
++ await foreground(false)
++ hint=release=next
++ await minute()
++ await page.waitForTimeout(200)
++ assert.equal(hints.length,offset+2)
++ await probe(()=>foreground(true))
++ await page.getByText('新版本 '+next,{exact:true}).first().waitFor()
++ assert.equal(api,2)
++ assert.equal(hints.length,offset+3)
++ await probe(minute)
++ assert.equal(api,2)
++ await tag.click()
++ const dlg=page.getByRole('dialog').last()
++ assert.equal(await dlg.getByRole('link',{name:'下载 Windows 版'}).getAttribute('href'),assetUrl(next))
++ await page.keyboard.press('Escape')
++ hint='v9.0.0-rc.1'
++ await probe(minute)
++ assert.equal(api,2)
++ hint=null
++ const [fallback]=await Promise.all([page.waitForResponse(endpoint),probe(()=>minute(360))])
++ assert.equal(fallback.status(),200)
++ assert.equal(api,3)
++ assert.equal((await tag.innerText()).trim(),'新版本 '+next)
++ console.log('PASS minute poll, no tracking, hidden pause, foreground wake, static cache key, release verification, no duplicate GETs, fallback')
++}finally{await browser.close()}
+diff --git a/verification/routes.mjs b/verification/routes.mjs
+index 443e713424a69794d7c5c81633532678774e9af2..2df1f8330d473981a5fbc0f08ab369895a1f4ca4 100644
+--- a/verification/routes.mjs
++++ b/verification/routes.mjs
+@@ -31,6 +31,6 @@ try{
+  console.log("PASS regular audio switch")
+  await b("模型工作台").click()
+  await page.locator('.cw-panel').getByText('Google 音乐',{exact:true}).click()
+- assert.deepEqual(requests,['https://api.github.com/repos/cgerjimmy-design/cger-canvas/releases/latest'])
++ assert.deepEqual(requests.filter(url=>!/^https:\/\/cgerjimmy-design\.github\.io\/cger-canvas\/version\.txt\?m=\d+$/.test(url)),['https://api.github.com/repos/cgerjimmy-design/cger-canvas/releases/latest'])
+ }catch(e){console.log(e.stack.slice(0,490));await show();await page.screenshot({path:"routes-fail.png"});process.exitCode=1}
+ finally{await browser.close()}
+diff --git a/verification/run.sh b/verification/run.sh
+index faedcc477c24c0749c7be2ecd76f9816c4226c40..c9afc9c8b7a00177b57d0a8e542db1aa11c4eda8 100644
+--- a/verification/run.sh
++++ b/verification/run.sh
+@@ -3,6 +3,8 @@ cd "$(dirname "$0")/.."
+ pnpm install --frozen-lockfile
+ mkdir -p dist
+ pnpm --dir apps/web exec tsc --noEmit
++pnpm --dir packages/server exec tsc --noEmit
++pnpm --dir packages/server exec node --import tsx ../../verification/server-models.mjs
+ (
+   cd packages/workbench
+   pnpm exec node --experimental-webstorage --localstorage-file=../../dist/qa-local.sqlite --import ../../verification/host.mjs --import tsx --test --test-force-exit --test-skip-pattern="构建后的插件共享宿主" tests/*.test.ts
+@@ -18,7 +20,7 @@ node node_modules/playwright/cli.js install chromium
+ cp ../dist/release/CGER-Canvas.html local.html
+ node memory-bench.mjs
+ node memory-regression.mjs
+-for test in updates families cors share memory memory-nodes oss chat agent multi routes drama threads recall; do node "$test.mjs"; done
++for test in updates minute video-status local-originals families cors share memory memory-nodes oss chat agent multi routes drama threads recall; do node "$test.mjs"; done
+ cd ..
+ if [ "$RUNNER_OS" = Windows ]; then
+   node scripts/cger/prepare-runtime.mjs win
+diff --git a/verification/server-models.mjs b/verification/server-models.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6520975dceeda0f448fd50aba71be1df5d1f7c18
+--- /dev/null
++++ b/verification/server-models.mjs
+@@ -0,0 +1,29 @@
++import assert from 'node:assert/strict'
++import { EventEmitter } from 'node:events'
++import { mountModels } from '../packages/server/src/server/models.ts'
++
++const endpoints = {}
++const group = { id: 'test', apiKey: 'local-only', models: [{ name: 'chat', capability: 'text' }] }
++const store = { read: async () => ({ value: [{ baseUrl: 'https://example.invalid', groups: [group] }] }) }
++mountModels({ post: (url, handler) => { endpoints[url] = handler }, get() {}, put() {} }, store, {})
++const original = globalThis.fetch
++try {
++ for (const [protocol, optional, expected] of [
++  ['responses', {}, { authorization: 'Bearer local-only' }],
++  ['chat-completions', {'openai-beta':'assistants=v2'}, {authorization: 'Bearer local-only', 'openai-beta':'assistants=v2'}],
++  ['anthropic', {}, { 'x-api-key': 'local-only', 'anthropic-version': '2023-06-01' }],
++  ['anthropic', {'anthropic-version':'custom', 'anthropic-beta':'v'}, { 'x-api-key':'local-only', 'anthropic-version':'custom', 'anthropic-beta':'v' }],
++  ['gemini', {}, {'x-goog-api-key':'local-only'}],
++ ]) {
++  let captured
++  globalThis.fetch = async (_, options) => {
++   captured = Object.fromEntries(new Headers(options.headers))
++   return Response.json({ok:true})
++  }
++  const res = Object.assign(new EventEmitter(), {json(data){this.result=data}})
++  await endpoints['/api/models/agent']({body:{groupId:'test',model:'chat',protocol,stream:false,body:{},protocolHeaders:{...optional, Authorization:'unexpected'}}},res)
++  assert.equal(res.result.ok,true)
++  assert.deepEqual(captured, {'content-type':'application/json',...expected})
++ }
++ console.log('PASS five isolated header sets, no external requests')
++} finally {globalThis.fetch=original}
+diff --git a/verification/video-status.mjs b/verification/video-status.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..eecbba8e4f43ef4f6175d97abc19a875976edcbf
+--- /dev/null
++++ b/verification/video-status.mjs
+@@ -0,0 +1,65 @@
++import {page,browser} from './base.mjs'
++import assert from 'node:assert/strict'
++const headers={'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'GET,POST'}
++const model={id:'bd-seedance2.5',kind:'video',pricing:{currency:'CNY',call_disabled:false,groups:[{specifications:[{id:'720p',prices:[{meter:'videos',amount:'5'}]}]}]}}
++const id='job_'+'a'.repeat(32)
++let receipts=0,submission=''
++let posts=0,queries=0,open=0,peak=0
++const check=r=>r.headers().authorization==='Bearer test-cger-status'
++const btn=(s,loc=page)=>loc.getByRole('button',{name:s,exact:true}).first()
++try {
++ await page.route('https://**/*',async route=>{
++  const r=route.request(),path=new URL(r.url()).pathname
++  const reply=(json,status=200)=>route.fulfill({headers,json,status})
++  if(r.method()==='OPTIONS')return route.fulfill({status:204,headers})
++  if(path==='/v1/models')return reply({object:'list',data:[model]})
++  if(path==='/v1/models/'+model.id)return reply(model)
++  if(path==='/v1/balance')return reply({currency:'CNY',available_balance:'10'})
++  if(r.method()==='POST'&&path==='/v1/videos'){
++   assert(check(r))
++   assert(r.headers()['idempotency-key'])
++   posts++
++   if(posts===2){submission=r.headers()['idempotency-key'];return route.abort()}
++   return reply({id,status:'queued'})
++  }
++  if(r.method()==='GET'&&path==='/v1/video-receipts'){
++   assert(check(r))
++   assert.equal(r.headers()['idempotency-key'],submission)
++   if(++receipts===1)return route.abort()
++   return reply({status:'failed',error:{message:'原提交回执已核实 FIXTURE'}})
++  }
++  if(r.method()==='GET'&&path==='/v1/videos/'+id){
++   assert(check(r))
++   assert.equal(r.headers().accept,'application/json; cger-wait=2.5')
++   queries++;open++;peak=Math.max(peak,open)
++   try{
++    if(queries===123)return await reply({error:{message:'temporary'}},503)
++    if(queries===137)return await reply({status:'failed',error:{message:'模拟审核拒绝 FIXTURE'}})
++    return await reply({status:'processing'})
++   }finally{open--}
++  }
++  return route.abort()
++ })
++ await btn('API Key').click()
++ const key=page.locator('input[type=password]').first()
++ await key.fill('test-cger-status');await key.blur()
++ await page.getByText('可用余额 ¥10',{exact:false}).first().waitFor()
++ await page.getByText('已同步 1 个可用模型',{exact:true}).first().waitFor()
++ await page.keyboard.press('Escape')
++ await btn('新建画布').click()
++ await btn('视频').click()
++ const panel=page.locator('[data-node-panel]').first()
++ await panel.locator('[contenteditable=true],textarea').first().fill('镜头缓慢推进')
++ await page.evaluate(()=>{const f=window.setTimeout;window.setTimeout=(fn,t,...args)=>f(fn,t===2500?1:t,...args)})
++ await btn('生成',panel).click()
++ await page.locator('[data-node-id]').first().getByText(/模拟审核拒绝 FIXTURE/).first().waitFor({timeout:45000})
++ assert.equal(posts,1)
++ assert.equal(peak,1)
++ assert.equal(queries,137)
++ console.log('PASS 1 POST, 137 serial reads including transient 503, rejection shown')
++ await btn('重新生成',page.locator('[data-node-id]').first()).click()
++ await page.locator('[data-node-id]').first().getByText(/原提交回执已核实 FIXTURE/).first().waitFor()
++ assert.equal(posts,2)
++ assert.equal(receipts,2)
++ console.log('PASS POST reply and receipt lost, recovered via original receipt GET without duplicate order')
++}finally{await browser.close()}
