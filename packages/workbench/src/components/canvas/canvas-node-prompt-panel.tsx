@@ -29,7 +29,7 @@ import { type CanvasGenerationMode, type CanvasNodeData } from "@infinite-canvas
 import type { CanvasNodeContext, ReadonlyCanvasNode } from "@infinite-canvas/plugin-sdk";
 import { canvasApply, canvasFocusNode, nodeGenerate, nodeStop } from "@infinite-canvas/plugin-sdk/builtin";
 import { hostActions } from "@workbench/lib/canvas/host-actions";
-import { getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
+import { getPluginErrorMessage, PluginError } from "@infinite-canvas/shared/plugins";
 import { buildNodeMentionReferences } from "@workbench/lib/canvas/canvas-resource-references";
 import { applyNodeConfigPatch } from "@workbench/lib/canvas/canvas-node-factory";
 import { isNodeGenerationStopped } from "@workbench/lib/canvas/confirm-node-stop";
@@ -39,11 +39,12 @@ export type CanvasNodeGenerationMode = CanvasGenerationMode;
 
 type CanvasNodePromptPanelProps = {
     ctx: CanvasNodeContext;
+    generation: Pick<CanvasNodeContext, "scope" | "commands">;
     mode: CanvasNodeGenerationMode;
     onImageSettingsOpenChange?: (open: boolean) => void;
 };
 
-export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ ctx, generation, mode, onImageSettingsOpenChange }: CanvasNodePromptPanelProps) {
     const { node, isGenerating: isRunning } = ctx;
     const { nodes, connections } = useSyncExternalStore(ctx.subscribe, ctx.getSnapshot);
     const connectedNodes = ctx.getUpstream();
@@ -97,9 +98,12 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
     const submit = () => {
         if (music) { musicLink.current?.click(); return; }
         const text = prompt;
-        if ((!text && !canUseReferences) || isRunning) return;
-        void ctx.commands.execute(nodeGenerate, { nodeId: node.id, mode, prompt: text }, { scope: ctx.scope }).catch((error) => {
-            if (!isNodeGenerationStopped(error)) report(error);
+        if ((!text && !canUseReferences) || isRunning || ctx.scope.signal.aborted) return;
+        void generation.commands.execute(nodeGenerate, { nodeId: node.id, mode, prompt: text }, { scope: generation.scope }).catch((error) => {
+            if (ctx.scope.signal.aborted && error instanceof PluginError && error.code === "PLUGIN_INACTIVE") return;
+            if (!generation.scope.signal.aborted && !isNodeGenerationStopped(error)) {
+                toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error);
+            }
         });
     };
 

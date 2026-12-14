@@ -64,11 +64,14 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
                 await recover(current, model, run, id, fingerprint, video.source, submittedAt);
             };
             if (automatic) return await bind("receipt:" + run, node.metadata?.generationSubmittedAt);
+            const timeout = AbortSignal.timeout(20_000);
             const response = await fetch(cgerBase + "/videos?view=recent", {
-                headers: { Authorization: "Bearer " + call.apiKey.trim() }, signal: session.signal, redirect: "error", cache: "no-store", credentials: "omit",
-            });
-            if (!response.ok) throw new Error("未能读取原单，请检查网络和原 Key。未提交生成。");
-            const list = (await response.json()).data;
+                headers: { Authorization: "Bearer " + call.apiKey.trim() }, signal: AbortSignal.any([session.signal, timeout]), redirect: "error", cache: "no-store", credentials: "omit",
+            }).then(res => res.ok ? res.json() : null).catch(() => null);
+            session.signal.throwIfAborted();
+            if (timeout.aborted) throw new Error("查询原单超时，请点击「找回原单」重试。未提交生成。");
+            if (!response) throw new Error("未能读取原单，请检查网络和原 Key。未提交生成。");
+            const list = response.data;
             if (!Array.isArray(list)) throw new Error("暂时无法读取生成记录，请稍后再试。");
             const rows = list.filter((r: Row) => r.model === call.model && /^job_[0-9a-f]{32}$/.test(r.id));
             session.signal.throwIfAborted();
@@ -82,7 +85,7 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
     }, [session, find]);
     const dialog = choice && <CanvasDialog open title="找回原单" width={540} onClose={() => setChoice(null)}>
         <p className="mb-3 text-sm">当前 Key · {choice.title} · 近 48 小时</p>
-        <p className="mb-3 text-xs text-muted-foreground">按北京时间和任务号核对。选中后只查原任务，结果会回到当前节点，不会重复扣费。</p>
+        <p className="mb-3 text-xs text-muted-foreground">按本地时间和任务号核对。选中后只查原任务，结果会回到当前节点，不会重复扣费。</p>
         <div className="thin-scrollbar max-h-[52vh] overflow-y-auto">
             {choice.rows.length === 0 && <p className="py-4 text-sm">未找到同模型记录，请检查原 Key、提交时间和线路。</p>}
             {choice.rows.map(r => <div key={r.id} className="flex items-center justify-between gap-3 border-t py-3 text-sm">

@@ -175,7 +175,7 @@ async function codexCatalog() {
     });
 
     try {
-        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.4" } });
+        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.5" } });
         send({ method: "initialized", params: {} });
         const { account } = await rpc("account/read", { refreshToken: false });
         if (!account) refuse("未登录 Codex。请在官方桌面版用 ChatGPT 登录。" + (windows ? "使用 WSL 时还需在 Windows 端登录。" : ""));
@@ -391,7 +391,7 @@ async function miniCatalog() {
     const call = (id, method, params) => proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
     proc.once("error", () => lines.close());
     try {
-        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.4" } });
+        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.5" } });
         for await (const line of lines) {
             if (!line.startsWith("{")) continue;
             const res = JSON.parse(line);

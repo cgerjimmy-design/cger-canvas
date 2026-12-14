@@ -5,7 +5,7 @@ import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-executi
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 
-type RequestOptions = { onResponse?: (data: unknown) => void; signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void };
+type RequestOptions = { cgerQuery?: boolean; onResponse?: (data: unknown) => void; signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void };
 
 export type PluginHttpOptions = {
     headers?: Record<string, string>;
@@ -22,6 +22,7 @@ export type PluginHttp = {
 export type PluginPollOptions = { intervalMs?: number; timeoutMs?: number };
 
 export type ScriptArgs = {
+    cgerQuery?: boolean;
     onResponse?: (data: unknown) => void;
     capability: ModelCapability;
     script: string;
@@ -147,15 +148,28 @@ function pluginUrl(config: ModelExecutionConfig, path: string, host: ScriptHost)
 function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, options?: RequestOptions): PluginHttp {
     const run = async (method: "get" | "post", path: string, body: unknown, opts?: PluginHttpOptions) => {
         const isForm = typeof FormData !== "undefined" && body instanceof FormData;
+        // Saved video scripts also pass through here. Never time out or replay a submission.
+        const check = options?.cgerQuery && method === "get";
         const response = await traceRequest({
             method,
+            timeout: check ? 20_000 : undefined,
             url: pluginUrl(config, path, host),
             data: method === "post" ? body : undefined,
             params: opts?.params,
             headers: pluginHeaders({ Authorization: `Bearer ${config.apiKey}`, ...opts?.headers }, method === "post" && !isForm && body !== undefined),
             responseType: opts?.responseType === "blob" ? "arraybuffer" : opts?.responseType || "json",
             signal: options?.signal,
-        }, options?.onUpstream);
+        }, options?.onUpstream).catch((error: unknown) => {
+            options?.signal?.throwIfAborted();
+            if (check && axios.isAxiosError(error) && error.response?.data?.status !== "failed") {
+                const status = error.response?.status;
+                if (status && [408, 429, 500, 502, 503, 504].includes(status) && error.response?.data?.error?.code !== "invalid_api_key")
+                    throw new ModelExecutionError("MODEL_BUSY");
+                if (!status && ["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT", "ECONNRESET"].includes(error.code ?? ""))
+                    throw new ModelExecutionError("MODEL_NETWORK");
+            }
+            throw error;
+        });
         options?.onResponse?.(response.data);
         if (response.data?.error) throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
         return opts?.responseType === "blob" && !(response.data instanceof Blob) ? new Blob([response.data], { type: response.headers["content-type"] as string }) : response.data;
@@ -274,7 +288,7 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
         taskId: args.taskId,
         signal,
         utils: {
-            http: createPluginHttp(config, host, { signal, onUpstream: args.onUpstream, onResponse: args.onResponse }),
+            http: createPluginHttp(config, host, { signal, cgerQuery: args.cgerQuery, onUpstream: args.onUpstream, onResponse: args.onResponse }),
             request: createPluginRequest(config, host, { signal, onUpstream: args.onUpstream, onResponse: args.onResponse }),
             stream: (options: ScriptStreamOptions, onEvent: (event: Record<string, unknown>) => void) => streamModelEvents(config, host, options, onEvent, { signal, onUpstream: args.onUpstream }),
             onDelta: args.onDelta,

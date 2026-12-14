@@ -27,7 +27,7 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file", sig
     signal?.throwIfAborted();
     if (!existingKey) await store.setItem(storageKey, blob);
     // 视频封面与图片缩略图同库同键保存，播放器未加载视频时直接展示。
-    if (poster) await storage.previews.setItem(storageKey, poster).catch((error) => console.error("[media] poster", error));
+    if (poster) void storage.previews.setItem(storageKey, poster).catch((error) => console.error("[media] poster", error));
     return { storageKey, bytes: blob.size, mimeType: blob.type || "application/octet-stream", ...meta };
 }
 
@@ -45,7 +45,41 @@ async function readMediaInfo(blob: Blob, signal?: AbortSignal): Promise<Pick<Upl
     finally { URL.revokeObjectURL(url); }
 }
 
-export async function readMediaBlob(storageKey: string | undefined, url: string | undefined, options?: { signal?: AbortSignal }): Promise<Blob> {
+// Bound silence, not total transfer time. Keep the stream in the browser's blob store.
+async function downloadWithProgress(url: string, idleMs: number, signal?: AbortSignal) {
+    const timeout = new AbortController();
+    const running = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
+    let timer: ReturnType<typeof setTimeout>;
+    const reset = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => timeout.abort(new DOMException("Download stalled", "TimeoutError")), idleMs);
+    };
+    reset();
+    try {
+        const response = await fetch(url, { signal: running, cache: "no-store" });
+        if (!response.ok || !response.body) {
+            timeout.abort();
+            if ([400, 405, 422].includes(response.status)) throw new PluginError("PLUGIN_OPERATION_FAILED");
+            throw new TypeError("Video unavailable");
+        }
+        const range = response.headers.get("content-range");
+        const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+                if (chunk.byteLength) reset();
+                controller.enqueue(chunk);
+            },
+        }), { signal: running });
+        const blob = await new Response(stream, { headers: response.headers }).blob();
+        running.throwIfAborted();
+        if (response.status === 206 && range !== "bytes 0-" + (blob.size - 1) + "/" + blob.size)
+            throw new TypeError("Incomplete video");
+        return blob;
+    } finally {
+        clearTimeout(timer!);
+    }
+}
+
+export async function readMediaBlob(storageKey: string | undefined, url: string | undefined, options?: { signal?: AbortSignal; idleMs?: number }): Promise<Blob> {
     const signal = options?.signal;
     signal?.throwIfAborted();
     try {
@@ -55,6 +89,7 @@ export async function readMediaBlob(storageKey: string | undefined, url: string 
             return blob;
         }
         if (!url) throw new PluginError("PLUGIN_NOT_FOUND");
+        if (options?.idleMs) return await downloadWithProgress(network.url(url), options.idleMs, signal);
         const response = await fetch(network.url(url), { signal });
         signal?.throwIfAborted();
         if (!response.ok) throw new PluginError("PLUGIN_OPERATION_FAILED");
@@ -66,7 +101,11 @@ function readVideoMeta(url: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
     return new Promise<{ width: number; height: number; durationMs?: number; poster?: Blob }>((resolve, reject) => {
         const video = document.createElement("video");
+        let settled = false;
+        const timer = setTimeout(() => done(), 10_000);
         const clear = () => {
+            settled = true;
+            clearTimeout(timer);
             signal?.removeEventListener("abort", abort);
             video.onloadedmetadata = video.onseeked = video.onerror = null;
             video.removeAttribute("src");
@@ -74,6 +113,7 @@ function readVideoMeta(url: string, signal?: AbortSignal) {
         };
         const abort = () => { clear(); reject(signal!.reason); };
         const done = (poster?: Blob) => {
+            if (settled) return;
             const meta = { width: video.videoWidth || 1280, height: video.videoHeight || 720, durationMs: Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : undefined };
             clear();
             resolve({ ...meta, poster });
@@ -105,7 +145,9 @@ function readAudioMeta(url: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
     return new Promise<{ durationMs?: number }>((resolve, reject) => {
         const audio = document.createElement("audio");
+        const timer = setTimeout(() => done(), 10_000);
         const clear = () => {
+            clearTimeout(timer);
             signal?.removeEventListener("abort", abort);
             audio.onloadedmetadata = audio.onerror = null;
             audio.removeAttribute("src");

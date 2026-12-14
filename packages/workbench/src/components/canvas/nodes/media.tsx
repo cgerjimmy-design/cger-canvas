@@ -1,4 +1,4 @@
-import { missingOrder } from "@workbench/lib/canvas/canvas-generation-helpers";
+import { missingOrder, pendingVideoDownload } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { useVideoProgress, videoProgressKey } from "@workbench/stores/canvas/use-video-progress";
 import { toast } from "sonner";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
@@ -57,7 +57,7 @@ export function MediaContent({ ctx }: CanvasNodeContentProps) {
                 onMouseDown={(event) => event.stopPropagation()}
             >
                 <RefreshCw className="size-3.5" />
-                {missingOrder(node) ? "找回原单" : paused ? "恢复查询" : node.metadata.webVideoTask || node.metadata.tasks?.length ? "查询原任务" : video ? "重新生成" : "重试"}
+                {pendingVideoDownload(node) ? "继续下载" : missingOrder(node) ? "找回原单" : paused ? "恢复查询" : node.metadata.webVideoTask || node.metadata.tasks?.length ? "查询原任务" : video ? "重新生成" : "重试"}
             </button>
         </div>
     );

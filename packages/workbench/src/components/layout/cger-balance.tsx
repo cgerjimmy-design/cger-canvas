@@ -35,7 +35,7 @@ export function CgerBalance({ group }: { group: ModelGroup }) {
             if ((event as CustomEvent).detail === group.id) refresh(v => v + 1);
         };
         window.addEventListener("cger:balance", update, { signal });
-        if (key) void loadBalance(key, signal).then(
+        if (key) void loadBalance(key, AbortSignal.any([signal, AbortSignal.timeout(20_000)])).then(
             value => { if (!signal.aborted) setResult(value); },
             () => { if (!signal.aborted) setResult("余额查询失败，点击重试"); },
         );

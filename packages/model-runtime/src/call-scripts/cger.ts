@@ -42,7 +42,12 @@ const id = state.id;
 while (id && ["queued", "processing"].includes(state.status)) {
     if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
     await utils.sleep((Number(state.poll_after) || 5) * 1000);
-    state = await utils.http.get("/images/" + encodeURIComponent(id));
+    try {
+        state = await utils.http.get("/images/" + encodeURIComponent(id));
+    } catch (error) {
+        if (!["MODEL_BUSY", "MODEL_NETWORK"].includes(error?.code)) throw error;
+        // Keep the accepted order and wait for its next scheduled check.
+    }
 }
 if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
 if (state.error || state.status === "failed") throw new Error("image request failed", { cause: { data: state } });

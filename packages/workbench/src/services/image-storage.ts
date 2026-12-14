@@ -65,7 +65,8 @@ export async function uploadImage(input: string | Blob, options?: ImageReadOptio
 export async function saveImageBlob(blob: Blob) {
     const storageKey = `image:${nanoid()}`;
     await storage.images.setItem(storageKey, blob);
-    await createImageThumbnail(blob).then((thumbnail) => thumbnail && storage.previews.setItem(storageKey, thumbnail)).catch((error) => console.error("[images] thumbnail", error));
+    // A thumbnail is a cache. The saved original is enough to commit the node.
+    void preparePreview(storageKey, blob);
     return storageKey;
 }
 
@@ -172,18 +173,39 @@ export function readImagePreview(storageKey: string) {
     return storage.previews.getItem<Blob>(storageKey);
 }
 
-/** 读取缩略图；缺失时用原图补建一次，别处导入的图片也能显示。 */
+const building = new Map<string, Promise<Blob | undefined>>();
+
+function preparePreview(key: string, original?: Blob) {
+    const inFlight = building.get(key);
+    if (inFlight) return inFlight;
+    const build = async () => {
+        if (!original) {
+            const saved = await storage.previews.getItem<Blob>(key).catch(() => null);
+            if (saved) return saved;
+            original = await storage.images.getItem<Blob>(key) ?? undefined;
+        }
+        if (!original) return undefined;
+        const thumbnail = await createImageThumbnail(original);
+        if (thumbnail) void storage.previews.setItem(key, thumbnail).catch(error => console.error("[images] thumbnail", error));
+        return thumbnail;
+    };
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), IMAGE_DECODE_TIMEOUT_MS); });
+    const pending = Promise.race([build(), deadline]).catch(() => undefined).finally(() => {
+        clearTimeout(timer);
+        building.delete(key);
+    });
+    building.set(key, pending);
+    return pending;
+}
+
+/** 预览无法创建时直接读原件，原图不会作为缩略图再次写入磁盘。 */
 export async function loadImagePreview(storageKey?: string) {
     if (!storageKey) return undefined;
     const cached = previewUrls.get(storageKey);
     if (cached) return cached;
-    let preview = await storage.previews.getItem<Blob>(storageKey);
-    if (!preview) {
-        const original = await storage.images.getItem<Blob>(storageKey);
-        preview = original && await createImageThumbnail(original).catch(() => undefined) || null;
-        if (!preview) return undefined;
-        await storage.previews.setItem(storageKey, preview);
-    }
+    const preview = await preparePreview(storageKey) ?? await storage.images.getItem<Blob>(storageKey).catch(() => null);
+    if (!preview) return undefined;
     const url = previewUrls.get(storageKey) ?? URL.createObjectURL(preview);
     previewUrls.set(storageKey, url);
     previewRevision += 1;

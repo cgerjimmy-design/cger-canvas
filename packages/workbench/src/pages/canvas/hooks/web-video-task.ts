@@ -1,9 +1,9 @@
 import { isWebVideoTaskOwner, sameCanvasVideoRun, type CanvasDocument, type CanvasWebVideoTask } from "@infinite-canvas/shared/canvas/schema/canvas";
-import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
+import { ModelExecutionError, videoStorageFull } from "@infinite-canvas/shared/model-http";
 import { sha256 } from "@infinite-canvas/shared/utils/sha256";
 import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
 import { models } from "@workbench/services/api/models/runtime";
-import { resolveGeneratedVideo, videoChannelFingerprint, waitForVideoGenerationTask } from "@workbench/services/api/video";
+import { receiveVideo, videoChannelFingerprint, waitForVideoGenerationTask } from "@workbench/services/api/video";
 import { trackVideo } from "@workbench/stores/canvas/use-video-progress";
 import type { UploadedFile } from "@workbench/services/file-storage";
 import { storage } from "@workbench/services/storage/runtime";
@@ -103,7 +103,7 @@ export async function readWebVideoTaskResult(session: CanvasSession, binding: Ca
         observing.throwIfAborted();
         if (!original) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_UNVERIFIED");
         await callScriptsReady;
-        const result = await waitForVideoGenerationTask(async () => {
+        const query = () => waitForVideoGenerationTask(async () => {
             await channelWrites.flush();
             const config = getConfig();
             if (await videoChannelFingerprint(config, model, runId) !== original) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
@@ -114,11 +114,15 @@ export async function readWebVideoTaskResult(session: CanvasSession, binding: Ca
             onWaiting: scriptId === "cger-video" && typeof window !== "undefined" ? (refresh, interrupted, review) =>
                 progress.show(interrupted ? "连接中断 · 等待查询原任务" : review ? "待核对 · 每分钟只查原单，请勿重复提交" : "生成中", refresh) : undefined,
         });
+        const source = await receiveVideo(query, observing, progress.show, scriptId === "cger-video");
         observing.throwIfAborted();
-        const source = await resolveGeneratedVideo(result, observing, progress.show, true);
         await session.commitMediaResult(source, observing, apply, { onAccepted: () => { accepted = true; options?.onAccepted?.(); } });
     } catch (error) {
-        if (!accepted) observing.throwIfAborted();
+        if (!accepted) {
+            observing.throwIfAborted();
+            if (error instanceof Error && error.name === "QuotaExceededError")
+                throw new ModelExecutionError("MODEL_RESULT_MISSING", videoStorageFull);
+        }
         throw error;
     } finally {
         progress.clear();

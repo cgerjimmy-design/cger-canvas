@@ -1,6 +1,6 @@
 import type { CatalogLabel } from "@workbench/lib/cger-catalog";
 import { nanoid } from "nanoid";
-import { videoQueryDelay, videoQueryLimit, modelAssetUrl, type ModelAsset, ModelExecutionError } from "@infinite-canvas/shared/model-http";
+import { videoDownloadPending, videoQueryDelay, videoQueryLimit, modelAssetUrl, type ModelAsset, ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { modelConnectionFingerprint } from "@infinite-canvas/shared/channels";
 
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio } from "@workbench/lib/media-size";
@@ -15,7 +15,12 @@ import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
 type VideoMediaOptions = ModelRequestOptions & { videos?: ReferenceVideo[]; audios?: ReferenceAudio[] };
 
 export async function requestVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: VideoMediaOptions): Promise<VideoGenerationResult> {
-    return waitForVideoGenerationTask(config, await createVideoGenerationTask(config, prompt, references, options), options);
+    const task = await createVideoGenerationTask(config, prompt, references, options);
+    const query = () => waitForVideoGenerationTask(config, task, options);
+    if (task.scriptId !== "cger-video" || models.tasks || task.result || !options?.signal) return query();
+    const source = await receiveVideo(query, options.signal, () => {}, true);
+    if ("external" in source) return { url: source.external.url };
+    return typeof source.input === "string" ? { url: source.input } : { blob: source.input };
 }
 
 // 每笔任务的随机标识参与摘要，待查记录不保存渠道凭据。
@@ -109,19 +114,50 @@ export async function storeGeneratedVideo(result: VideoGenerationResult, signal?
     return "external" in source ? source.external : uploadMediaFile(source.input, "video", signal);
 }
 
-export async function resolveGeneratedVideo(result: VideoGenerationResult, signal?: AbortSignal, show?: (label: string) => void, requireLocal = false): Promise<{ input: string | Blob } | { external: UploadedFile & { url: string } }> {
+class InterruptedDownload extends ModelExecutionError {
+    constructor() { super("MODEL_RESULT_MISSING", videoDownloadPending); }
+}
+
+// Repeat only the original, ownership-checked query and transfer. Never retry the commit or POST.
+export async function receiveVideo(query: () => Promise<VideoGenerationResult>, signal: AbortSignal,
+    show: (label: string, refresh?: (() => void) | null) => void, cger: boolean) {
+    for (let retries = 0; ; retries++) {
+        signal.throwIfAborted();
+        const result = await query();
+        try {
+            return await resolveGeneratedVideo(result, signal, show, true, cger);
+        } catch (error) {
+            signal.throwIfAborted();
+            if (!(error instanceof InterruptedDownload) || retries >= 3) throw error;
+            await delay(2500, signal, refresh => show("已生成 · 正在补下载 " + (retries + 1) + "/3", refresh));
+        }
+    }
+}
+
+export async function resolveGeneratedVideo(result: VideoGenerationResult, signal?: AbortSignal, show?: (label: string) => void, requireLocal = false, cger = false): Promise<{ input: string | Blob } | { external: UploadedFile & { url: string } }> {
     signal?.throwIfAborted();
     if (result.blob) return { input: result.blob };
     if (result.url) {
         if (!/^https?:\/\//i.test(result.url) || !URL.canParse(result.url)) return { input: result.url };
         try {
             show?.("已生成 · 正在下载");
-            const input = await readMediaBlob(undefined, result.url, { signal });
-            if (!input.size || /^(text\/|application\/(json|xml))/i.test(input.type)) throw new Error("EMPTY_VIDEO");
+            const input = await readMediaBlob(undefined, result.url, { signal, idleMs: cger ? 40_000 : undefined });
+            if (!input.size || /^(text\/|application\/(json|xml))/i.test(input.type)) throw new TypeError("EMPTY_VIDEO");
+            // Expired links can return a login page or a JSON error under a video MIME type.
+            if (cger) {
+                const prefix = await input.slice(0, 80).text();
+                if (/^\s*(?:[<{\[]|AccessDenied|Forbidden|Bad Gateway|Unauthorized)/i.test(prefix))
+                    throw new TypeError("Invalid video response");
+                signal?.throwIfAborted();
+            }
             show?.("已生成 · 正在保存");
             return { input };
         } catch (error) {
             signal?.throwIfAborted();
+            if (cger) {
+                if (error instanceof TypeError || error instanceof DOMException) throw new InterruptedDownload();
+                throw new ModelExecutionError("MODEL_RESULT_MISSING", videoDownloadPending);
+            }
             if (requireLocal || !(error instanceof TypeError)) throw new ModelExecutionError("MODEL_RESULT_MISSING", "视频已生成，但下载未完成。请查询原任务补存，勿重新生成。");
             show?.("已生成 · 正在保存链接");
             return { external: { url: result.url, bytes: 0, mimeType: result.mimeType || "video/mp4" } };
@@ -165,10 +201,11 @@ function delay(ms: number, signal?: AbortSignal, onWaiting?: VideoPollOptions["o
     return new Promise<void>((resolve, reject) => {
         signal?.throwIfAborted();
         const offline = () => !!onWaiting && navigator.onLine === false;
-        const timer = offline() ? undefined : setTimeout(finish, ms);
+        // navigator.onLine is a hint. A missed online event must not park the order forever.
+        const timer = setTimeout(finish, ms);
         let settled = false;
         function resume() {
-            if (document.visibilityState === "visible" && !offline()) finish();
+            if (document.visibilityState === "visible") finish();
         }
         function finish() {
             if (settled) return;

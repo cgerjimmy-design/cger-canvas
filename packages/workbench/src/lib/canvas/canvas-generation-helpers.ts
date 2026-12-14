@@ -1,6 +1,6 @@
 import { defaultConfig, resolveModelForCapability, type AiConfig } from "@workbench/stores/use-config-store";
 import { PluginError } from "@infinite-canvas/shared/plugins";
-import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
+import { ModelExecutionError, videoDownloadPending, videoStorageFull } from "@infinite-canvas/shared/model-http";
 
 import { canvasMediaReferences } from "@workbench/lib/canvas/canvas-node-factory";
 import { hasNodeMedia } from "@workbench/lib/media-source";
@@ -75,7 +75,13 @@ export function hasResumableVideoTask(projectId: string, node: ReadonlyCanvasNod
     return !localMode && !!task && !task.paused && isWebVideoTaskOwner(projectId, node, task);
 }
 
+export function pendingVideoDownload(node: ReadonlyCanvasNode) {
+    const m = node.metadata;
+    return !!m?.webVideoTask && m.status === "error" && (m.errorDetails === videoDownloadPending || m.errorDetails === videoStorageFull || !!m.errorDetails?.includes("视频已生成，但下载未完成"));
+}
+
 export function missingOrder(node: ReadonlyCanvasNode) {
+    if (pendingVideoDownload(node)) return false;
     const m = node.metadata;
     return node.type === "video" && m?.status === "error" && (!m.webVideoTask || m.webVideoTask.id.startsWith("receipt:")) && !m.tasks?.length &&
         (m.webVideoTask?.id.startsWith("receipt:") || typeof m.cgerRecoveryId === "string" || /未取得视频任务编号|请先到 CGER 核对订单状态|CGER 视频订单待核对/.test(m.errorDetails ?? ""));
@@ -93,15 +99,17 @@ export function resetWebVideoSubmission(node: CanvasNodeData): CanvasNodeData {
     return { ...node, metadata };
 }
 
-export function resetInterruptedGeneration(nodes: CanvasNodeData[], projectId: string, localMode: boolean) {
+export function resetInterruptedGeneration(nodes: CanvasNodeData[], projectId: string, localMode: boolean, running?: ReadonlySet<string>) {
+    const interrupted = running ? "生成跟踪已中断，请核对原任务后再操作。" : "页面刷新后生成已中断，请重新生成。";
     const current = nodes.map((original) => {
+        if (running?.has(original.id)) return original;
         const node = resetWebVideoSubmission(original);
         const tasks = node.metadata?.tasks;
         if (!tasks?.length) return node;
         const owned = tasks.filter((task) => localMode && isCanvasTaskBinding(projectId, node, task));
         return owned.length === tasks.length ? node : { ...node, metadata: { ...node.metadata, tasks: owned } };
     });
-    const activeNodes = new Set<string>();
+    const activeNodes = new Set<string>(running);
     for (const node of current) {
         for (const binding of node.metadata?.tasks ?? []) {
             activeNodes.add(node.id);
@@ -120,9 +128,9 @@ export function resetInterruptedGeneration(nodes: CanvasNodeData[], projectId: s
             ...node, metadata: {
                 ...node.metadata,
                 status: hasResult ? "success" : "error",
-                errorDetails: hasResult ? undefined : "页面刷新后生成已中断，请重新生成。",
-                images: node.metadata.images?.map((image) => (image.status === "loading" ? { ...image, status: "error" as const, errorDetails: "页面刷新后生成已中断，请重新生成。" } : image)),
-                texts: node.metadata.texts?.map((text) => (text.status === "loading" ? { ...text, status: "error" as const, errorDetails: "页面刷新后生成已中断，请重新生成。" } : text)),
+                errorDetails: hasResult ? undefined : interrupted,
+                images: node.metadata.images?.map((image) => (image.status === "loading" ? { ...image, status: "error" as const, errorDetails: interrupted } : image)),
+                texts: node.metadata.texts?.map((text) => (text.status === "loading" ? { ...text, status: "error" as const, errorDetails: interrupted } : text)),
             },
         };
     });

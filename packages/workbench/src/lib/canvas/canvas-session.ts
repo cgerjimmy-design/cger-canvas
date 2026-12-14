@@ -24,6 +24,9 @@ export class CanvasSession implements PublicCanvasSession {
     private controller = new AbortController();
     private document: CanvasGraph;
     private snapshot: CanvasSessionSnapshot;
+    // A result is not a user edit. Follow only the exact immutable metadata
+    // shared with a pending snapshot, never a reused node id or an earlier run.
+    private generationResults = new WeakMap<object, { latest: CanvasGraph["nodes"][number] }>();
     private history = readonlySnapshot<History>({ past: [], future: [] }) as History;
     private listeners = new Set<() => void>();
     private events = new Map<keyof CanvasSessionEvents, Set<(payload: never) => void | Promise<void>>>();
@@ -124,8 +127,22 @@ export class CanvasSession implements PublicCanvasSession {
         const viewport = candidateViewport.x === before.viewport.x && candidateViewport.y === before.viewport.y && candidateViewport.k === before.viewport.k ? before.viewport : candidateViewport;
         if (!changed && selection === before.selection && viewport === before.viewport) return before;
         const source = readonlySnapshot({ ...options.source });
-        const nextHistory = changed ? { past: history ? [...this.history.past.slice(-49), this.document] : this.history.past, future: [] } : this.history;
+        const generation = !history && source.kind === "system" && (source.id === "generation" || source.id === "web-video-task");
+        const nextHistory = changed ? { past: history ? [...this.history.past.slice(-49), this.document] : this.history.past, future: generation ? this.history.future : [] } : this.history;
         const document = readonlySnapshot(graph) as CanvasGraph;
+        if (changed && generation) {
+            const previous = new Map(this.document.nodes.map(node => [node.id, node]));
+            for (const node of document.nodes) {
+                const old = previous.get(node.id);
+                const metadata = old?.metadata;
+                if (!old || old.type !== node.type || !metadata || !node.metadata || metadata === node.metadata ||
+                    !(metadata.status === "loading" || metadata.webVideoTask || metadata.webVideoSubmissionId)) continue;
+                const record = this.generationResults.get(metadata) ?? { latest: old };
+                record.latest = node;
+                this.generationResults.set(metadata, record);
+                this.generationResults.set(node.metadata, record);
+            }
+        }
         const snapshot = readonlySnapshot({ ...visualGraph, projectId: this.projectId, revision: before.revision + Number(changed), selection, viewport, canUndo: nextHistory.past.length > 0, canRedo: nextHistory.future.length > 0 }) as CanvasSessionSnapshot;
         if (changed) this.preview = undefined;
         this.document = document;
@@ -208,7 +225,13 @@ export class CanvasSession implements PublicCanvasSession {
         this.assertActive();
         const historyGraph = this.history[direction].at(-1);
         if (!historyGraph) return this.snapshot;
-        const target = readonlySnapshot(historyGraph) as CanvasGraph;
+        const nodes = historyGraph.nodes.map(node => {
+            const latest = node.metadata && this.generationResults.get(node.metadata)?.latest;
+            if (!latest || latest.id !== node.id || latest.type !== node.type || latest.metadata === node.metadata) return node;
+            // Keep the layout from this history step, including moves and resizes.
+            return { ...node, metadata: latest.metadata };
+        });
+        const target = readonlySnapshot({ ...historyGraph, nodes }) as CanvasGraph;
         const next = direction === "past" ? { past: this.history.past.slice(0, -1), future: [...this.history.future, this.document] } : { past: [...this.history.past.slice(-49), this.document], future: this.history.future.slice(0, -1) };
         this.history = next;
         const before = this.snapshot;

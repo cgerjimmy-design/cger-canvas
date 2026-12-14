@@ -57,6 +57,9 @@ export class ModelExecutionError extends Error {
     constructor(public code: ModelErrorCode, public detail?: string) { super(detail ?? modelErrorMessages[code]); }
 }
 
+export const videoStorageFull = "视频已生成，本机存储空间不足。请腾出空间后点击「继续下载」，不会重新下单。";
+export const videoDownloadPending = "视频已生成，暂未保存到本机。请点「继续下载」，不会重新下单。";
+
 // CGER 的原单持续跟进到终态。其他渠道保留原有查询次数。
 export function videoQueryLimit(scriptId?: string) {
     return scriptId === "cger-video" ? Infinity : 120;

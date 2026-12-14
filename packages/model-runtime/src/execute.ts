@@ -88,6 +88,9 @@ export async function executeModel<A extends ModelAction>(run: ModelRun & { acti
             ...inputs,
             capability,
             script: run.call.script,
+            // A lost POST response can cause a receipt GET before regular polling starts.
+            cgerQuery: (capability === "video" && run.call.scriptId === "cger-video") ||
+                (action === "image" && run.call.scriptId === "cger-image"),
             config: run.config,
             prompt: run.prompt,
             options: run.options,

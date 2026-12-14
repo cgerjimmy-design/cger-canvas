@@ -121,6 +121,7 @@ export const pluginErrorMessages = {
     CANVAS_MUSIC_FILE: "请选择一首下载好的 MP3，或含有音轨的 MP4。无法读取时，请在 Gemini 选择「仅音频」重新下载。",
     CANVAS_MUSIC_CHANGED: "音乐节点已改变，文件没有写入。请确认目标节点后再导入。",
     CGER_INSUFFICIENT_BALANCE: "CGER 可用余额不足，未提交生成。请检查账户余额和当前 Key 的限额。",
+    CGER_BALANCE_TIMEOUT: "余额查询超时，未提交生成。请检查网络后重试。",
     CGER_BALANCE_PENDING: "正在核对本次生成的余额，请勿重复提交。",
     CANVAS_MUSIC_MANUAL: "这个节点使用 Google 音乐。请打开节点，点击「复制并打开 Google 音乐」，在 Gemini 确认生成。",
     CANVAS_REFERENCE_MISSING: "引用的素材未连接或已失效，请重新连接，或用 @ 重新选择。",

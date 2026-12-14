@@ -29,6 +29,27 @@ async function fixture() {
     return { session, scope, store };
 }
 
+test("撤销其他节点不丢异步结果，重做保留结果，撤销生成自身回到原稿", async t => {
+    const { session } = await fixture();
+    t.after(async () => { setPluginCanvas(null); await session.close(); });
+    const ui = { kind: "ui" as const };
+    session.transact([{ type: "update_node", id: "one", metadata: { status: "loading", content: "pending" } }], { source: ui });
+    session.transact([{ type: "add_node", node: node("two") }], { source: ui });
+    session.transact([{ type: "add_node", node: node("three") }], { source: ui });
+    session.undo(ui);
+    const finish = (content: string, status: "loading" | "success") => session.updateDocument(graph => ({
+        ...graph, nodes: graph.nodes.map(n => n.id === "one" ? { ...n, metadata: { status, content } } : n),
+    }), { source: { kind: "system", id: "generation" }, history: false });
+    finish("partial", "loading");
+    finish("ready", "success");
+    assert.equal(session.redo(ui).nodes.length, 3);
+    assert.equal(session.getSnapshot().nodes[0].metadata?.content, "ready");
+    session.undo(ui);
+    assert.equal(session.undo(ui).nodes[0].metadata?.content, "ready");
+    assert.equal(session.undo(ui).nodes[0].metadata?.content, undefined);
+    assert.equal(session.redo(ui).nodes[0].metadata?.content, "ready");
+});
+
 async function activate(source: string, commandId?: string) {
     const pkg: PluginPackage = { name: "canvas-plugin-command-fixture", version: "1.0.0", infiniteCanvas: {
         id: "command-fixture", name: "命令测试", client: "client.js",

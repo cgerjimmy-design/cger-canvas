@@ -32,7 +32,7 @@ import { trackVideo } from "@workbench/stores/canvas/use-video-progress";
 import { getDataUrlByteSize } from "@workbench/lib/image-utils";
 import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
 import { audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@workbench/lib/canvas/canvas-node-factory";
-import { missingOrder, buildGenerationConfig, generationReferences, getGenerationCount, hasResumableVideoTask, isGenerationCanceled, resetWebVideoSubmission, resolveMetadataReferences, sourceNodeReferenceImages } from "@workbench/lib/canvas/canvas-generation-helpers";
+import { missingOrder, buildGenerationConfig, generationReferences, getGenerationCount, hasResumableVideoTask, isGenerationCanceled, resetInterruptedGeneration, resetWebVideoSubmission, resolveMetadataReferences, sourceNodeReferenceImages } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { buildNodeGenerationContext, buildNodeResponseMessages } from "@workbench/components/canvas/canvas-node-generation";
 import type { CanvasNodeGenerationMode } from "@workbench/components/canvas/canvas-node-prompt-panel";
 import type { ReferenceVideo, ReferenceAudio } from "@workbench/types/media";
@@ -147,9 +147,21 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
     }), [session]);
     useEffect(() => session.on("document.committed", (event) => {
         if (event.operation === "transact" && !event.removedNodeIds?.length) return;
+        if (event.operation === "undo" || event.operation === "redo") {
+            // History keeps references to unchanged node data. An edit elsewhere
+            // must not interrupt a POST, discard a pending receipt or drop an image.
+            const before = session.getHistory()[event.operation === "undo" ? "future" : "past"].at(-1);
+            const previous = new Map(before?.nodes.map(node => [node.id, node]));
+            const current = new Map(session.getSnapshot().nodes.map(node => [node.id, node]));
+            for (const request of generationRequestsRef.current.values()) {
+                const was = previous.get(request.targetNodeId);
+                const now = current.get(request.targetNodeId);
+                if (!was || !now || was.type !== now.type || was.metadata !== now.metadata) request.controller.abort();
+            }
+            return;
+        }
         for (const request of generationRequestsRef.current.values()) {
-            if (event.operation === "undo" || event.operation === "redo") request.controller.abort();
-            else if (request.mediaTarget && request.mediaTarget.revision < event.revision && event.removedNodeIds?.some((id) => id === request.targetNodeId || id === request.originNodeId)) {
+            if (request.mediaTarget && request.mediaTarget.revision < event.revision && event.removedNodeIds?.some((id) => id === request.targetNodeId || id === request.originNodeId)) {
                 request.controller.abort(new PluginError("PLUGIN_INACTIVE"));
             }
         }
@@ -379,7 +391,13 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         window.addEventListener("online", resumeDownload);
         const unsubscribe = session.on("document.committed", ({ operation }) => {
             if (operation !== "undo" && operation !== "redo") return;
-            if (session.getSnapshot().nodes.some((node) => node.metadata?.webVideoSubmissionId)) setGenerationNodes((nodes) => nodes.map(resetWebVideoSubmission));
+            const nodes = session.getSnapshot().nodes;
+            const active = new Set<string>();
+            for (const req of generationRequestsRef.current.values()) {
+                if (!req.controller.signal.aborted) active.add(req.targetNodeId);
+            }
+            const restored = resetInterruptedGeneration(nodes, projectId, false, active);
+            if (restored.some((node, i) => node !== nodes[i])) setGenerationNodes(restored);
             recover();
         });
         return () => { unsubscribe(); window.removeEventListener("online", resumeDownload); };

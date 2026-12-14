@@ -923,6 +923,9 @@ fixtures.push(
         ], result: [{ b64_json: "AA==" }] },
         { name: "参考图编辑与异步取图", input: { model: "dg-nano-banana-3", images: [imageUrl] }, steps: [
             cgerPost("images/edits", { model: "dg-nano-banana-3", prompt: "测试提示词", n: 1, ratio: "1:1", resolution: "1K", images: [imageUrl] }, { status: "queued", id: "job_aa" }),
+            // 中断后只查原单，不能再发图片生成请求。
+            cgerGet("images/job_aa", Object.assign(new Error(), { code: "MODEL_NETWORK" })),
+            cgerGet("images/job_aa", Object.assign(new Error(), { code: "MODEL_BUSY" })),
             cgerGet("images/job_aa", { status: "completed", data: [{ url: lastImageUrl }] }),
         ], result: [{ url: lastImageUrl }] },
     ] },

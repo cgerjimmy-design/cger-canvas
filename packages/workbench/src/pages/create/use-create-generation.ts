@@ -6,7 +6,7 @@ import { notifyCreateSessionsChanged } from "@workbench/lib/create-sessions-even
 import { models } from "@workbench/services/api/models/runtime";
 import { requestAudioGeneration } from "@workbench/services/api/audio";
 import { requestEdit, requestGeneration } from "@workbench/services/api/image";
-import { createVideoGenerationTask, isLocalVideoPending, isVideoTaskFailed, videoChannelFingerprint, waitForLocalVideo, waitForVideoGenerationTask } from "@workbench/services/api/video";
+import { createVideoGenerationTask, isLocalVideoPending, isVideoTaskFailed, receiveVideo, resolveGeneratedVideo, videoChannelFingerprint, waitForLocalVideo, waitForVideoGenerationTask } from "@workbench/services/api/video";
 import type { VideoGenerationResult, VideoGenerationTask } from "@workbench/services/api/models/types";
 import { storage } from "@workbench/services/storage/runtime";
 import { hasUnverifiedVideoTask, submittingRecords, updateGenerationRecord } from "@workbench/services/generation-records";
@@ -194,17 +194,20 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         try {
             let delivery: VideoDelivery;
             try {
-                const result = immediate ?? (log.taskId
+                const query = async () => immediate ?? (log.taskId
                     ? await waitForLocalVideo(log.taskId, { signal, resume: !justSubmitted, target: { page: "video", recordId: log.id } })
                     : await waitForVideoGenerationTask(async () => {
                         await channelWrites.flush();
                         const next = buildVideoConfig({ ...useConfigStore.getState().config, ...log.config }, log.task!.model);
                         if (await videoChannelFingerprint(next, log.task!.model, log.generationId) !== log.task!.channelFingerprint) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
                         return next;
-                    }, log.task!, { signal }));
+                    }, log.task!, { signal, onWaiting: log.task?.scriptId === "cger-video" ? () => {} : undefined }));
+                const source = log.task?.scriptId === "cger-video" && !log.taskId && !immediate
+                    ? await receiveVideo(query, signal, () => {}, true)
+                    : await resolveGeneratedVideo(await query());
                 savingVideoResults.add(log.id);
                 received = true;
-                delivery = makeVideoDelivery(log, { status: "success", video: await prepareVideoResult(log.generationId, result, log.createdAt) });
+                delivery = makeVideoDelivery(log, { status: "success", video: await prepareVideoResult(log.generationId, source, log.createdAt) });
             } catch (error) {
                 if (signal.aborted && !received) return false;
                 const pending = Boolean(log.task && !isVideoTaskFailed(error)) || Boolean(log.taskId && (received || isLocalVideoPending(error)));
@@ -275,7 +278,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             const fingerprint = taskId ? undefined : await videoChannelFingerprint(requestConfig, requestConfig.model, log.generationId);
             let task: VideoGenerationTask;
             try {
-                task = await createVideoGenerationTask(requestConfig, options.prompt, options.references, { signal, taskId, target: { page: "video", recordId: log.id } });
+                task = await createVideoGenerationTask(requestConfig, options.prompt, options.references, { signal, taskId, cgerSubmissionId: taskId ? undefined : crypto.randomUUID(), target: { page: "video", recordId: log.id } });
             } catch (error) {
                 if (signal?.aborted) return;
                 const pending = models.tasks && isLocalVideoPending(error);

@@ -23,10 +23,12 @@ export async function checkGenerationBalance(session: CanvasSession, node: { rea
     const signal = AbortSignal.any([session.signal, parent]);
     try {
         // A key can have generation access without balance access. The relay still enforces the charge atomically.
+        const timeout = AbortSignal.timeout(20_000);
         const balance = await fetch(cgerBase + "/balance", {
-            headers: { Authorization: "Bearer " + key }, credentials: "omit", redirect: "error", cache: "no-store", signal,
+            headers: { Authorization: "Bearer " + key }, credentials: "omit", redirect: "error", cache: "no-store", signal: AbortSignal.any([signal, timeout]),
         }).then(response => response.ok ? response.json() : null).catch(() => null);
         signal.throwIfAborted();
+        if (timeout.aborted) throw new PluginError("CGER_BALANCE_TIMEOUT");
         if (session.getSnapshot().nodes.find(item => item.id === node.id) !== original) throw new PluginError("PLUGIN_INACTIVE");
         const available = balance?.available_balance;
         if (balance?.currency !== "CNY" || !/^\d+(\.\d+)?$/.test(String(available))) return;

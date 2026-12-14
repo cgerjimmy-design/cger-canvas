@@ -104,7 +104,7 @@ export async function readPluginVideoTask(owner: PluginVideoOwner, handle: Plugi
         const config = useConfigStore.getState().config;
         if (await videoChannelFingerprint(config, task.model, handle.token) !== receipt.state.channelFingerprint) throw new PluginError("PLUGIN_TASK_UNAVAILABLE");
         signal.throwIfAborted();
-        const query = await pollVideoGenerationTask(config, task, { signal });
+        const query = await pollVideoGenerationTask(config, task, { signal, followVideo: true });
         signal.throwIfAborted();
         if (query.status === "pending") {
             const latest = await web.read(id, target);
@@ -114,7 +114,9 @@ export async function readPluginVideoTask(owner: PluginVideoOwner, handle: Plugi
         let state: WebPluginVideoReceipt["state"] = { status: "failed" };
         let bytes: Blob | undefined;
         if (query.status === "completed") {
-            const source = await resolveGeneratedVideo(query.result, signal);
+            // This API reads one snapshot. Leave the receipt pending if local download fails.
+            const cger = task.scriptId === "cger-video";
+            const source = await resolveGeneratedVideo(query.result, signal, undefined, cger, cger);
             signal.throwIfAborted();
             if ("external" in source) {
                 state = { status: "completed", result: { url: source.external.url, mimeType: source.external.mimeType } };

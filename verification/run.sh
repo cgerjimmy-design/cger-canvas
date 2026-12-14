@@ -20,7 +20,7 @@ node node_modules/playwright/cli.js install chromium
 cp ../dist/release/CGER-Canvas.html local.html
 node memory-bench.mjs
 node memory-regression.mjs
-for test in updates minute video-status local-originals families cors share memory memory-nodes oss chat agent multi routes drama threads recall; do node "$test.mjs"; done
+for test in updates minute video-status live-result local-originals families cors share memory memory-nodes oss chat agent multi routes drama threads recall; do node "$test.mjs"; done
 cd ..
 if [ "$RUNNER_OS" = Windows ]; then
   node scripts/cger/prepare-runtime.mjs win

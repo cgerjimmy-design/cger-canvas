@@ -5,7 +5,7 @@ import { usePluginViewScope } from "@workbench/hooks/use-plugin-view-scope";
 import { canvasNeighbors } from "@workbench/lib/canvas/graph-index";
 import { buildNodeContext } from "@workbench/lib/canvas/plugin-node-context";
 import { getNodeDefinition, getNodePluginId, resolveNodeTools } from "@workbench/lib/canvas/node-registry";
-import { setPluginCanvas } from "@workbench/lib/plugins/runtime";
+import { getPluginNodeContext, setPluginCanvas } from "@workbench/lib/plugins/runtime";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import type { CanvasNodeDefinition, CanvasNodeToolbarItem, CanvasPluginHost } from "@infinite-canvas/plugin-sdk";
 import type { CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
@@ -103,5 +103,9 @@ function NodePanel({ node, definition, record, host, theme, onImageSettingsOpenC
             <Panel ctx={ctx} onClose={ctx.closePanel} />
         </Dialog.Content></Dialog.Portal>
     </Dialog.Root>;
-    return Panel ? <Panel ctx={ctx} onClose={ctx.closePanel} /> : <CanvasNodePromptPanel ctx={ctx} mode={definition.useBuiltinPanel!.mode} onImageSettingsOpenChange={changeImageSettings} />;
+    if (Panel) return <Panel ctx={ctx} onClose={ctx.closePanel} />;
+    // Closing the composer ends its view scope. Submitted jobs belong to the
+    // canvas, with the same node owner, project lifetime and explicit stop.
+    const generation = getPluginNodeContext(node.type, host.canvas).ctx;
+    return <CanvasNodePromptPanel ctx={ctx} generation={generation} mode={definition.useBuiltinPanel!.mode} onImageSettingsOpenChange={changeImageSettings} />;
 }
