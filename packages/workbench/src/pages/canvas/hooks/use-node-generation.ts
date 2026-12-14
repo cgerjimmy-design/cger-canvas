@@ -18,6 +18,7 @@ import { builtinPlugin } from "@workbench/lib/plugins/registry";
 import { emitPluginEvent } from "@workbench/lib/plugins/runtime";
 import { getNodeDefinition, getNodeSpec, readNodeResource } from "@workbench/lib/canvas/node-registry";
 import { registerCanvasNodeAsset } from "@workbench/lib/canvas/register-canvas-asset";
+import { reserveOrder, useVideoRecovery } from "./video-recovery";
 import { useCanvasTasks } from "../use-canvas-tasks";
 import { models } from "@workbench/services/api/models/runtime";
 import { requestEdit, requestGeneration, requestImageQuestion } from "@workbench/services/api/image";
@@ -26,10 +27,11 @@ import { createVideoGenerationTask, isVideoTaskFailed, resolveGeneratedVideo, vi
 import type { UploadedFile } from "@workbench/services/file-storage";
 import { useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
 import { useAssetStore } from "@workbench/stores/use-asset-store";
+import { trackVideo } from "@workbench/stores/canvas/use-video-progress";
 import { getDataUrlByteSize } from "@workbench/lib/image-utils";
 import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
 import { audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@workbench/lib/canvas/canvas-node-factory";
-import { buildGenerationConfig, generationReferences, getGenerationCount, hasResumableVideoTask, isGenerationCanceled, resetWebVideoSubmission, resolveMetadataReferences, sourceNodeReferenceImages } from "@workbench/lib/canvas/canvas-generation-helpers";
+import { missingOrder, buildGenerationConfig, generationReferences, getGenerationCount, hasResumableVideoTask, isGenerationCanceled, resetWebVideoSubmission, resolveMetadataReferences, sourceNodeReferenceImages } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { buildNodeGenerationContext, buildNodeResponseMessages } from "@workbench/components/canvas/canvas-node-generation";
 import type { CanvasNodeGenerationMode } from "@workbench/components/canvas/canvas-node-prompt-panel";
 import type { ReferenceVideo, ReferenceAudio } from "@workbench/types/media";
@@ -58,7 +60,7 @@ function applyGeneratedVideo(item: CanvasNodeData, video: UploadedFile, extra: C
         width: videoSize.width,
         height: videoSize.height,
         position: { x: item.position.x + item.width / 2 - videoSize.width / 2, y: item.position.y + item.height / 2 - videoSize.height / 2 },
-        metadata: { ...item.metadata, ...videoMetadata(video), webVideoSubmissionId: undefined, webVideoTask: undefined, ...extra },
+        metadata: { ...item.metadata, ...videoMetadata(video), cgerRecoveryId: undefined, webVideoSubmissionId: undefined, webVideoTask: undefined, ...extra },
     };
 }
 
@@ -164,11 +166,18 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         return true;
     }, []);
 
-    const releaseWebSubmission = useCallback((nodeId: string, submissionId: string) => {
+    const releaseWebSubmission = useCallback((nodeId: string, submissionId: string, error?: unknown) => {
         if (session.signal.aborted || session.getSnapshot().nodes.find((node) => node.id === nodeId)?.metadata?.webVideoSubmissionId !== submissionId) return;
         const request = generationRequestsRef.current.get(nodeId);
         if (request?.webVideoSubmissionId === submissionId) request.webVideoSubmissionId = undefined;
-        setGenerationNodes((nodes) => nodes.map((node) => node.id === nodeId ? resetWebVideoSubmission(node) : node));
+        setGenerationNodes((nodes) => nodes.map((node) => {
+            if (node.id !== nodeId) return node;
+            const reset = resetWebVideoSubmission(node);
+            if (!error || isGenerationCanceled(error)) return reset;
+            const uncertain = error instanceof ModelExecutionError && ["CGER_REVIEW_REQUIRED", "MODEL_TIMEOUT", "MODEL_NETWORK", "MODEL_BAD_GATEWAY", "MODEL_BUSY"].includes(error.code);
+            return { ...reset, metadata: { ...reset.metadata, errorDetails: generationErrorMessage(error),
+                cgerRecoveryId: uncertain ? submissionId : undefined } };
+        }));
     }, [session, setGenerationNodes]);
 
     const mediaReceipt = useCallback((nodeId: string, signal: AbortSignal, taskId: string | undefined, onAccepted: () => void) => {
@@ -228,16 +237,24 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             }
             const options = task.options(nodeId, request.originNodeId, signal);
             const originalFingerprint = submissionId ? await videoChannelFingerprint(config, config.model || config.videoModel, submissionId) : undefined;
+            const cgerSubmissionId = submissionId && originalFingerprint
+                ? await reserveOrder(session, nodeId, config, submissionId, originalFingerprint) : undefined;
             signal.throwIfAborted();
-            const videoTask = await createVideoGenerationTask(config, prompt, images, { ...options, videos, audios });
+            const videoTask = await createVideoGenerationTask(config, prompt, images, { ...options, videos, audios, cgerSubmissionId });
             signal.throwIfAborted();
             if (generationRequestsRef.current.get(nodeId) !== request) throw new PluginError("PLUGIN_INACTIVE");
             if (videoTask.result) {
-                await session.commitMediaResult(await resolveGeneratedVideo(videoTask.result, signal), signal, (video) => {
-                    request.webVideoSubmissionId = undefined;
-                    return applyResult(nodeId, "video", signal, (nodes) => nodes.map((node) =>
-                        node.id === nodeId && node.type === CanvasNodeType.Video && node.metadata?.webVideoSubmissionId === submissionId && !node.metadata?.webVideoTask ? applyGeneratedVideo(node, video) : node), options.taskId);
-                }, mediaReceipt(nodeId, signal, options.taskId, onAccepted));
+                const progress = trackVideo(projectId, nodeId, signal);
+                try {
+                    const source = await resolveGeneratedVideo(videoTask.result, signal, progress.show, !!cgerSubmissionId);
+                    await session.commitMediaResult(source, signal, (video) => {
+                        request.webVideoSubmissionId = undefined;
+                        return applyResult(nodeId, "video", signal, (nodes) => nodes.map((node) =>
+                            node.id === nodeId && node.type === CanvasNodeType.Video && node.metadata?.webVideoSubmissionId === submissionId && !node.metadata?.webVideoTask ? applyGeneratedVideo(node, video) : node), options.taskId);
+                    }, mediaReceipt(nodeId, signal, options.taskId, onAccepted));
+                } finally {
+                    progress.clear();
+                }
                 return;
             }
             if (submissionId) {
@@ -275,6 +292,19 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         },
         [projectId, session, finishGenerationRequest, openConfigDialog, startGenerationRequest, observeWebVideo],
     );
+
+    const recoverOrder = useCallback(async (node: CanvasNodeData, model: string, runId: string, id: string, originalFingerprint: string, script: string) => {
+        if (models.tasks || generationRequestsRef.current.has(node.id)) throw new ModelExecutionError("MODEL_TASK_CONFLICT");
+        const controller = startGenerationRequest(node.id, node.id, node.id, new AbortController(), session.signal);
+        const request = generationRequestsRef.current.get(node.id)!;
+        try {
+            const binding = { projectId, nodeId: node.id, sourceId: node.id, runId, id, model, scriptId: "cger-video", script, paused: false };
+            setGenerationNodes(nodes => nodes.map(item => item.id === node.id ? { ...item, metadata: { ...item.metadata,
+                webVideoSubmissionId: runId, webVideoTask: undefined, status: NODE_STATUS_LOADING, errorDetails: undefined } } : item));
+            await observeWebVideo(request, binding, { originalFingerprint });
+        } finally { finishGenerationRequest(node.id, controller); }
+    }, [projectId, session, startGenerationRequest, finishGenerationRequest, setGenerationNodes, observeWebVideo]);
+    const recovery = useVideoRecovery(session, recoverOrder);
 
     const stopGenerationByRunningId = useCallback(async (runningId: string, original?: ReadonlySet<AbortController>) => {
         let historyChanged = false;
@@ -336,11 +366,22 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             }
         };
         recover();
-        return session.on("document.committed", ({ operation }) => {
+        const resumeDownload = () => {
+            for (const node of session.getSnapshot().nodes) {
+                if (!hasResumableVideoTask(projectId, node, false) || !node.metadata?.errorDetails?.includes("视频已生成，但下载未完成") ||
+                    generationRequestsRef.current.has(node.id)) continue;
+                void handlers.current.pollVideoNodeTask(node, true).catch(error => {
+                    if (!session.signal.aborted && !isGenerationCanceled(error)) toast.error(generationErrorMessage(error), workbenchMessageOptions.error);
+                });
+            }
+        };
+        window.addEventListener("online", resumeDownload);
+        const unsubscribe = session.on("document.committed", ({ operation }) => {
             if (operation !== "undo" && operation !== "redo") return;
             if (session.getSnapshot().nodes.some((node) => node.metadata?.webVideoSubmissionId)) setGenerationNodes((nodes) => nodes.map(resetWebVideoSubmission));
             recover();
         });
+        return () => { unsubscribe(); window.removeEventListener("online", resumeDownload); };
         // 配置和普通编辑更新不会自行恢复或新建任务。
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [session]);
@@ -354,6 +395,12 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             if (sourceNode.type === CanvasNodeType.Audio && sourceNode.metadata?.googleMusic) throw new PluginError("CANVAS_MUSIC_MANUAL");
             const definition = getNodeDefinition(sourceNode.type);
             if ((definition?.useBuiltinPanel && definition.useBuiltinPanel.mode !== mode) || sourceNode.type === CanvasNodeType.Group) throw new PluginError("PLUGIN_OPERATION_FAILED");
+            if (mode === "video" && !models.tasks && missingOrder(sourceNode) &&
+                !window.confirm("这个节点有一笔未确认的订单。继续会重新提交并可能再次扣费。要另付费生成吗？取消后可点「找回原单」。")) return;
+            if (mode === "video" && !models.tasks && sourceNode.metadata?.webVideoTask && !missingOrder(sourceNode)) {
+                if (!generationRequestsRef.current.has(nodeId)) await pollVideoNodeTask(sourceNode, false, commandContext.signal);
+                return;
+            }
             const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
                 openConfigDialog(true, "builtin:channels", generationConfig.model);
@@ -626,7 +673,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 if (!firstText) throw new ModelExecutionError("MODEL_FAILED", firstFailure);
             } catch (error) {
                 if (webVideoSubmissionId) {
-                    releaseWebSubmission(rootId, webVideoSubmissionId);
+                    releaseWebSubmission(rootId, webVideoSubmissionId, error);
                     throw error;
                 }
                 if (resultAccepted || controller.signal.aborted || isGenerationCanceled(error)) throw error;
@@ -645,6 +692,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         async (node: CanvasNodeData, commandContext: CommandContext, imageId?: string) => {
             const commitCanvas = (ops: CanvasDocumentOp[]) => commitHostTransaction(commandContext.canvas!, ops);
             if (node.type === CanvasNodeType.Audio && node.metadata?.googleMusic) throw new PluginError("CANVAS_MUSIC_MANUAL");
+            if (!models.tasks && missingOrder(node)) return recovery.find(node);
             const retryTarget = resolveNodeRetryTarget(projectId, node, imageId, Boolean(models.tasks));
             if (retryTarget.kind === "tasks") {
                 if (generationRequestsRef.current.has(node.id)) throw new PluginError("PLUGIN_INACTIVE");
@@ -788,7 +836,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 if (!applied) throw new PluginError("PLUGIN_INACTIVE");
             } catch (error) {
                 if (webVideoSubmissionId) {
-                    releaseWebSubmission(node.id, webVideoSubmissionId);
+                    releaseWebSubmission(node.id, webVideoSubmissionId, error);
                     throw error;
                 }
                 if (resultAccepted || controller.signal.aborted || isGenerationCanceled(error)) throw error;
@@ -934,5 +982,5 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
     }, [session, setDialogNodeId, setReferencePickerNodeId, presentStop]);
 
     const isGenerating = useCallback((nodeId: string) => runningNodeId === nodeId || Boolean(generationRequestsRef.current.get(nodeId) && !generationRequestsRef.current.get(nodeId)!.controller.signal.aborted), [runningNodeId]);
-    return { stopConfirmation: stopConfirmations[0], runningNodeId, setRunningNodeId, isGenerating, startGenerationRequest, finishGenerationRequest, generationRequestsRef, setGenerationNodes, applyImageResult, task };
+    return { recoveryDialog: recovery.dialog, stopConfirmation: stopConfirmations[0], runningNodeId, setRunningNodeId, isGenerating, startGenerationRequest, finishGenerationRequest, generationRequestsRef, setGenerationNodes, applyImageResult, task };
 }

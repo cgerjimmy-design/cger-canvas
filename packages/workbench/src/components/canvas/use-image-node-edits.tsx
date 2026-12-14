@@ -81,7 +81,7 @@ async function editImage(session: CanvasSession, nodeId: string, edit: ImageEdit
                     position: edit.tool === "mark"
                         ? nextSpace(session.getSnapshot().nodes,{x:node.position.x+node.width+96+size.width/2,y:node.position.y+120},size.width,size.height)
                         : { x: node.position.x + node.width + 96 + piece.column * (size.width + 16), y: node.position.y + piece.row * (size.height + 16) },
-                    ...size, metadata: { ...imageMetadata(image), prompt: node.metadata?.prompt },
+                    ...size, metadata: { ...imageMetadata(image), cgerOutput: true, prompt: node.metadata?.prompt },
                 } satisfies CanvasNodeData;
             } catch (error) { controller.abort(error); throw error; }
         }));

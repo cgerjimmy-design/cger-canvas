@@ -2,7 +2,7 @@ import type { ModelTask, ModelTaskTarget } from "@infinite-canvas/shared/model-h
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import type { AudioModelRequest, ImageModelRequest, ModelExecutionConfig, ModelTextEvent, TextAgentProtocol, TextModelRequest, VideoModelRequest, VideoTaskIdentity, VideoTaskQuery } from "@infinite-canvas/shared/model-execution";
 
-export type ModelRequestOptions = { signal?: AbortSignal; taskId?: string; target?: ModelTaskTarget; beforeSubmit?: () => Promise<void>; onTaskSubmission?: (receipt: Promise<ModelTask>) => void; onTerminal?: () => void; onUpstream?: (entry: ModelCallUpstream) => void };
+export type ModelRequestOptions = { cgerSubmissionId?: string; followVideo?: boolean; signal?: AbortSignal; taskId?: string; target?: ModelTaskTarget; beforeSubmit?: () => Promise<void>; onTaskSubmission?: (receipt: Promise<ModelTask>) => void; onTerminal?: () => void; onUpstream?: (entry: ModelCallUpstream) => void };
 type ModelTaskWaitOptions = {
     signal?: AbortSignal;
     onText?: (text: string, snapshot: ModelTask) => void;
@@ -13,7 +13,7 @@ type ModelTaskWaitOptions = {
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string };
 export type VideoGenerationTask = VideoTaskIdentity & { result?: VideoGenerationResult };
 export type VideoTaskSubmission = { id: string } | { result: VideoGenerationResult };
-export type VideoGenerationTaskState = { status: "pending" } | { status: "completed"; result: VideoGenerationResult } | { status: "failed"; error: string };
+export type VideoGenerationTaskState = { status: "pending"; interrupted?: boolean } | { status: "completed"; result: VideoGenerationResult } | { status: "failed"; error: string };
 
 /**
  * 页面使用的模型执行接口。取消信号、回调和媒体对象由各实现处理。

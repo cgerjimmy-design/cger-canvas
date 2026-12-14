@@ -1,6 +1,6 @@
 import type { CatalogLabel } from "@workbench/lib/cger-catalog";
 import { nanoid } from "nanoid";
-import { modelAssetUrl, type ModelAsset, ModelExecutionError } from "@infinite-canvas/shared/model-http";
+import { videoQueryDelay, videoQueryLimit, modelAssetUrl, type ModelAsset, ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { modelConnectionFingerprint } from "@infinite-canvas/shared/channels";
 
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio } from "@workbench/lib/media-size";
@@ -25,20 +25,24 @@ export function videoChannelFingerprint(config: AiConfig, model: string, token: 
     return modelConnectionFingerprint(token, target.channel, target.group);
 }
 
-export async function waitForVideoGenerationTask(config: AiConfig | (() => Promise<AiConfig>), task: VideoGenerationTask, options?: ModelRequestOptions): Promise<VideoGenerationResult> {
-    for (let attempt = 0; attempt < 120; attempt += 1) {
+type VideoPollOptions = ModelRequestOptions & { onWaiting?: (refresh: (() => void) | null, interrupted: boolean) => void };
+
+export async function waitForVideoGenerationTask(config: AiConfig | (() => Promise<AiConfig>), task: VideoGenerationTask, options?: VideoPollOptions): Promise<VideoGenerationResult> {
+    const limit = videoQueryLimit(task.scriptId);
+    for (let attempt = 1; attempt <= limit; attempt++) {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
         const current = typeof config === "function" ? await config() : config;
         options?.signal?.throwIfAborted();
-        const state = await pollVideoGenerationTask(current, task, options);
+        const started = performance.now();
+        const state = await pollVideoGenerationTask(current, task, { ...options, followVideo: true });
         if (state.status === "completed") return state.result;
         if (state.status === "failed") {
             const error = new ModelExecutionError("MODEL_TASK_FAILED", state.error || undefined);
             error.name = "VideoTaskFailed";
             throw error;
         }
-        if (attempt === 119) break;
-        await delay(2500, options?.signal);
+        if (attempt === limit) break;
+        await delay(videoQueryDelay(task.scriptId, started, state.interrupted), options?.signal, options?.onWaiting, state.interrupted);
     }
     throw new ModelExecutionError("MODEL_TASK_PAUSED", "查询已超时，生成结果尚未确认。请继续查询原任务，避免重复提交。");
 }
@@ -96,16 +100,21 @@ export async function storeGeneratedVideo(result: VideoGenerationResult, signal?
     return "external" in source ? source.external : uploadMediaFile(source.input, "video", signal);
 }
 
-export async function resolveGeneratedVideo(result: VideoGenerationResult, signal?: AbortSignal): Promise<{ input: string | Blob } | { external: UploadedFile & { url: string } }> {
+export async function resolveGeneratedVideo(result: VideoGenerationResult, signal?: AbortSignal, show?: (label: string) => void, requireLocal = false): Promise<{ input: string | Blob } | { external: UploadedFile & { url: string } }> {
     signal?.throwIfAborted();
     if (result.blob) return { input: result.blob };
     if (result.url) {
         if (!/^https?:\/\//i.test(result.url) || !URL.canParse(result.url)) return { input: result.url };
         try {
-            return { input: await readMediaBlob(undefined, result.url, { signal }) };
+            show?.("已生成 · 正在下载");
+            const input = await readMediaBlob(undefined, result.url, { signal });
+            if (!input.size || /^(text\/|application\/(json|xml))/i.test(input.type)) throw new Error("EMPTY_VIDEO");
+            show?.("已生成 · 正在保存");
+            return { input };
         } catch (error) {
             signal?.throwIfAborted();
-            if (!(error instanceof TypeError)) throw new ModelExecutionError("MODEL_RESULT_MISSING");
+            if (requireLocal || !(error instanceof TypeError)) throw new ModelExecutionError("MODEL_RESULT_MISSING", "视频已生成，但下载未完成。请查询原任务补存，勿重新生成。");
+            show?.("已生成 · 正在保存链接");
             return { external: { url: result.url, bytes: 0, mimeType: result.mimeType || "video/mp4" } };
         }
     }
@@ -142,20 +151,38 @@ export function normalizeVideoResolution(value: string) {
     return `${resolution}p`;
 }
 
-function delay(ms: number, signal?: AbortSignal) {
+// 手动刷新只唤醒本次等待，仍由原循环复核渠道并串行查原单。
+function delay(ms: number, signal?: AbortSignal, onWaiting?: VideoPollOptions["onWaiting"], interrupted = false) {
     return new Promise<void>((resolve, reject) => {
-        if (signal?.aborted) {
-            reject(new DOMException("Aborted", "AbortError"));
-            return;
+        signal?.throwIfAborted();
+        const offline = () => !!onWaiting && navigator.onLine === false;
+        const timer = offline() ? undefined : setTimeout(finish, ms);
+        let settled = false;
+        function resume() {
+            if (document.visibilityState === "visible" && !offline()) finish();
         }
-        const timer = setTimeout(resolve, ms);
-        signal?.addEventListener(
-            "abort",
-            () => {
-                clearTimeout(timer);
-                reject(new DOMException("Aborted", "AbortError"));
-            },
-            { once: true },
-        );
+        function finish() {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", finish);
+            if (onWaiting) {
+                document.removeEventListener("visibilitychange", resume);
+                window.removeEventListener("focus", resume);
+                window.removeEventListener("pageshow", resume);
+                window.removeEventListener("online", finish);
+                onWaiting(null, interrupted);
+            }
+            if (signal?.aborted) reject(signal.reason);
+            else resolve();
+        }
+        signal?.addEventListener("abort", finish, { once: true });
+        if (onWaiting) {
+            document.addEventListener("visibilitychange", resume);
+            window.addEventListener("focus", resume);
+            window.addEventListener("pageshow", resume);
+            window.addEventListener("online", finish);
+            onWaiting(finish, interrupted || offline());
+        }
     });
 }

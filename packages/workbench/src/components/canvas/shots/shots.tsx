@@ -1,3 +1,4 @@
+import { useVideoProgress, videoProgressKey } from "@workbench/stores/canvas/use-video-progress";
 import { useEffect, useMemo, useState } from "react";
 import {
     ArrowDown,
@@ -86,6 +87,7 @@ function useDraft(project: string) {
 
 export function Shots({ session, center, start, close, locate, append }: Params) {
     const { nodes, connections, selection } = session.getSnapshot();
+    const progress = useVideoProgress();
     const imagesAndAudio = useMemo(() => availableMedia(nodes), [nodes]);
     const versions = useMemo(() => availableMedia(nodes, true), [nodes]);
     const ready = new Map(imagesAndAudio.map((item) => [item.node.id, item]));
@@ -151,12 +153,15 @@ export function Shots({ session, center, start, close, locate, append }: Params)
                 video.metadata?.prompt ||
                 video.metadata?.composerContent?.replace(/@\[node:[^\]]+\]/g, "") ||
                 "";
+            const phase = progress.get(videoProgressKey(session.projectId, video.id));
             const state =
                 video.metadata?.status === "loading"
-                    ? "生成中"
+                    ? phase?.label ?? "生成中"
                     : video.metadata?.status === "error"
-                      ? "生成失败"
-                      : media
+                      ? (video.metadata.webVideoTask ? "待查原单" : "生成失败")
+                      : video.metadata?.webVideoTask?.paused
+                        ? "已暂停查询"
+                        : media
                         ? "可剪辑"
                         : image && !ready.get(image.id)
                           ? "待出图"
@@ -415,7 +420,7 @@ export function Shots({ session, center, start, close, locate, append }: Params)
                                                   ? video.metadata.seconds + "s"
                                                   : ""}
                                         </span>
-                                        <span className={"sb-state " + (media ? "ok" : state === "生成失败" ? "failed" : "")}>
+                                        <span className={"sb-state " + (state === "可剪辑" ? "ok" : state === "生成失败" ? "failed" : "")}>
                                             {state}
                                         </span>
                                         {image && <button onClick={() => locate(image.id)}>分镜图</button>}

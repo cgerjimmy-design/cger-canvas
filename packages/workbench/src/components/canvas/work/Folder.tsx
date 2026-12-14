@@ -1,3 +1,4 @@
+import { changeFolder } from "./originals";
 import { useEffect, useState } from "react";
 import { Folder, FolderOpen, RefreshCw, ChevronLeft, FolderPlus, FileText, Film, Image as Picture, AudioLines } from "lucide-react";
 import { hasHost, post, mime, save, read, type Listing, type Entry } from "./bridge";
@@ -82,7 +83,7 @@ export function FolderPane({
                 <button
                     onClick={() =>
                         action(async () => {
-                            if (await post(project, "folderPick")) {
+                            if (await changeFolder(project)) {
                                 await refresh([]);
                                 notice("项目文件夹已绑定。已补齐 9 个工作目录及其子目录，原文件保留。");
                             }
@@ -93,6 +94,7 @@ export function FolderPane({
                     {listing.root ? "更换" : "选择文件夹"}
                 </button>
             </div>
+            <small>绑定后自动补存生成原件。{ /Windows/i.test(navigator.userAgent) ? "建议选择 D 盘等非系统盘，避免占满 C 盘。" : "" }</small>
             {error && <p role="alert">{error}</p>}
             {listing.root ? (
                 <>
@@ -182,7 +184,7 @@ export function FolderPane({
                             onClick={() =>
                                 action(async () => {
                                     if (confirm("仅解除此画布和文件夹的关联，目录和文件都将保留。")) {
-                                        await post(project, "folderForget");
+                                        await changeFolder(project, true);
                                         await refresh([]);
                                     }
                                 })

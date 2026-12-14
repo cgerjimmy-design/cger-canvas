@@ -57,6 +57,21 @@ export class ModelExecutionError extends Error {
     constructor(public code: ModelErrorCode, public detail?: string) { super(detail ?? modelErrorMessages[code]); }
 }
 
+// CGER 的原单持续跟进到终态。其他渠道保留原有查询次数。
+export function videoQueryLimit(scriptId?: string) {
+    return scriptId === "cger-video" ? Infinity : 120;
+}
+
+// A held CGER status request already consumed the polling interval.
+export function videoQueryDelay(scriptId: string | undefined, started: number, interrupted = false) {
+    return scriptId === "cger-video" && !interrupted && performance.now() - started >= 2500 ? 0 : 2500;
+}
+
+export function isTransientVideoQueryError(scriptId: string | undefined, error: unknown) {
+    return scriptId === "cger-video" && error instanceof ModelExecutionError &&
+        ["MODEL_NETWORK", "MODEL_TIMEOUT", "MODEL_BAD_GATEWAY", "MODEL_BUSY"].includes(error.code);
+}
+
 export type ModelMediaInput = { url?: string; storageKey?: string };
 export const modelResourceSchema = z.object({ collection: z.enum(["images", "media"]), key: z.string() });
 export type ModelResource = z.infer<typeof modelResourceSchema>;

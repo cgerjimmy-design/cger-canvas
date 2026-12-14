@@ -176,8 +176,18 @@ else {
         win=new BrowserWindow({title:"CGER 无限画布",width:1450,height:930,autoHideMenuBar:true,icon:path.join(__dirname,"Canvas.ico"),
             webPreferences:{preload:path.join(__dirname,"preload.cjs"),contextIsolation:true,nodeIntegration:false,sandbox:true,webviewTag:false}});
         files=createFiles(app.getPath("userData"),async()=>{
-            const result=await dialog.showOpenDialog(win,{title:"选择画布项目文件夹",properties:["openDirectory","createDirectory"]});
-            return result.canceled ? undefined : result.filePaths[0];
+            for (;;) {
+                const result=await dialog.showOpenDialog(win,{title:"选择画布项目文件夹（建议避开 C 盘）",properties:["openDirectory","createDirectory"]});
+                if (result.canceled || !result.filePaths.length) return;
+                const folder=result.filePaths[0];
+                if (!/^c:[\\/]/i.test(folder)) return folder;
+                const answer=await dialog.showMessageBox(win,{
+                    type:"warning",title:"项目在 C 盘",message:"视频可能占满系统盘，建议改选 D 盘或其他数据盘。",
+                    buttons:["重新选择","仍用 C 盘","取消"],defaultId:0,cancelId:2
+                });
+                if (answer.response===1) return folder;
+                if (answer.response!==0) return;
+            }
         },async dir=>!(await shell.openPath(dir)));
         session.defaultSession.setPermissionRequestHandler((_wc,permission,callback)=>callback(permission==="clipboard-sanitized-write"));
         win.webContents.setWindowOpenHandler(({url})=>{external(url);return {action:"deny"};});

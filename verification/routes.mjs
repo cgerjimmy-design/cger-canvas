@@ -31,6 +31,6 @@ try{
  console.log("PASS regular audio switch")
  await b("模型工作台").click()
  await page.locator('.cw-panel').getByText('Google 音乐',{exact:true}).click()
- assert.deepEqual(requests,['https://api.github.com/repos/cgerjimmy-design/cger-canvas/releases/latest'])
+ assert.deepEqual(requests.filter(url=>!/^https:\/\/cgerjimmy-design\.github\.io\/cger-canvas\/version\.txt\?m=\d+$/.test(url)),['https://api.github.com/repos/cgerjimmy-design/cger-canvas/releases/latest'])
 }catch(e){console.log(e.stack.slice(0,490));await show();await page.screenshot({path:"routes-fail.png"});process.exitCode=1}
 finally{await browser.close()}

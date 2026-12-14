@@ -3,6 +3,8 @@ cd "$(dirname "$0")/.."
 pnpm install --frozen-lockfile
 mkdir -p dist
 pnpm --dir apps/web exec tsc --noEmit
+pnpm --dir packages/server exec tsc --noEmit
+pnpm --dir packages/server exec node --import tsx ../../verification/server-models.mjs
 (
   cd packages/workbench
   pnpm exec node --experimental-webstorage --localstorage-file=../../dist/qa-local.sqlite --import ../../verification/host.mjs --import tsx --test --test-force-exit --test-skip-pattern="构建后的插件共享宿主" tests/*.test.ts
@@ -18,7 +20,7 @@ node node_modules/playwright/cli.js install chromium
 cp ../dist/release/CGER-Canvas.html local.html
 node memory-bench.mjs
 node memory-regression.mjs
-for test in updates families cors share memory memory-nodes oss chat agent multi routes drama threads recall; do node "$test.mjs"; done
+for test in updates minute video-status local-originals families cors share memory memory-nodes oss chat agent multi routes drama threads recall; do node "$test.mjs"; done
 cd ..
 if [ "$RUNNER_OS" = Windows ]; then
   node scripts/cger/prepare-runtime.mjs win

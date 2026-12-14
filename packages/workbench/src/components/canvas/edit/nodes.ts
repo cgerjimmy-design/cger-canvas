@@ -37,6 +37,7 @@ export async function insertMedia(
                 : createCanvasNode(CanvasNodeType.Audio, origin, audioMetadata(saved));
             if (video && saved.width && saved.height) Object.assign(node, fitNodeSize(saved.width, saved.height, 420, 420));
         }
+        node.metadata = { ...node.metadata, cgerOutput: true };
         node.title = item.title;
         made.push(node);
     }

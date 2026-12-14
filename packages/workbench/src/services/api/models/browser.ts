@@ -5,7 +5,7 @@ import { useCallScriptStore } from "@workbench/stores/use-call-script-store";
 import { createBrowserScriptHost } from "../model-plugin";
 import type { ModelAdapter, ModelRequestOptions } from "./types";
 import { observeModels } from "./observe";
-import { ModelExecutionError, modelErrorMessages, type ModelMediaInput } from "@infinite-canvas/shared/model-http";
+import { isTransientVideoQueryError, ModelExecutionError, modelErrorMessages, type ModelMediaInput } from "@infinite-canvas/shared/model-http";
 import { imageToDataUrl } from "@workbench/services/image-storage";
 import { readMediaBlob } from "@workbench/services/file-storage";
 
@@ -71,7 +71,10 @@ export function createBrowserModels(): ModelAdapter {
         async createVideoTask({ call, images, videos, audios, ...request }, options) {
             const temporaryUrls = new Map<string, Blob>();
             try {
-                const submission = await executeModel({ ...browserRun(call, options), ...request, action: "video", inputs: async (signal) => {
+                const submission = await executeModel({ ...browserRun(call, options), ...request, action: "video",
+                    options: call.scriptId === "cger-video" && options?.cgerSubmissionId
+                        ? { ...request.options, cgerSubmissionId: options.cgerSubmissionId } : request.options,
+                    inputs: async (signal) => {
                     const sources = await readReferences([
                         ...images.map((media) => ({ media, kind: "image" as const })),
                         ...(videos?.map((media) => ({ media, kind: "media" as const, temporaryUrls })) ?? []),
@@ -88,8 +91,15 @@ export function createBrowserModels(): ModelAdapter {
             }
         },
         async queryVideoTask({ call, taskId }, options) {
-            const state = await executeModel({ ...browserRun(call, options), action: "video-query", taskId }, createBrowserScriptHost(options?.signal));
-            return state.status === "failed" ? { status: "failed", error: state.message ?? modelErrorMessages.MODEL_TASK_FAILED } : state;
+            try {
+                const state = await executeModel({ ...browserRun(call, options), action: "video-query", taskId }, createBrowserScriptHost(options?.signal));
+                return state.status === "failed" ? { status: "failed", error: state.message ?? modelErrorMessages.MODEL_TASK_FAILED } : state;
+            } catch (error) {
+                options?.signal?.throwIfAborted();
+                // 查单暂时失联时保留原单，避免把生成记成失败或反复请求余额。
+                if (!options?.followVideo || !isTransientVideoQueryError(call.scriptId, error)) throw error;
+                return { status: "pending", interrupted: true };
+            }
         },
     });
 }

@@ -76,7 +76,11 @@ return answer;`),
         description: "按连线顺序传图片、视频和音频链接。单一清晰度的模型按其固定规格提交。HappyWan 支持首尾帧。",
         source: createCallScriptSource("video", String.raw`const { model, prompt, images, videos, audios, options, taskId, utils } = params;
 if (taskId) {
-    const state = await utils.http.get("/videos/" + encodeURIComponent(taskId));
+    const byReceipt = /^receipt:[0-9a-f-]{36}$/i.test(taskId);
+    const state = byReceipt
+        ? await utils.http.get("/video-receipts", { headers: { "Idempotency-Key": taskId.slice(8) } })
+        : await utils.http.get("/videos/" + encodeURIComponent(taskId), { headers: { Accept: "application/json; cger-wait=2.5" } });
+    if (state.model && state.model !== model) throw new Error("MODEL_TASK_CONFLICT");
     if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
     if (state.status === "completed" && state.url) return { status: "completed", result: { url: state.url } };
     if (["queued", "processing"].includes(state.status)) return { status: "pending" };
@@ -84,7 +88,7 @@ if (taskId) {
     throw new Error("MODEL_TASK_PAUSED");
 }
 ${references}
-${submit}
+const order = { headers: { "Idempotency-Key": options.cgerSubmissionId || crypto.randomUUID() } };
 const fixed = {
     "tm-seedance2.5-480p": "480p",
     "dg-happywan-flat-480p": "480p",
@@ -123,15 +127,21 @@ try {
     state = await utils.http.post("/videos", data, order);
 } catch (error) {
     // When a reply was lost, look up the existing order. Never resubmit automatically.
-    if (error.code !== "ERR_NETWORK" && ![502, 504].includes(error.response?.status)) throw error;
+    if (!["ERR_NETWORK","ETIMEDOUT","ECONNABORTED"].includes(error.code) && ![502, 503, 504].includes(error.response?.status)) throw error;
     try { state = await utils.http.get("/video-receipts", order); }
     catch (receiptError) {
         if (receiptError.response?.data?.status === "failed") throw receiptError;
+        if (options.cgerSubmissionId && (!receiptError.response || [502,503,504].includes(receiptError.response.status))) {
+            return { id: "receipt:" + options.cgerSubmissionId };
+        }
         throw new Error("CGER_REVIEW_REQUIRED");
     }
 }
 if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
-if (state.status === "completed" && state.url) return state.url;
+if (state.status === "completed" && state.url) {
+    if (options.cgerSubmissionId && state.id) return { id: state.id };
+    return state.url;
+}
 if (state.status === "failed") throw new Error("MODEL_TASK_FAILED", { cause: { data: state } });
 if (!state.id) throw new Error("CGER_REVIEW_REQUIRED");
 return { id: state.id };`),

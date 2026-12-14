@@ -1,0 +1,65 @@
+import {page,browser} from './base.mjs'
+import assert from 'node:assert/strict'
+const headers={'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'GET,POST'}
+const model={id:'bd-seedance2.5',kind:'video',pricing:{currency:'CNY',call_disabled:false,groups:[{specifications:[{id:'720p',prices:[{meter:'videos',amount:'5'}]}]}]}}
+const id='job_'+'a'.repeat(32)
+let receipts=0,submission=''
+let posts=0,queries=0,open=0,peak=0
+const check=r=>r.headers().authorization==='Bearer test-cger-status'
+const btn=(s,loc=page)=>loc.getByRole('button',{name:s,exact:true}).first()
+try {
+ await page.route('https://**/*',async route=>{
+  const r=route.request(),path=new URL(r.url()).pathname
+  const reply=(json,status=200)=>route.fulfill({headers,json,status})
+  if(r.method()==='OPTIONS')return route.fulfill({status:204,headers})
+  if(path==='/v1/models')return reply({object:'list',data:[model]})
+  if(path==='/v1/models/'+model.id)return reply(model)
+  if(path==='/v1/balance')return reply({currency:'CNY',available_balance:'10'})
+  if(r.method()==='POST'&&path==='/v1/videos'){
+   assert(check(r))
+   assert(r.headers()['idempotency-key'])
+   posts++
+   if(posts===2){submission=r.headers()['idempotency-key'];return route.abort()}
+   return reply({id,status:'queued'})
+  }
+  if(r.method()==='GET'&&path==='/v1/video-receipts'){
+   assert(check(r))
+   assert.equal(r.headers()['idempotency-key'],submission)
+   if(++receipts===1)return route.abort()
+   return reply({status:'failed',error:{message:'原提交回执已核实 FIXTURE'}})
+  }
+  if(r.method()==='GET'&&path==='/v1/videos/'+id){
+   assert(check(r))
+   assert.equal(r.headers().accept,'application/json; cger-wait=2.5')
+   queries++;open++;peak=Math.max(peak,open)
+   try{
+    if(queries===123)return await reply({error:{message:'temporary'}},503)
+    if(queries===137)return await reply({status:'failed',error:{message:'模拟审核拒绝 FIXTURE'}})
+    return await reply({status:'processing'})
+   }finally{open--}
+  }
+  return route.abort()
+ })
+ await btn('API Key').click()
+ const key=page.locator('input[type=password]').first()
+ await key.fill('test-cger-status');await key.blur()
+ await page.getByText('可用余额 ¥10',{exact:false}).first().waitFor()
+ await page.getByText('已同步 1 个可用模型',{exact:true}).first().waitFor()
+ await page.keyboard.press('Escape')
+ await btn('新建画布').click()
+ await btn('视频').click()
+ const panel=page.locator('[data-node-panel]').first()
+ await panel.locator('[contenteditable=true],textarea').first().fill('镜头缓慢推进')
+ await page.evaluate(()=>{const f=window.setTimeout;window.setTimeout=(fn,t,...args)=>f(fn,t===2500?1:t,...args)})
+ await btn('生成',panel).click()
+ await page.locator('[data-node-id]').first().getByText(/模拟审核拒绝 FIXTURE/).first().waitFor({timeout:45000})
+ assert.equal(posts,1)
+ assert.equal(peak,1)
+ assert.equal(queries,137)
+ console.log('PASS 1 POST, 137 serial reads including transient 503, rejection shown')
+ await btn('重新生成',page.locator('[data-node-id]').first()).click()
+ await page.locator('[data-node-id]').first().getByText(/原提交回执已核实 FIXTURE/).first().waitFor()
+ assert.equal(posts,2)
+ assert.equal(receipts,2)
+ console.log('PASS POST reply and receipt lost, recovered via original receipt GET without duplicate order')
+}finally{await browser.close()}

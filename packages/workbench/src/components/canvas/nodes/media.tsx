@@ -1,3 +1,5 @@
+import { missingOrder } from "@workbench/lib/canvas/canvas-generation-helpers";
+import { useVideoProgress, videoProgressKey } from "@workbench/stores/canvas/use-video-progress";
 import { toast } from "sonner";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { Music2, RefreshCw, Video } from "lucide-react";
@@ -6,19 +8,39 @@ import { nodeRetry } from "@infinite-canvas/plugin-sdk/builtin";
 import { CanvasNodeType } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
 import { MediaPlayer } from "@workbench/components/media-player";
+import { hasNodeMedia } from "@workbench/lib/media-source";
 import { readNodeResource } from "@workbench/lib/canvas/node-registry";
 
 export function MediaContent({ ctx }: CanvasNodeContentProps) {
     const { node, theme } = ctx;
+    const video = node.type === CanvasNodeType.Video;
+    const key = videoProgressKey(ctx.scope.projectId ?? "", node.id);
+    const progress = useVideoProgress((state) => state.get(key));
     if (node.metadata?.status === "loading") return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
             <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-            <span className="text-[10px] tracking-[0.2em]">生成中</span>
+            <span role="status" className="text-xs">{progress?.label ?? "生成中"}</span>
+            {progress?.refresh !== undefined && (
+                <button
+                    type="button"
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10"
+                    style={{ color: theme.node.text }}
+                    title="只查询当前任务，不重新生成"
+                    disabled={!progress.refresh}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => { event.stopPropagation(); progress.refresh?.(); }}
+                >
+                    <RefreshCw className={progress.refresh ? "size-3.5" : "size-3.5 animate-spin"} />立即查询
+                </button>
+            )}
         </div>
     );
-    if (node.metadata?.status === "error" && !node.metadata.googleMusic) return (
+    const paused = node.metadata?.webVideoTask?.paused && !hasNodeMedia(node);
+    if (node.metadata && (paused || (node.metadata.status === "error" && !node.metadata.googleMusic))) return (
         <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
-            <div className="text-xs leading-5 text-red-300">{node.metadata.errorDetails || "生成失败"}</div>
+            {paused
+                ? <span className="text-xs" style={{ color: theme.node.text }}>已暂停查询，原任务可能仍在生成</span>
+                : <div className="text-xs leading-5 text-red-300">{node.metadata.errorDetails || "生成失败"}</div>}
             <button
                 type="button"
                 className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
@@ -32,11 +54,10 @@ export function MediaContent({ ctx }: CanvasNodeContentProps) {
                 onMouseDown={(event) => event.stopPropagation()}
             >
                 <RefreshCw className="size-3.5" />
-                {node.metadata.tasks?.length ? "查询原任务" : "重试"}
+                {missingOrder(node) ? "找回原单" : paused ? "恢复查询" : node.metadata.webVideoTask || node.metadata.tasks?.length ? "查询原任务" : video ? "重新生成" : "重试"}
             </button>
         </div>
     );
-    const video = node.type === CanvasNodeType.Video;
     const resource = readNodeResource(node, "render", ctx.scope);
     if (!resource || (resource.kind !== "video" && resource.kind !== "audio") || !(resource.storageKey || resource.url)) return (
         <div className={`flex h-full w-full flex-col items-center justify-center ${video ? "gap-3" : "gap-2"}`} style={{ color: theme.node.placeholder }}>

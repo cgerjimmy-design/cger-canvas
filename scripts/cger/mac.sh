@@ -3,6 +3,14 @@ set -eu
 cd "$(dirname "$0")/../.."
 test -f dist/release/CGER-Canvas.html
 ver=$(sed 's/^v//' VERSION)
+cpu=${CGER_MAC_ARCH:-universal}
+case "$cpu" in
+    universal) targets="arm64 x86_64" ;;
+    arm64) targets=arm64 ;;
+    x64) targets=x86_64 ;;
+    *) echo "Unsupported CGER_MAC_ARCH" >&2; exit 1 ;;
+esac
+out="dist/release/CGER-Canvas-macOS-$cpu.dmg"
 work=$(mktemp -d "$PWD/dist/mac.XXXXXXXX")
 stage="$work/image"
 app="$stage/CGER 无限画布.app"
@@ -30,20 +38,21 @@ cat > "$app/Contents/Info.plist" <<EOF
 </dict></plist>
 EOF
 plutil -lint "$app/Contents/Info.plist"
-for arch in arm64 x86_64; do
+for arch in $targets; do
     xcrun swiftc -parse-as-library -swift-version 5 -O -target "$arch-apple-macosx15.0" \
         -module-cache-path "$PWD/dist/ModuleCache" -framework AppKit -framework WebKit \
         apps/web/mac/Canvas.swift apps/web/mac/CanvasVoice.swift apps/web/mac/CanvasMCP.swift -o "$work/$arch"
 done
 bin="$app/Contents/MacOS/Canvas"
-lipo -create "$work/arm64" "$work/x86_64" -output "$bin"
-case "$(lipo -archs "$bin")" in
-    "arm64 x86_64"|"x86_64 arm64") ;;
-    *) echo "Missing macOS architecture" >&2; exit 1 ;;
-esac
+if [ "$cpu" = universal ]; then
+    lipo -create "$work/arm64" "$work/x86_64" -output "$bin"
+else
+    cp "$work/$targets" "$bin"
+fi
+for arch in $targets; do lipo "$bin" -verify_arch "$arch"; done
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 ln -s /Applications "$stage/Applications"
-hdiutil create -quiet -ov -format UDZO -volname 'CGER Canvas' -srcfolder "$stage" dist/release/CGER-Canvas-macOS-universal.dmg
-hdiutil verify -quiet dist/release/CGER-Canvas-macOS-universal.dmg
+hdiutil create -quiet -ov -format ULMO -volname 'CGER Canvas' -srcfolder "$stage" "$out"
+hdiutil verify -quiet "$out"
 printf 'Verified %s\n' "$app"

@@ -79,14 +79,19 @@ export async function read(project: string, parts: string[], file: Entry, signal
         throw e;
     }
 }
-export async function save(project: string, parts: string[], blob: Blob, signal: AbortSignal) {
-    const ext = blob.type.startsWith("text/") ? "txt" : Object.keys(types).find((k) => types[k] === blob.type.split(";")[0]);
+export function originalExtension(blob: Blob) {
+    const type = blob.type.split(";")[0].toLowerCase();
+    const aliases: Record<string, string> = { "audio/x-wav": "wav", "audio/mp3": "mp3", "audio/x-m4a": "m4a", "audio/webm": "webm", "image/jpg": "jpg" };
+    return type.startsWith("text/") ? "txt" : aliases[type] || Object.keys(types).find(k => types[k] === type);
+}
+export async function save(project: string, parts: string[], blob: Blob, signal: AbortSignal, expectedRoot?: string) {
+    const ext = originalExtension(blob);
     if (!ext) throw Error("不支持保存这种素材格式。");
     const id = crypto.randomUUID(),
         body = { id, parts };
     const chunk = 1024 * 1024;
     try {
-        await post(project, "folderWrite", { ...body, ext, bytes: blob.size });
+        await post(project, "folderWrite", { ...body, ext, bytes: blob.size, ...(expectedRoot && { expectedRoot }) });
         for (let i = 0; i < blob.size; i += chunk) {
             signal.throwIfAborted();
             const data = (await blobToDataUrl(blob.slice(i, i + chunk))).split(",")[1];

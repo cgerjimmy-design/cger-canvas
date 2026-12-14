@@ -1,3 +1,4 @@
+import { rememberText } from "./originals";
 import { addMusicNode } from "./music-node";
 import { Music2 } from "lucide-react";
 import { installCanvasClient } from "../../agent/personal-bridge";
@@ -161,6 +162,7 @@ export function Work({ session, center, close, importFiles }: Props) {
         if (!ticket) return;
         const written = state.nodes.find((n) => n.type === "text" && n.title === ticket && n.metadata?.content);
         if (written) {
+            rememberText(project, written.metadata!.content!);
             patch({ ticket: undefined, result: written.metadata!.content!, source: ticket });
             notice("桌面端结果已回到原画布。");
         }
@@ -196,7 +198,12 @@ export function Work({ session, center, close, importFiles }: Props) {
         const other = files.filter((f) => !documents.includes(f));
         let id: string | undefined;
         for (const doc of documents) id = create(session, center(), await doc.text(), doc.name);
-        if (other.length) id = await importFiles(other);
+        if (other.length) {
+            id = await importFiles(other);
+            if (id && other.some(f => f.name.startsWith("Codex-"))) {
+                session.transact([{ type: "update_node", id, metadata: { cgerOutput: true } }], { source: { kind: "ui" } });
+            }
+        }
         if (id) close(id);
     };
     const add = (s: string) => patch({ prompt: [prompt, s].filter(Boolean).join("\n\n") });
@@ -224,6 +231,7 @@ export function Work({ session, center, close, importFiles }: Props) {
                     { signal },
                 );
                 signal.throwIfAborted();
+                rememberText(project, answer);
                 patch({ result: answer, source: "CGER · " + picked.name, ticket: undefined });
                 window.dispatchEvent(new CustomEvent("cger:balance", { detail: group.id }));
                 notice("已完成，可编辑或写入画布。");
@@ -243,6 +251,7 @@ export function Work({ session, center, close, importFiles }: Props) {
                     return;
                 }
                 if (!reply.text) throw Error("订阅没有返回正文。");
+                rememberText(project, reply.text);
                 patch({ result: reply.text, source: label + " · " + reply.model, ticket: undefined });
                 notice("订阅任务完成。可检查结果，再写入画布。");
                 reload((n) => n + 1);

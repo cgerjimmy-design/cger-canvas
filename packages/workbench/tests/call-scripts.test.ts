@@ -913,6 +913,7 @@ const orderHeaders = { ...bearer, "Idempotency-Key": "uuid" };
 const cgerImage = "gpt-image-2.6-sunburst-02";
 const cgerPost = (path: string, data: unknown, response: unknown): Step => ({ method: "post", url: root + "/v1/" + path, headers: orderHeaders, data, response });
 const cgerGet = (path: string, response: unknown): Step => ({ method: "get", url: root + "/v1/" + path, headers: bearer, response });
+const cgerVideoGet = (path: string, response: unknown): Step => ({ ...cgerGet(path, response), headers: { ...bearer, Accept: "application/json; cger-wait=2.5" } });
 const mixed = { model: "bd-seedance2.5", images: [imageUrl, lastImageUrl], videos: [videoUrl], audios: [audioUrl] };
 const videoDataCger = { ...mixed, prompt: "测试提示词", seconds: 6, resolution: "720p", ratio: "16:9" };
 fixtures.push(
@@ -935,10 +936,10 @@ fixtures.push(
             cgerPost("videos", videoDataCger, Object.assign(new Error("network"), { code: "ERR_NETWORK" })),
             { ...cgerGet("video-receipts", { id: "job_aa" }), headers: orderHeaders },
         ], result: { id: "job_aa" } },
-        { name: "保留失败字段和素材编号", input: { taskId: "job_aa" }, steps: [cgerGet("videos/job_aa", { status: "failed", reason: "第 2 张图片无法读取" })], result: { status: "failed", reason: "第 2 张图片无法读取" } },
-        { name: "待核对订单不标记为失败", input: { taskId: "job_aa" }, steps: [cgerGet("videos/job_aa", { status: "processing", review_required: true })], error: /CGER_REVIEW_REQUIRED/ },
-        { name: "待查不重提", input: { taskId: "job_aa" }, steps: [cgerGet("videos/job_aa", { status: "processing" })], result: { status: "pending" } },
-        { name: "取回结果", input: { taskId: "job_aa" }, steps: [cgerGet("videos/job_aa", { status: "completed", url: videoUrl })], result: { status: "completed", result: { url: videoUrl } } },
+        { name: "保留失败字段和素材编号", input: { taskId: "job_aa" }, steps: [cgerVideoGet("videos/job_aa", { status: "failed", reason: "第 2 张图片无法读取" })], result: { status: "failed", reason: "第 2 张图片无法读取" } },
+        { name: "待核对订单不标记为失败", input: { taskId: "job_aa" }, steps: [cgerVideoGet("videos/job_aa", { status: "processing", review_required: true })], error: /CGER_REVIEW_REQUIRED/ },
+        { name: "待查不重提", input: { taskId: "job_aa" }, steps: [cgerVideoGet("videos/job_aa", { status: "processing" })], result: { status: "pending" } },
+        { name: "取回结果", input: { taskId: "job_aa" }, steps: [cgerVideoGet("videos/job_aa", { status: "completed", url: videoUrl })], result: { status: "completed", result: { url: videoUrl } } },
         { name: "校验多参最小时长", input: { ...mixed, options: { seconds: "4" } }, steps: [], error: /CGER_BD_SECONDS/ },
     ] },
 );

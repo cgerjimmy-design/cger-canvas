@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { ModelExecutionError, type LocalModelRequest, type ModelTaskTarget, type ModelTask, type ModelErrorCode } from "@infinite-canvas/shared/model-http";
+import { isTransientVideoQueryError, videoQueryDelay, videoQueryLimit, ModelExecutionError, type LocalModelRequest, type ModelTaskTarget, type ModelTask, type ModelErrorCode } from "@infinite-canvas/shared/model-http";
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import type { FsStorage } from "../storage/fs-storage.js";
 import { logger } from "../utils/logger.js";
@@ -110,14 +110,22 @@ export class ModelTasks {
                     }
                 }
                 const remote = record.remote!;
-                for (let attempt = 0; attempt < 120; attempt++) {
+                const limit = videoQueryLimit(remote.call.scriptId);
+                for (let attempt = 1; attempt <= limit; attempt++) {
                     signal.throwIfAborted();
-                    const result = await executeModel(this.storage, { action: "video-query", call: remote.call }, signal, onText, { taskId, remote });
+                    const started = performance.now();
+                    let interrupted = false;
+                    const result = await executeModel(this.storage, { action: "video-query", call: remote.call }, signal, onText, { taskId, remote })
+                        .catch((error) => {
+                            if (!isTransientVideoQueryError(remote.call.scriptId, error)) throw error;
+                            interrupted = true;
+                            return { pending: true };
+                        });
                     if (typeof result === "object" && "collection" in result) {
                         await save({ status: "completed", result });
                         return;
                     }
-                    if (attempt < 119) await delay(2500, undefined, { signal });
+                    if (attempt < limit) await delay(videoQueryDelay(remote.call.scriptId, started, interrupted), undefined, { signal });
                 }
                 await save({ status: "paused", code: "MODEL_TASK_PAUSED" });
             } catch (error) {

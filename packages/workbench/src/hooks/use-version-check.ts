@@ -13,7 +13,15 @@ const packages = [
 ] as const;
 const history: ReleaseInfo[] = __APP_RELEASES__ || [];
 const releases = location.protocol === "file:" ? history.filter((r) => r.version === APP_VERSION) : history;
-const interval = 6 * 60 * 60 * 1000;
+const releaseInterval = 6 * 60 * 60 * 1000;
+const minute = 60_000;
+const versionUrl = "https://cgerjimmy-design.github.io/cger-canvas/version.txt";
+
+function publicRequest(url: string) {
+    return fetch(network.url(url), {
+        cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(12000),
+    });
+}
 
 function newer(tag: string) {
     const latest = versionPattern.exec(tag);
@@ -26,9 +34,7 @@ function newer(tag: string) {
 }
 
 async function readLatest() {
-    const response = await fetch(network.url(releaseUrl), {
-        cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(12000),
-    });
+    const response = await publicRequest(releaseUrl);
     if (!response.ok) throw new Error("GitHub 暂时无法访问");
     const data = await response.json();
     const tag = data.tag_name;
@@ -56,7 +62,7 @@ const useUpdateState = create<UpdateState>(() => ({ checking: false, failed: fal
 
 async function checkLatestRelease(manual = false) {
     const { checking, lastAttempt } = useUpdateState.getState();
-    if (checking || (!manual && Date.now() - lastAttempt < interval)) return;
+    if (checking || (!manual && Date.now() - lastAttempt < releaseInterval)) return;
     useUpdateState.setState({ checking: true, failed: false, lastAttempt: Date.now() });
     try {
         useUpdateState.setState({ latest: await readLatest(), checking: false });
@@ -66,19 +72,54 @@ async function checkLatestRelease(manual = false) {
     }
 }
 
+// The static file is a hint only. Downloads, version and release notes must
+// come from the validated public Release, never from a URL in the hint.
+let readingHint = false;
+async function checkVersionHint() {
+    if (document.hidden || !navigator.onLine || readingHint || useUpdateState.getState().checking) return;
+    readingHint = true;
+    try {
+        // Pages can cache a path for several minutes. Share one URL per UTC
+        // minute across users without sending device or project identifiers.
+        const response = await publicRequest(versionUrl + "?m=" + Math.floor(Date.now() / minute));
+        if (!response.ok) throw Error();
+        const tag = (await response.text()).trim();
+        if (!versionPattern.test(tag)) throw Error();
+        const { latest } = useUpdateState.getState();
+        if (newer(tag) && tag !== latest?.tag) {
+            await checkLatestRelease(true);
+        } else {
+            await checkLatestRelease();
+        }
+    } catch {
+        // Maintain the original API schedule if Pages is unavailable.
+        await checkLatestRelease();
+    } finally {
+        readingHint = false;
+    }
+}
+
 export function useVersionCheck() {
     const [open, setOpen] = useState(false);
     const { latest, checking, failed } = useUpdateState();
     useEffect(() => {
-        const refresh = () => { if (!document.hidden) void checkLatestRelease(); };
-        const reconnect = () => { if (useUpdateState.getState().failed) void checkLatestRelease(true); };
-        refresh();
-        const timer = window.setInterval(refresh, interval);
+        const refresh = () => { void checkVersionHint(); };
+        const reconnect = () => {
+            if (document.hidden) return;
+            if (useUpdateState.getState().failed) void checkLatestRelease(true);
+            else refresh();
+        };
+        if (!document.hidden && navigator.onLine) void checkLatestRelease();
+        const timer = window.setInterval(refresh, minute);
         document.addEventListener("visibilitychange", refresh);
+        window.addEventListener("focus", refresh);
+        window.addEventListener("pageshow", refresh);
         window.addEventListener("online", reconnect);
         return () => {
             clearInterval(timer);
             document.removeEventListener("visibilitychange", refresh);
+            window.removeEventListener("focus", refresh);
+            window.removeEventListener("pageshow", refresh);
             window.removeEventListener("online", reconnect);
         };
     }, []);

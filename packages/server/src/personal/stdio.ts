@@ -92,7 +92,10 @@ async function main() {
             const { tools } = await client.listTools();
             if (!tools.some((t) => t.name === "canvas_capabilities")) throw Error("连接器未提供画布工具。");
             const response = await client.callTool({ name: "canvas_capabilities", arguments: {} });
-            if (response.isError || response.structuredContent?.transport !== "stdio") throw Error("未收到画布回执。");
+            const content = response.structuredContent;
+            if (response.isError || !content || typeof content !== "object" || !("transport" in content) || content.transport !== "stdio") {
+                throw Error("未收到画布回执。");
+            }
             console.log("本机画布自检通过");
         } finally {
             await client.close();

@@ -135,6 +135,7 @@ function createFiles(data, pick, reveal) {
         if (!base && op === "folderList") return {entries:[]};
         ensure(base);
         if (op === "folderPrepare") {prepare(base);return true;}
+        if (req.expectedRoot !== undefined) ensure(req.expectedRoot === base);
         const dir = within(base, parts);
         if (op === "folderReveal") return reveal(dir);
         if (op === "folderList") {

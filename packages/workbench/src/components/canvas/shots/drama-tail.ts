@@ -42,7 +42,7 @@ export async function attachTails(session: CanvasSession, pairs: { from: string;
             size.width,
             size.height,
         );
-        const frame = createCanvasNode(CanvasNodeType.Image, position, imageMetadata(image));
+        const frame = createCanvasNode(CanvasNodeType.Image, position, { ...imageMetadata(image), cgerOutput: true });
         Object.assign(frame, size, { title: source.title + " · 尾帧", position });
         occupied.push(frame);
         ops.push({ type: "add_node", node: frame });

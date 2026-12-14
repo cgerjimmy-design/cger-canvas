@@ -9,7 +9,8 @@ Name "${APP}"
 OutFile "..\..\dist\release\CGER-Canvas-Windows-Setup.exe"
 InstallDir "$LOCALAPPDATA\CGER-Canvas"
 RequestExecutionLevel user
-SetCompressor zlib
+SetCompressor /SOLID lzma
+SetCompressorDictSize 64
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH

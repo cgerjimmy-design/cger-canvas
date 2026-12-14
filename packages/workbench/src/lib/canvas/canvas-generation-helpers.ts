@@ -75,13 +75,20 @@ export function hasResumableVideoTask(projectId: string, node: ReadonlyCanvasNod
     return !localMode && !!task && !task.paused && isWebVideoTaskOwner(projectId, node, task);
 }
 
+export function missingOrder(node: ReadonlyCanvasNode) {
+    const m = node.metadata;
+    return node.type === "video" && m?.status === "error" && (!m.webVideoTask || m.webVideoTask.id.startsWith("receipt:")) && !m.tasks?.length &&
+        (m.webVideoTask?.id.startsWith("receipt:") || typeof m.cgerRecoveryId === "string" || !!m.errorDetails?.includes("未取得视频任务编号"));
+}
+
 export function resetWebVideoSubmission(node: CanvasNodeData): CanvasNodeData {
     if (!node.metadata?.webVideoSubmissionId) return node;
     const metadata = { ...node.metadata };
     delete metadata.webVideoSubmissionId;
     if (node.type === CanvasNodeType.Video && !metadata.webVideoTask) {
         metadata.status = "error";
-        metadata.errorDetails = "未取得视频任务编号，请先核对已提交的生成，再决定是否重新生成。";
+        metadata.cgerRecoveryId = node.metadata.webVideoSubmissionId;
+        metadata.errorDetails = "未取得视频任务编号，请先找回原单，避免重复扣费。";
     }
     return { ...node, metadata };
 }

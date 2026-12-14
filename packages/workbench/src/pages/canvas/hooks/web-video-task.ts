@@ -4,6 +4,7 @@ import { sha256 } from "@infinite-canvas/shared/utils/sha256";
 import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
 import { models } from "@workbench/services/api/models/runtime";
 import { resolveGeneratedVideo, videoChannelFingerprint, waitForVideoGenerationTask } from "@workbench/services/api/video";
+import { trackVideo } from "@workbench/stores/canvas/use-video-progress";
 import type { UploadedFile } from "@workbench/services/file-storage";
 import { storage } from "@workbench/services/storage/runtime";
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
@@ -48,7 +49,7 @@ function setBinding(session: CanvasSession, binding: CanvasWebVideoTask, previou
     const status = binding.paused ? "idle" : "loading";
     if (!same || node.metadata?.webVideoSubmissionId !== undefined || node.metadata?.status !== status || node.metadata.errorDetails !== undefined) {
         session.updateDocument((document) => ({ ...document, nodes: document.nodes.map((node) => node.id === binding.nodeId ? {
-            ...node, metadata: { ...node.metadata, webVideoSubmissionId: undefined, webVideoTask: binding, status, errorDetails: undefined },
+            ...node, metadata: { ...node.metadata, webVideoSubmissionId: undefined, cgerRecoveryId: undefined, webVideoTask: binding, status, errorDetails: undefined },
         } : node) }), { source: { kind: "system", id: "web-video-task" }, history: false });
     }
 }
@@ -81,6 +82,7 @@ export async function readWebVideoTaskResult(session: CanvasSession, binding: Ca
     check();
     observing.throwIfAborted();
     const unsubscribe = session.subscribe(check);
+    const progress = trackVideo(binding.projectId, binding.nodeId, observing);
     let accepted = false;
     try {
         const { projectId, nodeId, sourceId, runId, id, model, scriptId, script } = binding;
@@ -107,12 +109,19 @@ export async function readWebVideoTaskResult(session: CanvasSession, binding: Ca
             if (await videoChannelFingerprint(config, model, runId) !== original) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
             if (getModelConfigIssue(config, model, undefined, scriptId)) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
             return config;
-        }, binding, { signal: observing });
+        }, binding, {
+            signal: observing,
+            onWaiting: scriptId === "cger-video" && typeof window !== "undefined" ? (refresh, interrupted) =>
+                progress.show(interrupted ? "连接中断 · 等待查询原任务" : "生成中", refresh) : undefined,
+        });
         observing.throwIfAborted();
-        const source = await resolveGeneratedVideo(result, observing);
+        const source = await resolveGeneratedVideo(result, observing, progress.show, true);
         await session.commitMediaResult(source, observing, apply, { onAccepted: () => { accepted = true; options?.onAccepted?.(); } });
     } catch (error) {
         if (!accepted) observing.throwIfAborted();
         throw error;
-    } finally { unsubscribe(); }
+    } finally {
+        progress.clear();
+        unsubscribe();
+    }
 }
