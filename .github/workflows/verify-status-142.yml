@@ -2,13 +2,13 @@ name: CGER Canvas 1.4.2
 on:
   push:
     branches: [verify/native-portability]
-    paths: [.github/workflows/verify-status-142.yml, status-142.patch]
+    paths: [.github/workflows/verify-status-142.yml, status-142b.patch]
 permissions:
   contents: read
 env:
   BASE: 30825bb1493fa9cbcdb82ae35ddb066ae8733f08
-  TREE: 948347243316893403c7b337d92c56d8e62a413f
-  PATCH_SHA: fe83c42f26892679f12389663941fc39c36a602a1794c13bcf5f8a3e2ba34be7
+  TREE: a3a1cdd455494177e4ff4fa870297b2d8985d5a2
+  PATCH_SHA: 18d7240f40d9263184ecd2fee46efcfd01aa2a4b7df1f9bc1c42d50973230072
 jobs:
   desktop:
     strategy:
@@ -32,10 +32,10 @@ jobs:
         run: |
           set -eu
           git config --local core.autocrlf false
-          git show HEAD:status-142.patch > status-142.patch
-          node -e "if(require('crypto').createHash('sha256').update(require('fs').readFileSync('status-142.patch')).digest('hex')!==process.env.PATCH_SHA)throw Error('source mismatch')"
+          git show HEAD:status-142b.patch > status-142b.patch
+          node -e "if(require('crypto').createHash('sha256').update(require('fs').readFileSync('status-142b.patch')).digest('hex')!==process.env.PATCH_SHA)throw Error('source mismatch')"
           git read-tree "$BASE"
-          git apply --cached status-142.patch
+          git apply --cached status-142b.patch
           test "$(git write-tree)" = "$TREE"
           git checkout-index --all --prefix=verified/
           cd verified
