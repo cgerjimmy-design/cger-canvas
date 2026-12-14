@@ -1,0 +1,248 @@
+name: CGER 1.4.1 offline package size check
+on:
+  push:
+    branches: [verify/native-portability]
+    paths: [.github/workflows/offline-size.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 30825bb1493fa9cbcdb82ae35ddb066ae8733f08
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Apply only the packaging changes to the released source
+        shell: bash
+        run: |
+          set -eu
+          git config core.autocrlf false
+          git checkout-index --force --all
+          cat > offline.diff <<'PATCH'
+          diff --git a/scripts/cger/desktop-pack.mjs b/scripts/cger/desktop-pack.mjs
+          index a1b69c7..71862db 100644
+          --- a/scripts/cger/desktop-pack.mjs
+          +++ b/scripts/cger/desktop-pack.mjs
+          @@ -8,7 +8,11 @@ const sqlite={
+            "darwin-x64":"682f2d9850acd02e6209a2c1c5f7db19ec8c51ecc761b71a5501df56557c2f11",
+            "darwin-arm64":"c6fac315df023cf5efec45a3511e6515c6b0f7461a4a284b1b7a79c7ef8febe7",
+           };
+          -const copy=(from,to)=>cpSync(from,to,{recursive:true,verbatimSymlinks:true,filter:(name)=>!/[\\/](?:\.bin|\.package-lock\.json|\.cache|\.DS_Store)$/.test(name)});
+          +const copy=(from,to,platform)=>cpSync(from,to,{recursive:true,verbatimSymlinks:true,filter:(name)=>{
+          + // MiniMax ships separate, self-contained computer-use binaries for four targets.
+          + const bundle = /[\\/]embedded[\\/]computer-use[\\/][^\\/]+[\\/]((?:darwin|win32)-(?:arm64|x64))$/.exec(name);
+          + if (platform && bundle) return bundle[1]===platform;
+          + return !/[\\/](?:\.bin|\.package-lock\.json|\.cache|\.DS_Store)$/.test(name)}});
+           function runtime(dir,platform) {
+            const base=join(cache,platform),dest=join(dir,"runtime",platform);
+            const modules=join(base,"node_modules");
+          @@ -17,7 +21,7 @@ function runtime(dir,platform) {
+            if(JSON.parse(readFileSync(join(modules,"@minimax-ai/code/package.json"))).version!=="0.8.8") throw Error("MiniMax Code package mismatch");
+            mkdirSync(dest,{recursive:true});
+            for(const file of platform==="win32-x64"?["node.exe","NODE-LICENSE.txt"]:["node","LICENSE"])copy(join(base,file),join(dest,file));
+          - copy(modules,join(dest,"node_modules"));
+          + copy(modules,join(dest,"node_modules"),platform);
+           }
+           if(target==="win"){
+            const root=resolve("dist/native-win");
+          @@ -33,5 +37,7 @@ if(target==="win"){
+            copy("dist/cger-canvas-mcp.cjs",join(app,"cger-canvas-mcp.cjs"));
+            runtime(app,"win32-x64");
+           }else if(target==="mac"){
+          - for(const arch of ["darwin-arm64","darwin-x64"])runtime(process.argv[3],arch);
+          + const arch=process.env.CGER_MAC_ARCH || "universal";
+          + if(!["arm64","x64","universal"].includes(arch))throw Error("Unexpected Mac architecture");
+          + for(const cpu of arch==="universal"?["arm64","x64"]:[arch])runtime(process.argv[3],"darwin-"+cpu);
+           }else throw Error("Expected win or mac");
+          diff --git a/scripts/cger/mac.sh b/scripts/cger/mac.sh
+          index e326d6c..94aefea 100755
+          --- a/scripts/cger/mac.sh
+          +++ b/scripts/cger/mac.sh
+          @@ -3,6 +3,14 @@ set -eu
+           cd "$(dirname "$0")/../.."
+           test -f dist/release/CGER-Canvas.html
+           ver=$(sed 's/^v//' VERSION)
+          +cpu=${CGER_MAC_ARCH:-universal}
+          +case "$cpu" in
+          +    universal) targets="arm64 x86_64" ;;
+          +    arm64) targets=arm64 ;;
+          +    x64) targets=x86_64 ;;
+          +    *) echo "Unsupported CGER_MAC_ARCH" >&2; exit 1 ;;
+          +esac
+          +out="dist/release/CGER-Canvas-macOS-$cpu.dmg"
+           work=$(mktemp -d "$PWD/dist/mac.XXXXXXXX")
+           stage="$work/image"
+           app="$stage/CGER 无限画布.app"
+          @@ -30,20 +38,21 @@ cat > "$app/Contents/Info.plist" <<EOF
+           </dict></plist>
+           EOF
+           plutil -lint "$app/Contents/Info.plist"
+          -for arch in arm64 x86_64; do
+          +for arch in $targets; do
+               xcrun swiftc -parse-as-library -swift-version 5 -O -target "$arch-apple-macosx15.0" \
+                   -module-cache-path "$PWD/dist/ModuleCache" -framework AppKit -framework WebKit \
+                   apps/web/mac/Canvas.swift apps/web/mac/CanvasVoice.swift apps/web/mac/CanvasMCP.swift -o "$work/$arch"
+           done
+           bin="$app/Contents/MacOS/Canvas"
+          -lipo -create "$work/arm64" "$work/x86_64" -output "$bin"
+          -case "$(lipo -archs "$bin")" in
+          -    "arm64 x86_64"|"x86_64 arm64") ;;
+          -    *) echo "Missing macOS architecture" >&2; exit 1 ;;
+          -esac
+          +if [ "$cpu" = universal ]; then
+          +    lipo -create "$work/arm64" "$work/x86_64" -output "$bin"
+          +else
+          +    cp "$work/$targets" "$bin"
+          +fi
+          +for arch in $targets; do lipo "$bin" -verify_arch "$arch"; done
+           codesign --force --sign - "$app"
+           codesign --verify --deep --strict "$app"
+           ln -s /Applications "$stage/Applications"
+          -hdiutil create -quiet -ov -format UDZO -volname 'CGER Canvas' -srcfolder "$stage" dist/release/CGER-Canvas-macOS-universal.dmg
+          -hdiutil verify -quiet dist/release/CGER-Canvas-macOS-universal.dmg
+          +hdiutil create -quiet -ov -format ULMO -volname 'CGER Canvas' -srcfolder "$stage" "$out"
+          +hdiutil verify -quiet "$out"
+           printf 'Verified %s\n' "$app"
+          diff --git a/scripts/cger/windows.nsi b/scripts/cger/windows.nsi
+          index e94de83..ecfc777 100644
+          --- a/scripts/cger/windows.nsi
+          +++ b/scripts/cger/windows.nsi
+          @@ -9,7 +9,8 @@ Name "${APP}"
+           OutFile "..\..\dist\release\CGER-Canvas-Windows-Setup.exe"
+           InstallDir "$LOCALAPPDATA\CGER-Canvas"
+           RequestExecutionLevel user
+          -SetCompressor zlib
+          +SetCompressor /SOLID lzma
+          +SetCompressorDictSize 64
+           !insertmacro MUI_PAGE_WELCOME
+           !insertmacro MUI_PAGE_INSTFILES
+           !insertmacro MUI_PAGE_FINISH
+          PATCH
+          git apply --ignore-space-change offline.diff
+          mkdir -p dist/release
+          cd dist/release
+          curl -fsSL https://github.com/cgerjimmy-design/cger-canvas/releases/download/v1.4.1/CGER-Canvas.html -o CGER-Canvas.html
+          node - <<'JS'
+          const fs=require('node:fs'), z=require('node:zlib')
+          const html=fs.readFileSync('CGER-Canvas.html')
+          if(require('node:crypto').createHash('sha256').update(html).digest('hex')!=='b619ddc67a0093bb6dbd879a98ce1b2b2c56bb226f5107a507dea70d7132dad8')throw Error('unexpected release')
+          fs.writeFileSync('../cger-canvas-mcp.cjs',z.gunzipSync(Buffer.from(html.toString().match(/id="mcp-package">([^<]+)/)[1],'base64')))
+          JS
+          cd ../../verification
+          printf '{"name":"canvas-verification","private":true,"type":"module"}' >package.json
+          npm install --no-audit --no-fund --no-save --ignore-scripts playwright@1.56.1
+          node node_modules/playwright/cli.js install chromium
+      - name: Create local offline installer
+        shell: bash
+        run: |
+          set -eu
+          if [ "$RUNNER_OS" = Windows ]; then
+            node scripts/cger/prepare-runtime.mjs win
+            export PATH="$PATH:/c/Program Files (x86)/NSIS:/c/Program Files/NSIS"
+            if ! command -v makensis >/dev/null; then choco install nsis -y --no-progress; fi
+            sh scripts/cger/windows.sh
+            wc -c dist/release/*.exe
+          else
+            node scripts/cger/prepare-runtime.mjs mac
+            cpu=$(node -p process.arch)
+            CGER_MAC_ARCH="$cpu" sh scripts/cger/mac.sh
+            wc -c dist/release/*.dmg
+          fi
+      - name: Check packaged runtime, installation, startup and project tools
+        shell: bash
+        run: |
+          set -eu
+          if [ "$RUNNER_OS" = Windows ]; then
+            export CGER_VERIFY_WINDOWS_UPGRADE=1
+            powershell.exe -NoProfile -NonInteractive -File verification/verify-win.ps1
+            cp "$LOCALAPPDATA/CGER-Canvas/desktop/resources/app/canvas.html" verification/local.html
+          else
+            mkdir -p "$RUNNER_TEMP/mounted"
+            hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mounted" dist/release/*.dmg
+            app="$RUNNER_TEMP/mounted/CGER 无限画布.app"
+            codesign --verify --deep --strict "$app"
+            node verification/portable.cjs "$app/Contents/Resources"
+            cp "$app/Contents/Resources/canvas.html" verification/local.html
+            "$app/Contents/MacOS/Canvas" >"$RUNNER_TEMP/app.log" 2>&1 &
+            pid=$!
+            sleep 9
+            kill -0 "$pid"
+            kill "$pid"
+            wait "$pid" || true
+            hdiutil detach "$RUNNER_TEMP/mounted"
+            echo PASS mounted Mac app startup
+          fi
+          cmp verification/local.html dist/release/CGER-Canvas.html
+          cat > verification/nodes-check.mjs <<'SMOKE'
+          import {page,browser} from './base.mjs'
+          import assert from 'node:assert/strict'
+          const btn=name=>page.getByRole('button',{name,exact:true}).first(),dlg=page.getByRole('dialog').last()
+          try {
+           await btn("新建画布").click();await btn('分享画布').waitFor()
+           await page.waitForFunction(async()=>{const db=await new Promise(resolve=>{const r=indexedDB.open('infinite-canvas-v1');r.onsuccess=()=>resolve(r.result)});const keys=await new Promise(resolve=>{const r=db.transaction('projects_v1').objectStore('projects_v1').getAllKeys();r.onsuccess=()=>resolve(r.result)});db.close();return keys.length===1})
+           await page.evaluate(async()=>{
+             const canvas=document.createElement('canvas');canvas.width=320;canvas.height=200
+             const ctx=canvas.getContext('2d');ctx.fillStyle='#587a9c';ctx.fillRect(0,0,320,200)
+             const still=await new Promise(r=>canvas.toBlob(r,'image/png'))
+             const buf=new ArrayBuffer(44+44100*4),view=new DataView(buf)
+             for(const [at,txt] of [[0,"RIFF"],[8,"WAVEfmt "],[36,"data"]])for(let i=0;i<txt.length;i++)view.setUint8(at+i,txt.charCodeAt(i))
+             for(const [at,val] of [[4,buf.byteLength-8],[16,16],[24,44100],[28,176400],[40,176400]])view.setUint32(at,val,true)
+             for(const [at,val] of [[20,1],[22,2],[32,4],[34,16]])view.setUint16(at,val,true)
+             for(let i=0;i<88200;i++)view.setInt16(44+2*i,Math.round(Math.sin((i%2?.009:.017)*i)*27000),true)
+             const get=r=>new Promise((yes,no)=>{r.onsuccess=()=>yes(r.result);r.onerror=()=>no(r.error)})
+             const db=await get(indexedDB.open('infinite-canvas-v1'))
+             const tx=db.transaction(['projects_v1','image_files','media_files'],'readwrite'),table=tx.objectStore('projects_v1'),[project]=await get(table.getAll())
+             tx.objectStore('image_files').put(still,'image:test')
+             tx.objectStore('media_files').put(new Blob([buf],{type:'audio/wav'}),'file:test')
+             const put=(id,type,x,y,metadata)=>({id,type,title:id,width:320,height:212,position:{x,y},metadata})
+             project.nodes=[put('a','image',100,100,{storageKey:'image:test'}),put('b','audio',100,440,{storageKey:'file:test'}),put('c','video',570,200,{composerContent:'原文'})]
+             table.put(project,project.id);await new Promise((yes,no)=>{tx.oncomplete=yes;tx.onerror=no});db.close()
+           })
+           const reload=async()=>{await page.reload({timeout:45000,waitUntil:'domcontentloaded'});await btn('分享画布').waitFor()}
+           await reload()
+           const go=async(id,name)=>{
+             const x=page.locator('[data-node-id="'+id+'"]')
+             await x.evaluate(el=>{const r=el.getBoundingClientRect();for(const e of ['pointerdown','mousedown','pointerup','mouseup','click'])el.dispatchEvent(new (e.startsWith('pointer')?PointerEvent:MouseEvent)(e,{bubbles:true,button:0,buttons:e.endsWith('down')?1:0,pointerId:1,isPrimary:true,pointerType:'mouse',clientX:r.x+5,clientY:r.y+12}))})
+             await page.locator('[data-node-toolbar="'+id+'"]').getByRole('button',{name,exact:true}).click()
+           }
+           const submit=async name=>{await dlg.getByRole('button',{name,exact:true}).click();await dlg.waitFor({state:'hidden'})}
+           await go('a','绑定主体');await dlg.getByLabel('主体名称').fill('林夏');await submit('新建并绑定')
+           await go('a','绑定场景');await dlg.getByLabel('场景名称').fill('北站');await submit('新建并绑定')
+           await go('b','绑定音色');await dlg.getByLabel('选择主体').selectOption({label:'林夏'});await submit('确认绑定')
+           await go('c','引用档案')
+           for(const name of ['林夏 · 主体','林夏 · 音色','北站 · 场景'])await dlg.getByRole('checkbox',{name:new RegExp(name)}).check()
+           await submit('连线并引用 · 3')
+           const read=async()=>page.evaluate(async()=>{
+             const get=r=>new Promise((yes,no)=>{r.onsuccess=()=>yes(r.result);r.onerror=()=>no(r.error)})
+             const db=await get(indexedDB.open('infinite-canvas-v1'))
+             const [p]=await get(db.transaction("projects_v1").objectStore("projects_v1").getAll())
+             const rows=p.nodes.filter(n=>n.type==='audio'),data=[]
+             for (const n of rows) {
+               const blob=await get(db.transaction('media_files').objectStore('media_files').get(n.metadata.storageKey))
+               data.push(new Int16Array(await blob.arrayBuffer(),44))
+             }
+             db.close()
+             return {prompt:p.nodes.find(n=>n.id==='c')?.metadata?.composerContent,edges:p.connections.length,parts:data.length,exact:data.length===3&&data[0].length===data[1].length+data[2].length&&data[0].every((v,i)=>v===(i<data[1].length?data[1][i]:data[2][i-data[1].length]))}
+           })
+           for(let n=0;n<60&&(await read()).edges!==2;n++)await page.waitForTimeout(200)
+           const saved=await read()
+           assert.equal(saved.edges,2);assert.match(saved.prompt,/原文.*林夏.*音色.*北站/s)
+           await reload()
+           await page.locator('[data-node-binding="a"]').waitFor()
+           console.log('PASS canvas-only subject, scene, voice, prompt and edges after reload')
+           await go('b','音频修剪');await submit('从播放头剪开')
+           for(let n=0;n<60&&(await read()).parts!==3;n++)await page.waitForTimeout(200)
+           assert.equal((await read()).exact,true)
+           assert.equal(await page.locator('.cger-cut').count(),0)
+           console.log('PASS audio node split, two-channel exact PCM roundtrip, timeline stayed closed')
+          }finally{await browser.close()}
+          SMOKE
+          (cd verification && node nodes-check.mjs)
