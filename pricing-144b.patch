@@ -1,0 +1,1171 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index f8ce21954fddf443b2cce50415fbf14ef8ee8069..10655a855bff26a7031567fcc9a2eea844842cd0 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,13 @@
+ 
+ ## Unreleased
+ 
++## v1.4.4
++
+++ [新增] 桌面版发现正式新版后自动下载并校验安装包，正常退出后备份安装，下次打开生效。网页版保留手动下载。
+++ [修复] CGER 节点在提交新任务前核对当前密钥的可用余额，明确不足时直接提示。已提交任务仍可查单和下载。
+++ [修复] 按秒视频的生成按钮根据本次使用的参考视频和当前模型报价计算整单预估价，断开参考后即时恢复基础价。
+++ [新增] 生成节点显示本地提交日期和时间，精确到秒。继续查单保留原时间，手动找回使用原订单时间。
++
+ ## v1.4.3
+ 
+ + [修复] CGER 视频订单待核对时保留任务号，画布打开期间每分钟只查原单，可立即查询，旧节点缺号时可找回原单。不会另付费重发。
+diff --git a/README.md b/README.md
+index 12e3ccad17bde2bb13ca2b20d8b82df769715fae..6faaffbcd876752008a44a0f90e4c40dad53fc5b 100644
+--- a/README.md
++++ b/README.md
+@@ -3,7 +3,7 @@
+ <h1 align="center">CGER 无限画布</h1>
+ <p align="center">把文字、参考图、分镜和视频连成一张可编辑的画布。</p>
+ 
+-## 下载 v1.4.3
++## 下载 v1.4.4
+ 
+ | 平台 | 下载 | 打开方式 |
+ | --- | --- | --- |
+@@ -13,9 +13,11 @@
+ 
+ [全部安装包与 SHA-256 校验清单](https://github.com/cgerjimmy-design/cger-canvas/releases/latest) · [问题反馈](https://github.com/cgerjimmy-design/cger-canvas/issues)
+ 
+-v1.4.3 启动时查询 GitHub 正式版，画布在前台每分钟读取一次 [公开版本号](https://cgerjimmy-design.github.io/cger-canvas/version.txt)，切回时补查。发现新版本后向 GitHub 核对发布信息，点击顶部绿色提示即可查看说明并下载。Pages 不可用时保留原有 GitHub 检查。检查不携带账号、API Key 或画布内容，不自动安装。
++生成节点下方显示任务提交时间，使用本机时区。原单恢复保留提交时间，缺少时间的旧任务留空。连接参考视频时，支持相应计价的按秒模型会在生成按钮上显示含参考的整单预估价，断开后自动更新。
+ 
+-v1.4.0 和 v1.4.1 可点击顶部版本号 →「检查更新」。v1.3.0 及更早的桌面版请从正式发布页手动升级。升级前请导出重要画布备份。
++从 v1.4.4 起，Windows 和 Mac 桌面版启动时检查 GitHub 正式版，前台每分钟读取[公开版本号](https://cgerjimmy-design.github.io/cger-canvas/version.txt)，切回时补查。发现新版后自动下载并校验 SHA-256。点击顶部版本号可查看进度。显示「安装包已校验」后正常退出，画布会在应用目录旁备份旧版并安装，下次打开生效。请等待安装完成再打开。升级不会强制关闭画布或自动重启。请从可写目录启动，Mac 请先从磁盘映像拖出应用。下载失败时点「检查更新」重试。更新检查不发送账号、Key 或画布内容。
++
++v1.4.3 及以前的桌面版需先手动安装一次新版。单文件网页版继续手动下载，保留原路径。升级前建议导出重要画布备份。
+ 
+ ## 找回视频与本机保存
+ 
+diff --git a/VERSION b/VERSION
+index 5beebea89c0857cbc0828d5b891ed5fb63d58ce6..44c34055613ab8d4e5d2f34aaf13668b0afc46c3 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-v1.4.3
+\ No newline at end of file
++v1.4.4
+\ No newline at end of file
+diff --git a/apps/web/mac/Canvas.swift b/apps/web/mac/Canvas.swift
+index 0cdcb921f75740eced5deb86700a490c72a74ed0..f2f822076ce374f004421e24047b86e6044642f2 100644
+--- a/apps/web/mac/Canvas.swift
++++ b/apps/web/mac/Canvas.swift
+@@ -317,7 +317,7 @@ final class StagedBlob: StagedFile {
+     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+     func applicationDidResignActive(_ notification: Notification) { voice.pauseCapture() }
+     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { voice.stop() }
+-    func applicationWillTerminate(_ notification: Notification) { voice.stop(); subscriptions.stopAll(); storage.active.removeAll(); bucketTransport.active.removeAll(); mcp.disconnect(); draft.discard() }
++    func applicationWillTerminate(_ notification: Notification) { voice.stop(); subscriptions.installOnExit(); subscriptions.stopAll(); storage.active.removeAll(); bucketTransport.active.removeAll(); mcp.disconnect(); draft.discard() }
+     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy)->Void) {
+         guard let url = action.request.url else { decisionHandler(.cancel); return }
+         if url.isFileURL && url.standardizedFileURL.path == document.standardizedFileURL.path { return decisionHandler(.allow) }
+@@ -497,6 +497,49 @@ final class StagedBlob: StagedFile {
+ 
+ // The system owns the login. Only expose selected text, model names and quota summaries to the canvas.
+ @MainActor final class SubscriptionHost: NSObject, WKScriptMessageHandlerWithReply {
++    private var updater: Process?
++    private var receipt: String?
++    private func updateProcess(_ mode: String) throws -> Process {
++        guard let node=canvasNode, let helper=Bundle.main.url(forResource:"updates",withExtension:"cjs"),
++              let current=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String,
++              let cache=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask).first
++        else { throw CocoaError(.fileNoSuchFile) }
++        let task=Process()
++        task.environment=ProcessInfo.processInfo.environment.filter {["HOME","USER","TMPDIR","LANG","LC_ALL","PATH"].contains($0.key)}
++        task.executableURL=URL(fileURLWithPath:node)
++        task.arguments=[helper.path,mode,cache.appendingPathComponent(Bundle.main.bundleIdentifier! + "/updates").path,Bundle.main.bundlePath,current]
++        task.currentDirectoryURL=cache
++        task.standardInput=FileHandle.nullDevice
++        task.standardOutput=FileHandle.nullDevice
++        task.standardError=FileHandle.nullDevice
++        return task
++    }
++    private func prepareUpdate(_ reply: @escaping (Any?,String?) -> Void) {
++        guard updater==nil else { return reply(nil,"正在准备更新") }
++        do {
++            let task=try updateProcess("prepare"), pipe=Pipe()
++            task.standardOutput=pipe
++            task.terminationHandler={ finished in
++                let data=pipe.fileHandleForReading.readDataToEndOfFile()
++                DispatchQueue.main.async {
++                    self.updater=nil
++                    guard finished.terminationStatus==0, let result=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
++                          let next=result["next"] as? String else {return reply(nil,"无法下载或校验更新")}
++                    self.receipt=String(data:data,encoding:.utf8)
++                    reply(["next":next,"failed":result["failed"] as? Bool ?? false],nil)
++                }
++            }
++            try task.run()
++            updater=task
++        } catch {reply(nil,"无法启动更新组件")}
++    }
++    func installOnExit() {
++        if let task=updater,task.isRunning { task.terminate() }
++        guard let receipt, let task=try? updateProcess("install") else {return}
++        task.arguments=(task.arguments ?? []) + [receipt,String(ProcessInfo.processInfo.processIdentifier)]
++        try? task.run()
++    }
++
+     let folders=ProjectFiles()
+     private var jobs = [String: Process]()
+     private let clients = ["codex":"com.openai.codex", "claude":"com.anthropic.claudefordesktop",
+@@ -522,6 +565,7 @@ final class StagedBlob: StagedFile {
+               page.standardizedFileURL.path == Bundle.main.url(forResource:"canvas",withExtension:"html")?.standardizedFileURL.path,
+               let request = message.body as? [String:Any], let op = request["op"] as? String
+         else { return reply(nil,"仅限当前本机画布") }
++        if op=="prepareUpdate" { return prepareUpdate(reply) }
+         if op.hasPrefix("folder"), let project=request["project"] as? String,!project.isEmpty {
+             do {reply(try folders.handle(op,request,project),nil)}
+             catch let e as NSError {reply(nil,e.domain=="CGER.Folder" ? e.localizedDescription : "文件夹已移动、没有访问权限或文件已变动。请刷新目录或重新选择。")}
+diff --git a/apps/web/mac/subscriptions.cjs b/apps/web/mac/subscriptions.cjs
+index 42a2627b2e6a07f1eb979dc000986b8d87f4536e..0dc160d6c2895b3aa048621cca7be56a98e599f8 100644
+--- a/apps/web/mac/subscriptions.cjs
++++ b/apps/web/mac/subscriptions.cjs
+@@ -175,7 +175,7 @@ async function codexCatalog() {
+     });
+ 
+     try {
+-        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.3" } });
++        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.4" } });
+         send({ method: "initialized", params: {} });
+         const { account } = await rpc("account/read", { refreshToken: false });
+         if (!account) refuse("未登录 Codex。请在官方桌面版用 ChatGPT 登录。" + (windows ? "使用 WSL 时还需在 Windows 端登录。" : ""));
+@@ -391,7 +391,7 @@ async function miniCatalog() {
+     const call = (id, method, params) => proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+     proc.once("error", () => lines.close());
+     try {
+-        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.3" } });
++        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.4" } });
+         for await (const line of lines) {
+             if (!line.startsWith("{")) continue;
+             const res = JSON.parse(line);
+diff --git a/apps/web/mac/updates.cjs b/apps/web/mac/updates.cjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0827bbbe5cdf4f25eedd6028b2467b700e3edb5e
+--- /dev/null
++++ b/apps/web/mac/updates.cjs
+@@ -0,0 +1,166 @@
++"use strict";
++// The renderer can request a check, never an installer, a digest or a path.
++const fs = require("node:fs");
++const path = require("node:path");
++const { createHash, randomUUID } = require("node:crypto");
++const { pipeline } = require("node:stream/promises");
++const { execFileSync } = require("node:child_process");
++const { setTimeout: sleep } = require("node:timers/promises");
++const { join, dirname } = path;
++const repo = "cgerjimmy-design/cger-canvas";
++const win = process.platform === "win32";
++const file = win ? "CGER-Canvas-Windows-Setup.exe" : "CGER-Canvas-macOS-universal.dmg";
++const version = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
++function check(ok) { if (!ok) throw Error("Invalid update"); }
++function newer(candidate, installed) {
++    check(version.test(candidate) && version.test(installed));
++    const a = candidate.split("."), b = installed.split(".");
++    const i = a.findIndex((v, i) => v !== b[i]);
++    return i >= 0 && BigInt(a[i]) > BigInt(b[i]);
++}
++function release(data, installed) {
++    const tag = data.tag_name;
++    check(data.draft === false && data.prerelease === false &&
++        typeof tag === "string" && tag.startsWith("v") && newer(tag.slice(1), installed));
++    const url = "https://github.com/" + repo + "/releases/download/" + tag + "/" + file;
++    const assets = data.assets.filter(a => a.name === file);
++    const a = assets[0];
++    check(assets.length === 1 && a.state === "uploaded" && a.browser_download_url === url &&
++        Number.isSafeInteger(a.size) && a.size > 0 && /^sha256:[a-f0-9]{64}$/.test(a.digest));
++    return { url, size: a.size, sha: a.digest.slice(7), next: tag.slice(1) };
++}
++async function verified(name, info) {
++    if (!fs.existsSync(name)) return false;
++    const s = fs.lstatSync(name);
++    if (!s.isFile() || s.size !== info.size) return false;
++    const h = createHash("sha256");
++    for await (const part of fs.createReadStream(name)) h.update(part);
++    return h.digest("hex") === info.sha;
++}
++async function download(root, current, request = fetch) {
++    const opts = { credentials: "omit", redirect: "manual", cache: "no-store" };
++    const r = await request("https://api.github.com/repos/" + repo + "/releases/latest", opts);
++    check(r.status === 200);
++    const info = release(await r.json(), current);
++    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
++    const target = join(root, info.sha + "-" + file);
++    if (await verified(target, info)) return info;
++    const part = target + "." + randomUUID() + ".part";
++    try {
++        let response = await request(info.url, opts);
++        if ([301,302,303,307,308].includes(response.status)) {
++            const location = new URL(response.headers.get("location"));
++            check(["https://release-assets.githubusercontent.com", "https://objects.githubusercontent.com"].includes(location.origin));
++            response = await request(location.href, opts);
++        }
++        check(response.status === 200);
++        await pipeline(response.body, fs.createWriteStream(part, { flags: "wx", mode: 0o600 }));
++        check(await verified(part, info));
++        fs.renameSync(part, target);
++        return info;
++    } finally { fs.rmSync(part, {force: true}); }
++}
++const run = (cmd, ...args) => execFileSync(cmd, args, {windowsHide:true, encoding:"utf8", stdio:["ignore","pipe","ignore"]}).trim();
++const plist = app => join(app, "Contents", "Info.plist");
++const read = (app, key) => run("/usr/bin/plutil", "-extract", key, "raw", "-o", "-", plist(app));
++function installed(app) {
++    check(fs.lstatSync(app).isDirectory());
++    if (!win) return read(app, "CFBundleShortVersionString");
++    const pkg = JSON.parse(fs.readFileSync(join(app,"desktop","resources","app","package.json"),"utf8"));
++    check(pkg.name === "cger-canvas" && fs.existsSync(join(app,"desktop","CGER-Canvas.exe")));
++    return pkg.version;
++}
++function prepareMac(image, app, stage, next) {
++    const mount = fs.mkdtempSync(join(require("node:os").tmpdir(),"cger-volume-")), bundle = join(stage, "new.app");
++    const verify = p => run("/usr/bin/codesign","--verify","--deep","--strict",p);
++    run("/usr/bin/hdiutil","attach","-readonly","-nobrowse","-mountpoint",mount,image);
++    try {
++        run("/usr/bin/ditto", join(mount,"CGER 无限画布.app"), bundle);
++    } finally { run("/usr/bin/hdiutil","detach",mount); fs.rmdirSync(mount); }
++    verify(bundle);
++    const id = read(app,"CFBundleIdentifier");
++    check(["design.cger.canvas","cn.local.CGERCanvas"].includes(id) &&
++        read(bundle,"CFBundleIdentifier")==="design.cger.canvas" &&
++        read(bundle,"CFBundleExecutable")==="Canvas" && installed(bundle)===next);
++    // Preserve the personal edition's WebKit identity, URL schemes and local settings.
++    if (id === "cn.local.CGERCanvas") {
++        const settings = a => JSON.parse(run("/usr/bin/plutil","-convert","json","-o","-",plist(a)));
++        const previous = settings(app), fresh = settings(bundle);
++        for (const key of ["CFBundleIdentifier","CFBundleURLTypes","CanvasBucketHost","CanvasBucketPrefix","CGERMiniMaxCLI"]) {
++            if (Object.hasOwn(previous,key)) fresh[key] = previous[key];
++        }
++        execFileSync("/usr/bin/plutil",["-convert","xml1","-o",plist(bundle),"-"], { input: JSON.stringify(fresh) });
++        run("/usr/bin/codesign","--force","--sign","-",bundle);
++        verify(bundle);
++    }
++    return bundle;
++}
++// Only application files move. Keep backups outside the application and data directories.
++function swap(pairs, validate) {
++    const undo = [];
++    try {
++        for (const [old, fresh, backup] of pairs) {
++            if (fs.existsSync(old)) {
++                fs.renameSync(old,backup);
++                undo.unshift([backup,old]);
++            }
++            fs.renameSync(fresh,old);
++            undo.unshift([old,fresh]);
++        }
++        validate();
++    } catch (e) {
++        for (const [from,to] of undo) fs.renameSync(from,to);
++        throw e;
++    }
++}
++async function install(root, app, current, info, pid) {
++    check(newer(info.next,current) && /^[a-f0-9]{64}$/.test(info.sha) && Number.isSafeInteger(pid) && pid > 0);
++    const source = join(root, info.sha + "-" + file);
++    check(await verified(source,info));
++    while (true) {
++        try { process.kill(pid, 0); } catch (e) { if (e.code==="ESRCH") break; throw e; }
++        await sleep(200);
++    }
++    check(installed(app)===current);
++    const stage = fs.mkdtempSync(join(dirname(app),".cger-update-"));
++    const backup = join(stage,"previous");
++    fs.mkdirSync(backup);
++    let pairs;
++    if (win) {
++        const fresh = join(stage,"new");
++        execFileSync(source,["/S","/STAGE","/D="+fresh],{windowsHide:true,windowsVerbatimArguments:true});
++        check(installed(fresh)===info.next);
++        pairs = ["Canvas.ico","CGER-Canvas.html","LICENSE.txt","Uninstall.exe","desktop"]
++            .map(name=>[join(app,name),join(fresh,name),join(backup,name)]);
++    } else {
++        pairs = [[app,prepareMac(source,app,stage,info.next),join(backup,path.basename(app))]];
++    }
++    check(installed(app)===current);
++    swap(pairs,()=>{
++        check(installed(app)===info.next);
++        if (win) run(join(process.env.SystemRoot,"System32","reg.exe"),"add",
++            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CGERCanvas",
++            "/v","DisplayVersion","/t","REG_SZ","/d",info.next,"/f");
++    });
++    fs.rmSync(source,{force:true});
++}
++module.exports = { file, release, download, verified, swap, install, installed };
++if (require.main===module) {
++    const [op,root,app,current,receipt,parent] = process.argv.slice(2);
++    const error = join(root,"failed");
++    (async()=>{
++        check(installed(app)===current);
++        if(op==="prepare") {
++            const info = await download(root,current);
++            const failed = fs.existsSync(error);
++            fs.rmSync(error,{force:true});
++            process.stdout.write(JSON.stringify({...info,failed}));
++        } else {
++            check(op==="install");
++            await install(root,app,current,JSON.parse(receipt),Number(parent));
++        }
++    })().catch(()=>{
++        if(op==="install") try {fs.writeFileSync(error,"1");} catch {}
++        process.exitCode=1;
++    });
++}
+diff --git a/apps/web/windows/main.cjs b/apps/web/windows/main.cjs
+index 5a34e88fd5c4ee27a318955c1d1585043d03bdbf..1e0a09050c399dc21959220f50072cd2cf5530e2 100644
+--- a/apps/web/windows/main.cjs
++++ b/apps/web/windows/main.cjs
+@@ -18,6 +18,33 @@ const providers={codex:"ChatGPT · Codex",antigravity:"Antigravity",minimax:"Min
+ const clients={doubao:["Doubao","豆包"],minimax:["MiniMax Code","MiniMax"],codex:["Codex"],antigravity:["Antigravity"],claude:["Claude"],deepseek:["DeepSeek Harness","DeepSeek"]};
+ const jobs=new Map();
+ let files,win;
++let receipt, preparing;
++const updateArgs = op => [path.join(__dirname,"updates.cjs"),op,path.join(app.getPath("userData"),"updates"),
++    path.resolve(__dirname,"../../.."),app.getVersion()];
++async function prepareUpdate() {
++    if (!preparing) {
++        preparing=execute(bundled,updateArgs("prepare"),options).then(({stdout})=>{
++            const info=JSON.parse(stdout);
++            receipt=stdout;
++            return {next:info.next,failed:info.failed};
++        }).finally(()=>{preparing=undefined;});
++    }
++    return preparing;
++}
++app.once("will-quit",()=>{
++    if(!receipt)return;
++    // A process running the installed node.exe would keep the old directory locked.
++    try {
++        const args=updateArgs("install"), cache=args[2];
++        const nodeCopy=path.join(cache,"update-node.exe");
++        fs.copyFileSync(bundled,nodeCopy);
++        const child=spawn(nodeCopy,[...args,receipt,String(process.pid)],{
++            detached:true,windowsHide:true,stdio:"ignore",cwd:cache,shell:false,
++        });
++        child.on("error",()=>fs.writeFileSync(path.join(cache,"failed"),"1"));
++        child.unref();
++    } catch { /* The original application is still installed. */ }
++});
+ function application(id) {
+     if (!Object.hasOwn(clients,id)) return;
+     for (const root of [path.join(process.env.LOCALAPPDATA,"Programs"),process.env.LOCALAPPDATA,process.env.ProgramFiles]) {
+@@ -89,6 +116,7 @@ async function addClient(client){
+     }
+ }
+ async function subscriptions(r) {
++    if(r.op==="prepareUpdate")return prepareUpdate();
+     const {op,provider,id,project}=r;
+     if(op==="desktops"){
+         const names=Object.keys(clients).filter(application);
+diff --git a/apps/web/windows/package.json b/apps/web/windows/package.json
+index c691f5bc81457ab0788a0c8c8329ad4563d47402..86f0a69d7ad4f3df2af0e62c4c33f7eb362464e3 100644
+--- a/apps/web/windows/package.json
++++ b/apps/web/windows/package.json
+@@ -1 +1 @@
+-{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.4.3","main":"main.cjs"}
++{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.4.4","main":"main.cjs"}
+diff --git a/packages/model-runtime/src/execute.ts b/packages/model-runtime/src/execute.ts
+index 45418b47759ce44643705ba2ca583a55984f4903..5155dc8e25d61d044de72fda01a3230ae5c21015 100644
+--- a/packages/model-runtime/src/execute.ts
++++ b/packages/model-runtime/src/execute.ts
+@@ -54,6 +54,9 @@ export function toModelError(error: unknown, proxied?: ScriptHost["proxied"], ap
+     else if (networkCode === "ECONNABORTED" || networkCode === "ETIMEDOUT") code = "MODEL_TIMEOUT";
+     else if (axios.isAxiosError(error) && !error.response) code = "MODEL_NETWORK";
+     const reason = getModelErrorMessage(response?.data, apiKey);
++    if (status === 402 && reason && /^Insufficient (account balance|key balance|credits)$/i.test(reason)) {
++        return new ModelExecutionError("MODEL_FAILED", "CGER 可用余额不足，生成已拒绝。请检查账户余额和当前 Key 的限额。");
++    }
+     if (!reason && message === "TEXT_NETWORK_FAILED") code = "MODEL_NETWORK";
+     if (!reason && message === "TEXT_PROXY_FAILED") code = "MODEL_PROXY";
+     const fallback = !response && !axios.isAxiosError(error) && (code === "MODEL_FAILED" || code === "MODEL_RESULT_MISSING") ? lastReason : undefined;
+diff --git a/packages/shared/src/canvas/schema/canvas.ts b/packages/shared/src/canvas/schema/canvas.ts
+index 5399aa7c0c5b958cb3cf7f16cdfd76ac555e9a0c..aaeabbcef09f703aebcbf83af5c0def66268b973 100644
+--- a/packages/shared/src/canvas/schema/canvas.ts
++++ b/packages/shared/src/canvas/schema/canvas.ts
+@@ -85,6 +85,7 @@ export const nodeMetadataSchema = z.object({
+     bytes: z.number().optional(),
+     durationMs: z.number().optional(),
+     tasks: z.array(z.object({ taskId: z.string(), projectId: z.string(), nodeId: z.string(), slotId: z.string().optional(), sourceId: z.string() })).optional(),
++    generationSubmittedAt: z.number().optional(),
+     webVideoSubmissionId: z.string().min(1).optional(),
+     webVideoTask: webVideoTaskSchema.optional(),
+     groupId: z.string().optional(),
+diff --git a/packages/shared/src/channels.ts b/packages/shared/src/channels.ts
+index 0f8b57fec2f8814a81aa77c76d2886c7ed7aebf8..4957f5d7e02b685e5d92971e7430d294c9fb6d09 100644
+--- a/packages/shared/src/channels.ts
++++ b/packages/shared/src/channels.ts
+@@ -8,7 +8,8 @@ export type ModelListFormat = "openai" | "gemini";
+ 
+ export type ChannelModel = {
+     /** CGER directory metadata, with no credentials or request URLs. */
+-    catalog?: { bucket: number; price: number; fee: string; prices?: Record<string, number>; summary: string; warning?: string;
++    catalog?: { bucket: number; price: number; fee: string; prices?: Record<string, number>;
++        referenceVideo?: Record<string, { multiplier: number; step: number }>; summary: string; warning?: string;
+         seconds?: number[]; defaultSeconds?: number; resolutions?: string[]; ratios?: string[] };
+     unavailable?: boolean;
+     name: string;
+diff --git a/packages/shared/src/plugins.ts b/packages/shared/src/plugins.ts
+index 3e8735f229ea841b4fa19e0274335dd98191cbdf..5026960a3434c1e8012bbf115262404ded6bf4c8 100644
+--- a/packages/shared/src/plugins.ts
++++ b/packages/shared/src/plugins.ts
+@@ -120,6 +120,8 @@ export const pluginErrorMessages = {
+     PLUGIN_PROJECT_CHANGED: "画布已切换，当前操作已取消。",
+     CANVAS_MUSIC_FILE: "请选择一首下载好的 MP3，或含有音轨的 MP4。无法读取时，请在 Gemini 选择「仅音频」重新下载。",
+     CANVAS_MUSIC_CHANGED: "音乐节点已改变，文件没有写入。请确认目标节点后再导入。",
++    CGER_INSUFFICIENT_BALANCE: "CGER 可用余额不足，未提交生成。请检查账户余额和当前 Key 的限额。",
++    CGER_BALANCE_PENDING: "正在核对本次生成的余额，请勿重复提交。",
+     CANVAS_MUSIC_MANUAL: "这个节点使用 Google 音乐。请打开节点，点击「复制并打开 Google 音乐」，在 Gemini 确认生成。",
+     CANVAS_REFERENCE_MISSING: "引用的素材未连接或已失效，请重新连接，或用 @ 重新选择。",
+     PLUGIN_OPERATION_FAILED: "插件操作未完成，请重试或联系插件作者。",
+diff --git a/packages/workbench/src/components/canvas/canvas-node-generation.ts b/packages/workbench/src/components/canvas/canvas-node-generation.ts
+index 21a5a32ff5c3417ab0acf41a3b6e1d3e2aefb73b..50807caec171c5248f2120030d585b6d222fd3b4 100644
+--- a/packages/workbench/src/components/canvas/canvas-node-generation.ts
++++ b/packages/workbench/src/components/canvas/canvas-node-generation.ts
+@@ -43,10 +43,23 @@ type NodeGenerationGroupInput = {
+ 
+ export type NodeGenerationInput = NodeGenerationResourceInput | NodeGenerationGroupInput;
+ 
++function usesComposerSelection(inputs: NodeGenerationInput[], tokens: ReturnType<typeof parseComposerTokens>) {
++    return tokens.some((token) => token.type === "reference" && inputs.some(i => i.nodeId === token.nodeId && (i.type === "group" || i.type === "text")));
++}
++
++// A text or group token switches generation to the explicitly selected inputs.
++export function hasQuotedVideo(inputs: NodeGenerationInput[], prompt: string) {
++    const tokens = parseComposerTokens(prompt);
++    const selected = usesComposerSelection(inputs, tokens)
++        ? inputs.filter(input => tokens.some(t => t.type === "reference" && t.nodeId === input.nodeId))
++        : inputs;
++    return flattenGenerationInputs(selected).some(resource => !!resource.video);
++}
++
+ export function buildNodeGenerationContext(nodeId: string, nodes: readonly ReadonlyCanvasNode[], connections: readonly ReadonlyCanvasConnection[], prompt: string, binding?: ScopeBinding): NodeGenerationContext {
+     const inputs = buildNodeGenerationInputs(nodeId, nodes, connections, "execute", binding);
+     const tokens = parseComposerTokens(prompt);
+-    if (tokens.some((token) => token.type === "reference" && inputs.some(i => i.nodeId === token.nodeId && (i.type === "group" || i.type === "text")))) {
++    if (usesComposerSelection(inputs, tokens)) {
+         return buildComposerGenerationContext(inputs, tokens);
+     }
+ 
+diff --git a/packages/workbench/src/components/canvas/canvas-node-prompt-panel.tsx b/packages/workbench/src/components/canvas/canvas-node-prompt-panel.tsx
+index 7b71346e76f95d5dd7fa24818eb8770451483eaf..010ab43880e0f7afd329268293a3fec6b50febb6 100644
+--- a/packages/workbench/src/components/canvas/canvas-node-prompt-panel.tsx
++++ b/packages/workbench/src/components/canvas/canvas-node-prompt-panel.tsx
+@@ -1,8 +1,9 @@
+ import "./prompt-panel.css";
+ import { NodeMemory } from "../agent/project-memory";
+ import { usePromptResize } from "./prompt-resize";
++import { buildNodeGenerationInputs, hasQuotedVideo } from "./canvas-node-generation";
+ import { generationPrice } from "@workbench/lib/canvas/generation-price";
+-import { useEffect, useRef, useState } from "react";
++import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+ import { CanvasSegments } from "./canvas-segments";
+ import { GoogleMusic } from "./google-music";
+ import { ArrowUp, LoaderCircle, Maximize2, Square } from "lucide-react";
+@@ -44,9 +45,9 @@ type CanvasNodePromptPanelProps = {
+ 
+ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: CanvasNodePromptPanelProps) {
+     const { node, isGenerating: isRunning } = ctx;
+-    const nodes = ctx.getNodes();
++    const { nodes, connections } = useSyncExternalStore(ctx.subscribe, ctx.getSnapshot);
+     const connectedNodes = ctx.getUpstream();
+-    const mentionReferences = buildNodeMentionReferences(node, nodes, ctx.getConnections(), ctx.scope)
++    const mentionReferences = buildNodeMentionReferences(node, nodes, connections, ctx.scope)
+         .filter(r => mode === "video" || r.kind === "text" || (mode !== "audio" && r.kind === "image"));
+     const globalConfig = useEffectiveConfig();
+     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+@@ -55,7 +56,6 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }:
+     const nodeConfig = buildNodeConfig(globalConfig, node, mode);
+     // 固定宽高比的节点只保留分辨率选择，尺寸统一按该比例换算，一次生成一张。
+     const config = fixedRatio ? { ...nodeConfig, size: computeMediaSize(inferMediaScale(nodeConfig.size) === "auto" ? "2k" : inferMediaScale(nodeConfig.size), fixedRatio), count: "1" } : nodeConfig;
+-    const price = generationPrice(config);
+     const resize = usePromptResize(() => {
+         if (!ctx.scope.signal.aborted) void ctx.commands.execute(canvasFocusNode, {nodeId: node.id}, {scope:ctx.scope}).catch(()=>{});
+     });
+@@ -63,6 +63,9 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }:
+     const hasImageContent = mode === "image" && Boolean(node.metadata?.storageKey || node.metadata?.content);
+     const canUseReferences = mentionReferences.some((reference) => reference.nodeId !== node.id && (mode === "audio" ? reference.kind === "text" : mode !== "text" || reference.kind === "text" || reference.kind === "image"));
+     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
++    const hasVideoReference = mode === "video" && mentionReferences.some(r => r.kind === "video") &&
++        hasQuotedVideo(buildNodeGenerationInputs(node.id, nodes, connections, "render", ctx.scope), prompt);
++    const price = generationPrice(config, hasVideoReference);
+     const music = mode === "audio" && node.type === "audio" && node.metadata?.googleMusic;
+     const musicLink = useRef<HTMLAnchorElement>(null);
+     const [expanded, setExpanded] = useState(false);
+diff --git a/packages/workbench/src/components/canvas/canvas-node.tsx b/packages/workbench/src/components/canvas/canvas-node.tsx
+index 3ba7dae31070b963015133a32486e9f277d2c137..56ad258f553072abc54e998d7920c1049a4c4e6c 100644
+--- a/packages/workbench/src/components/canvas/canvas-node.tsx
++++ b/packages/workbench/src/components/canvas/canvas-node.tsx
+@@ -16,6 +16,27 @@ import { useThemeStore } from "@workbench/stores/use-theme-store";
+ import { CanvasNodeType, type CanvasNodeData, type Position } from "@infinite-canvas/shared/canvas/schema/canvas";
+ import type { CanvasNodeAppearance, CanvasNodeContext, CanvasPluginHost } from "@infinite-canvas/plugin-sdk";
+ 
++const submissionClock = new Intl.DateTimeFormat("zh-CN", {
++    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
++});
++
++function SubmissionTime({ value, scale, color }: { value: number; scale: number; color: string }) {
++    const date = new Date(value);
++    if (value <= 0 || !Number.isFinite(date.getTime())) return null;
++    const label = submissionClock.format(date);
++    return (
++        <time
++            data-generation-time={value}
++            dateTime={date.toISOString()}
++            aria-label={`任务提交时间（本地）${label}`}
++            className="pointer-events-none absolute right-2 top-full origin-top-right whitespace-nowrap text-[11px] leading-4 tabular-nums"
++            style={{ color, transform: `scale(${Math.min(1, 1 / scale)})` }}
++        >
++            提交 {label}
++        </time>
++    );
++}
++
+ type ResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
+ const selectionColor = "var(--canvas-node-activeStroke, #2f80ff)";
+ 
+@@ -357,6 +378,10 @@ export const CanvasNode = React.memo(function CanvasNode({
+             {!referenceSelectionState && !isGroup ? <ConnectionHandleDot side="left" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "target")} /> : null}
+             {!referenceSelectionState && (definition?.hasSourceHandle ?? true) ? <ConnectionHandleDot side="right" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "source")} /> : null}
+ 
++            {!isGroup && data.metadata?.generationSubmittedAt != null && (
++                <SubmissionTime value={data.metadata.generationSubmittedAt} scale={scale} color={theme.node.muted} />
++            )}
++
+             {/* Counter-scale the panel so its on-screen size stays constant while the canvas zooms. */}
+             {showPanel && !isGroup && renderPanel ? (
+                 <div className="absolute left-1/2 top-full z-[70] w-[600px] pt-4" style={{ transform: `translateX(-50%) scale(${1 / scale})`, transformOrigin: "top center" }} data-node-panel={data.id}>
+diff --git a/packages/workbench/src/components/canvas/nodes/media.tsx b/packages/workbench/src/components/canvas/nodes/media.tsx
+index 1e380e9c578a5531257d620873046dc7254f1d97..83c38bfcc968aef44be3908515497332d4ca2fa4 100644
+--- a/packages/workbench/src/components/canvas/nodes/media.tsx
++++ b/packages/workbench/src/components/canvas/nodes/media.tsx
+@@ -19,7 +19,7 @@ export function MediaContent({ ctx }: CanvasNodeContentProps) {
+     if (node.metadata?.status === "loading") return (
+         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
+             <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
+-            <span role="status" className="text-xs">{progress?.label ?? "生成中"}</span>
++            <span role="status" className="text-xs">{progress?.label ?? (node.metadata.webVideoSubmissionId ? "正在提交，等待接单" : "生成中")}</span>
+             {progress?.label.startsWith("待核对") && node.metadata.webVideoTask?.id.startsWith("job_") && (
+                 <span className="select-text break-all px-3 font-mono text-[11px]" onMouseDown={e => e.stopPropagation()}>{node.metadata.webVideoTask.id}</span>
+             )}
+diff --git a/packages/workbench/src/components/layout/version-release-modal.tsx b/packages/workbench/src/components/layout/version-release-modal.tsx
+index 446e0250fb37b2ce2b8db13b34f1ac1aa10ff059..4578707f5c24e1463fce320b5caa32dad9d8bfc5 100644
+--- a/packages/workbench/src/components/layout/version-release-modal.tsx
++++ b/packages/workbench/src/components/layout/version-release-modal.tsx
+@@ -20,7 +20,7 @@ type VersionReleaseModalProps = {
+ };
+ 
+ export function VersionReleaseModal({ className, style }: VersionReleaseModalProps) {
+-    const { open, setOpen, latest, failed, releases, checking, hasNewVersion, checkLatestRelease } = useVersionCheck();
++    const { open, setOpen, latest, failed, installation, releases, checking, hasNewVersion, checkLatestRelease } = useVersionCheck();
+     const platform = /Win/i.test(navigator.platform) ? "Windows" : /Mac/i.test(navigator.platform) ? "macOS" : "网页版";
+     const downloads = latest?.downloads.slice().sort((a, b) => Number(b.label === platform) - Number(a.label === platform));
+     const trigger = useRef<HTMLButtonElement>(null);
+@@ -63,6 +63,17 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
+                             {checking ? "检查中…" : "检查更新"}
+                         </button>
+                     </div>
++                    {hasNewVersion && installation ? (
++                        <p role="status" className="mb-3 rounded-md bg-muted px-3 py-2 text-sm leading-6">
++                            {({
++                                loading: "正在后台下载并校验安装包，可继续使用画布。",
++                                ready: "安装包已校验。正常退出画布后自动备份并安装，下次打开生效。",
++                                retry: "上次未能安装，已保留原版。请确认应用目录可写，正常退出后会再次安装。",
++                                failed: "自动更新未就绪。请检查网络和磁盘空间，点「检查更新」重试，或手动下载安装。",
++                                browser: "单文件网页版需要手动下载。请备份画布后在原位置替换文件。",
++                            })[installation]}
++                        </p>
++                    ) : null}
+                     {failed ? <p role="status" className="mb-3 text-sm text-amber-700 dark:text-amber-300">
+                         暂时无法检查更新。{latest ? "上次查到的版本为 " + latest.tag + "。" : ""}请重试或打开 GitHub 查看。
+                     </p> : null}
+diff --git a/packages/workbench/src/hooks/use-version-check.ts b/packages/workbench/src/hooks/use-version-check.ts
+index d3969964f768637d6ed59a5133ff9d8fde95cd84..8966a60e1e336eb1ad3728c6a8fda43caef173ef 100644
+--- a/packages/workbench/src/hooks/use-version-check.ts
++++ b/packages/workbench/src/hooks/use-version-check.ts
+@@ -51,6 +51,7 @@ async function readLatest() {
+ }
+ 
+ type UpdateState = {
++    installation?: "loading" | "ready" | "retry" | "failed" | "browser";
+     latest?: Awaited<ReturnType<typeof readLatest>>;
+     checking: boolean;
+     failed: boolean;
+@@ -60,12 +61,46 @@ type UpdateState = {
+ // Share a single request across the project list, canvas and settings.
+ const useUpdateState = create<UpdateState>(() => ({ checking: false, failed: false, lastAttempt: 0 }));
+ 
++let preparing = false;
++async function prepareUpdate() {
++    const { latest, installation } = useUpdateState.getState();
++    if (!latest || !newer(latest.tag) || preparing || installation === "ready" || installation === "retry") return;
++    const host = (window as unknown as {
++        webkit?: { messageHandlers?: { canvasSubscriptions?: {
++            postMessage: (r: { op: string }) => Promise<{ next: string; failed: boolean }>;
++        } } };
++    }).webkit?.messageHandlers?.canvasSubscriptions;
++    if (!host) {
++        useUpdateState.setState({ installation: "browser" });
++        return;
++    }
++    preparing = true;
++    useUpdateState.setState({ installation: "loading" });
++    try {
++        const result = await host.postMessage({ op: "prepareUpdate" });
++        if (latest.tag !== "v" + result.next) throw Error();
++        useUpdateState.setState({ installation: result.failed ? "retry" : "ready" });
++    } catch {
++        useUpdateState.setState({ installation: "failed" });
++    } finally {
++        preparing = false;
++        if (latest.tag !== useUpdateState.getState().latest?.tag) {
++            useUpdateState.setState({ installation: undefined });
++            void prepareUpdate();
++        }
++    }
++}
++
+ async function checkLatestRelease(manual = false) {
+     const { checking, lastAttempt } = useUpdateState.getState();
+     if (checking || (!manual && Date.now() - lastAttempt < releaseInterval)) return;
+     useUpdateState.setState({ checking: true, failed: false, lastAttempt: Date.now() });
+     try {
+-        useUpdateState.setState({ latest: await readLatest(), checking: false });
++        const latest = await readLatest();
++        useUpdateState.setState(s => ({
++            latest, checking: false, installation: latest.tag === s.latest?.tag ? s.installation : undefined,
++        }));
++        void prepareUpdate();
+     } catch {
+         // Keep an already discovered update visible if the network goes away.
+         useUpdateState.setState({ failed: true, checking: false });
+@@ -101,12 +136,12 @@ async function checkVersionHint() {
+ 
+ export function useVersionCheck() {
+     const [open, setOpen] = useState(false);
+-    const { latest, checking, failed } = useUpdateState();
++    const { latest, checking, failed, installation } = useUpdateState();
+     useEffect(() => {
+         const refresh = () => { void checkVersionHint(); };
+         const reconnect = () => {
+             if (document.hidden) return;
+-            if (useUpdateState.getState().failed) void checkLatestRelease(true);
++            if (useUpdateState.getState().failed || useUpdateState.getState().installation === "failed") void checkLatestRelease(true);
+             else refresh();
+         };
+         if (!document.hidden && navigator.onLine) void checkLatestRelease();
+@@ -123,5 +158,5 @@ export function useVersionCheck() {
+             window.removeEventListener("online", reconnect);
+         };
+     }, []);
+-    return { open, setOpen, latest, checking, failed, releases, hasNewVersion: !!latest && newer(latest.tag), checkLatestRelease };
++    return { open, setOpen, latest, checking, failed, installation, releases, hasNewVersion: !!latest && newer(latest.tag), checkLatestRelease };
+ }
+diff --git a/packages/workbench/src/lib/canvas/generation-balance.ts b/packages/workbench/src/lib/canvas/generation-balance.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ff042ca5d59f3971a8c40db1086e08ec5f1bb03e
+--- /dev/null
++++ b/packages/workbench/src/lib/canvas/generation-balance.ts
+@@ -0,0 +1,40 @@
++import { PluginError } from "@infinite-canvas/shared/plugins";
++import { findGroupModel, type AiConfig } from "@workbench/stores/use-config-store";
++import { cgerBase, isCgerUrl } from "../model-utils";
++import type { CanvasSession } from "./canvas-session";
++import { generationPrice } from "./generation-price";
++
++const checking = new WeakMap<CanvasSession, Set<string>>();
++
++// Query the exact group used for this new request. Resuming an existing job never calls this.
++export async function checkGenerationBalance(session: CanvasSession, node: { readonly id: string }, config: AiConfig, video: boolean, parent: AbortSignal) {
++    const found = findGroupModel(config, config.model);
++    const original = session.getSnapshot().nodes.find(item => item.id === node.id);
++    const key = found?.group.apiKey?.trim();
++    if (!original) throw new PluginError("PLUGIN_NOT_FOUND");
++    if (!found?.model || !key || !isCgerUrl(found.channel.baseUrl) || found.model.scriptId !== "cger-" + found.model.capability) return;
++    const quote = generationPrice(config, video);
++    const amount = "amount" in quote && typeof quote.amount === "number" ? quote.amount : undefined;
++    if (amount === 0) return;
++    const active = checking.get(session) ?? new Set<string>();
++    if (active.has(node.id)) throw new PluginError("CGER_BALANCE_PENDING");
++    checking.set(session, active);
++    active.add(node.id);
++    const signal = AbortSignal.any([session.signal, parent]);
++    try {
++        // A key can have generation access without balance access. The relay still enforces the charge atomically.
++        const balance = await fetch(cgerBase + "/balance", {
++            headers: { Authorization: "Bearer " + key }, credentials: "omit", redirect: "error", cache: "no-store", signal,
++        }).then(response => response.ok ? response.json() : null).catch(() => null);
++        signal.throwIfAborted();
++        if (session.getSnapshot().nodes.find(item => item.id === node.id) !== original) throw new PluginError("PLUGIN_INACTIVE");
++        const available = balance?.available_balance;
++        if (balance?.currency !== "CNY" || !/^\d+(\.\d+)?$/.test(String(available))) return;
++        if (Number(available) === 0 || (amount !== undefined && Number(available) < amount)) {
++            window.dispatchEvent(new CustomEvent("cger:balance", { detail: found.group.id }));
++            throw new PluginError("CGER_INSUFFICIENT_BALANCE");
++        }
++    } finally {
++        active.delete(node.id);
++    }
++}
+diff --git a/packages/workbench/src/lib/canvas/generation-price.ts b/packages/workbench/src/lib/canvas/generation-price.ts
+index 0ca5912afe6ced1a1c65f61f4d9aac30b64ece02..d47af4f64b3716a0286e92e828ae94089fbca940 100644
+--- a/packages/workbench/src/lib/canvas/generation-price.ts
++++ b/packages/workbench/src/lib/canvas/generation-price.ts
+@@ -7,7 +7,7 @@ import { getGenerationCount } from "./canvas-generation-helpers";
+ const unknown = { label: "暂无报价", title: "当前渠道未提供对应报价，实际费用以渠道结算为准。" };
+ 
+ // This is a local estimate from the same account's last catalog, never a billable request.
+-export function generationPrice(config: AiConfig) {
++export function generationPrice(config: AiConfig, hasVideoReference = false) {
+     const found = findGroupModel(config, config.model);
+     const meta = found?.model,
+         price = meta?.catalog;
+@@ -35,9 +35,19 @@ export function generationPrice(config: AiConfig) {
+     if (rate === undefined || !Number.isFinite(rate) || rate < 0 || !Number.isFinite(count) || count <= 0) return unknown;
+     const unit = ["条", "秒", "张", "", "次"][price.bucket];
+     if (!unit) return unknown;
+-    const total = Number((count * rate).toFixed(8));
+-    if (total === 0 && rate > 0) return unknown;
++    const ref = bySecond && hasVideoReference && spec ? price.referenceVideo?.[spec.toLowerCase()] : undefined;
++    // Convert the unit rate back to integer credits before rounding the whole order.
++    const total = ref
++        ? Number((Math.round(Math.round(rate / ref.step) * count * ref.multiplier) * ref.step).toFixed(8))
++        : Number((count * rate).toFixed(8));
++    if (!Number.isFinite(total) || (total === 0 && rate > 0)) return unknown;
++    if (ref) return {
++        amount: total,
++        label: "约 ¥" + total,
++        title: spec + " · " + count + " 秒，含参考视频，基础积分 × " + ref.multiplier + "，按整单四舍五入，预计 ¥" + total + "。以实际结算为准。",
++    };
+     return {
++        amount: total,
+         label: "约 ¥" + total,
+         title:
+             (spec && meta.capability === "video" ? spec + " · " : "") +
+diff --git a/packages/workbench/src/lib/canvas/node-copy.ts b/packages/workbench/src/lib/canvas/node-copy.ts
+index 07094e2b667966957d156cc0a360792814691cfb..ceaaa1869f274b7b8b52d3e57ca9594802af95a7 100644
+--- a/packages/workbench/src/lib/canvas/node-copy.ts
++++ b/packages/workbench/src/lib/canvas/node-copy.ts
+@@ -6,7 +6,7 @@ export function cloneNodeForCopy(node: ReadonlyCanvasNode): CanvasNodeData {
+     const original = node as CanvasNodeData;
+     const metadata = original.metadata;
+     if (!metadata) return original;
+-    const hasTask = "cgerRecoveryId" in metadata || "tasks" in metadata || "webVideoSubmissionId" in metadata || "webVideoTask" in metadata;
++    const hasTask = "generationSubmittedAt" in metadata || "cgerRecoveryId" in metadata || "tasks" in metadata || "webVideoSubmissionId" in metadata || "webVideoTask" in metadata;
+     const loadingImages = metadata.images?.some((image) => image.status === "loading");
+     const loadingTexts = metadata.texts?.some((text) => text.status === "loading");
+     if (!hasTask && metadata.status !== "loading" && !loadingImages && !loadingTexts) return original;
+@@ -14,6 +14,7 @@ export function cloneNodeForCopy(node: ReadonlyCanvasNode): CanvasNodeData {
+     const next = { ...metadata };
+     delete next.tasks;
+     delete next.webVideoSubmissionId;
++    delete next.generationSubmittedAt;
+     delete next.cgerRecoveryId;
+     delete next.webVideoTask;
+     if (loadingImages) next.images = metadata.images!.map((image) => {
+diff --git a/packages/workbench/src/lib/cger-catalog.ts b/packages/workbench/src/lib/cger-catalog.ts
+index bdf7004aa605e08dc6bcb1b7b464b0fb7034e04b..a6dbf3aaa0e50a819fe549a643b3cc0a3b8d725a 100644
+--- a/packages/workbench/src/lib/cger-catalog.ts
++++ b/packages/workbench/src/lib/cger-catalog.ts
+@@ -6,10 +6,10 @@ export type CatalogLabel = NonNullable<ChannelModel["catalog"]>;
+ 
+ type ApiModel = {
+     id: string; kind: ChannelModel["capability"];
+-    pricing: { currency: string; call_disabled: boolean; groups: { specifications: { id: string; prices: { meter: string; amount: string }[] }[] }[] };
++    pricing: { currency: string; call_disabled: boolean; groups: { specifications: { id: string; prices: { meter: string; amount: string; reference_video_multiplier?: number; reference_video_step?: string }[] }[] }[] };
+     display_specs?: string[];
+     risk?: { total?: number; failed?: number; failure_pct?: number; days?: number };
+-    canvas?: { seconds: number[]; resolutions: string[]; default_seconds: number; ratios: string[]; media: Record<string, number> };
++    canvas?: { seconds?: number[]; resolutions: string[]; default_seconds?: number; ratios: string[]; media: Record<string, number> };
+ };
+ 
+ export function isCatalogEndpoint(base: string) {
+@@ -36,7 +36,15 @@ function label(item: ApiModel): CatalogLabel {
+     const facts = item.display_specs?.filter(t => typeof t === "string" && t.length > 0);
+     const summary = [resolutions?.join(" / "), ...(facts?.length ? facts : [range, video && Object.keys(video.media).length === 0 ? "仅文生视频" : ""])].filter(Boolean).join(" · ");
+     const prices = Object.fromEntries(specs.map((s, i) => [s.id, amounts[i]]));
+-    return { bucket, price, fee, prices, summary, warning, seconds, resolutions, ratios: video?.ratios, defaultSeconds: video?.default_seconds };
++    const referenceVideo: NonNullable<CatalogLabel["referenceVideo"]> = {};
++    for (const spec of specs) {
++        const rate = spec.prices.find(p => p.meter === meter);
++        const multiplier = Number(rate?.reference_video_multiplier);
++        const step = Number(rate?.reference_video_step);
++        if (Number.isFinite(multiplier) && multiplier > 0 && Number.isFinite(step) && step > 0)
++            referenceVideo[spec.id.toLowerCase()] = { multiplier, step };
++    }
++    return { bucket, price, fee, prices, referenceVideo: Object.keys(referenceVideo).length ? referenceVideo : undefined, summary, warning, seconds, resolutions, ratios: video?.ratios, defaultSeconds: video?.default_seconds };
+ }
+ 
+ export function mergeCatalog(group: ModelGroup, data: ApiModel[]) {
+diff --git a/packages/workbench/src/pages/canvas/hooks/image-edit-generation.ts b/packages/workbench/src/pages/canvas/hooks/image-edit-generation.ts
+index 3b0f69a114123f36a2b9d2fdf561ab63566de8bc..6716d7912648bd0e892b9d60bc95701eb2ac77a3 100644
+--- a/packages/workbench/src/pages/canvas/hooks/image-edit-generation.ts
++++ b/packages/workbench/src/pages/canvas/hooks/image-edit-generation.ts
+@@ -1,3 +1,4 @@
++import { checkGenerationBalance } from "@workbench/lib/canvas/generation-balance";
+ import { commitHostTransaction } from "@workbench/lib/canvas/host-transaction";
+ import type { Dispatch, SetStateAction } from "react";
+ import { nanoid } from "nanoid";
+@@ -59,6 +60,7 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
+             settings.openConfigDialog(true, "builtin:channels", config.model);
+             throw new ModelExecutionError("MODEL_CONFIG_MISSING");
+         }
++        if (config) await checkGenerationBalance(session, node, config, false, context.signal);
+         const metadata = (resource.storageKey ? resource.storageKey === node.metadata?.storageKey : resource.url === node.metadata?.content) ? node.metadata : undefined;
+         const references = [{ id: node.id, name: `${node.title || node.id}.png`, type: metadata?.mimeType || "image/png", dataUrl: resource.url, storageKey: resource.storageKey }];
+         const prompt = mask ? `参考${imageReferenceLabel(0)}为原图，${imageReferenceLabel(1)}是在原图上用蓝色半透明标注出的待修改区域。请只修改蓝色标注覆盖的区域，其余区域与原图保持完全一致，输出与原图相同尺寸的完整图片，并且结果中不要保留任何蓝色标注。修改要求：${mask.prompt}` : buildAnglePrompt((input as AngleInput).params);
+@@ -104,7 +106,7 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
+                     references.push({ id: maskId, name: "mask.png", type: image.mimeType || "image/png", dataUrl: image.url, storageKey: image.storageKey });
+                 }
+                 generationMetadata = config ? buildImageGenerationMetadata("edit", config, 1, references) : undefined;
+-                nodes.push({ id: childId, type: CanvasNodeType.Image, title: mask ? mask.prompt.slice(0, 32) || "局部编辑结果" : buildAngleLabel((input as AngleInput).params), position: { x: node.position.x + node.width + 96, y: node.position.y }, width: size.width, height: size.height, metadata: generate ? { prompt, status: "loading", ...generationMetadata } : { prompt } });
++                nodes.push({ id: childId, type: CanvasNodeType.Image, title: mask ? mask.prompt.slice(0, 32) || "局部编辑结果" : buildAngleLabel((input as AngleInput).params), position: { x: node.position.x + node.width + 96, y: node.position.y }, width: size.width, height: size.height, metadata: generate ? { prompt, generationSubmittedAt: Date.now(), status: "loading", ...generationMetadata } : { prompt } });
+                 signal.throwIfAborted();
+                 if (generate) {
+                     generation.startGenerationRequest(childId, node.id, childId, controller, context.signal);
+diff --git a/packages/workbench/src/pages/canvas/hooks/use-node-generation.ts b/packages/workbench/src/pages/canvas/hooks/use-node-generation.ts
+index a5b1fc236d28ab2d9d872f75a5b8177212ccb662..cc9bd9945451e667e7694fb4d308f905d7a7aab9 100644
+--- a/packages/workbench/src/pages/canvas/hooks/use-node-generation.ts
++++ b/packages/workbench/src/pages/canvas/hooks/use-node-generation.ts
+@@ -1,3 +1,4 @@
++import { checkGenerationBalance } from "@workbench/lib/canvas/generation-balance";
+ import { computeMediaSize, inferMediaScale } from "@workbench/lib/media-size";
+ import { commitHostTransaction } from "@workbench/lib/canvas/host-transaction";
+ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+@@ -293,14 +294,14 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+         [projectId, session, finishGenerationRequest, openConfigDialog, startGenerationRequest, observeWebVideo],
+     );
+ 
+-    const recoverOrder = useCallback(async (node: CanvasNodeData, model: string, runId: string, id: string, originalFingerprint: string, script: string) => {
++    const recoverOrder = useCallback(async (node: CanvasNodeData, model: string, runId: string, id: string, originalFingerprint: string, script: string, generationSubmittedAt: number | undefined) => {
+         if (models.tasks || generationRequestsRef.current.has(node.id)) throw new ModelExecutionError("MODEL_TASK_CONFLICT");
+         const controller = startGenerationRequest(node.id, node.id, node.id, new AbortController(), session.signal);
+         const request = generationRequestsRef.current.get(node.id)!;
+         try {
+             const binding = { projectId, nodeId: node.id, sourceId: node.id, runId, id, model, scriptId: "cger-video", script, paused: false };
+             setGenerationNodes(nodes => nodes.map(item => item.id === node.id ? { ...item, metadata: { ...item.metadata,
+-                webVideoSubmissionId: runId, webVideoTask: undefined, status: NODE_STATUS_LOADING, errorDetails: undefined } } : item));
++                generationSubmittedAt, webVideoSubmissionId: runId, webVideoTask: undefined, status: NODE_STATUS_LOADING, errorDetails: undefined } } : item));
+             await observeWebVideo(request, binding, { originalFingerprint });
+         } finally { finishGenerationRequest(node.id, controller); }
+     }, [projectId, session, startGenerationRequest, finishGenerationRequest, setGenerationNodes, observeWebVideo]);
+@@ -419,12 +420,13 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+                 const scale = inferMediaScale(generationConfig.size);
+                 const imageConfig = fixedRatio ? { ...generationConfig, size: computeMediaSize(scale === "auto" ? "2k" : scale, fixedRatio) } : generationConfig;
+                 const context = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, fullPrompt, commandContext.scope);
++                await checkGenerationBalance(session, sourceNode, { ...imageConfig, count: "1" }, false, commandContext.signal);
+                 setRunningNodeId(nodeId);
+                 const controller = startGenerationRequest(nodeId, nodeId, nodeId, new AbortController(), AbortSignal.any([commandContext.signal, context.signal]));
+                 generationRequestsRef.current.get(nodeId)!.mediaTarget = { type: sourceNode.type, revision: session.getSnapshot().revision };
+                 let accepted = false;
+                 try {
+-                    await commitCanvas([{ type: "update_node", id: nodeId, metadata: { mediaKind: "image", prompt: scene, status: NODE_STATUS_LOADING, errorDetails: undefined } }]);
++                    await commitCanvas([{ type: "update_node", id: nodeId, metadata: { mediaKind: "image", prompt: scene, generationSubmittedAt: Date.now(), status: NODE_STATUS_LOADING, errorDetails: undefined } }]);
+                     const refs = context.referenceImages;
+                     const options = task.options(nodeId, nodeId, controller.signal);
+                     const image = refs.length
+@@ -459,10 +461,11 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+             });
+             const rootId = target.id;
+             const effectivePrompt = generationContext.prompt;
++            await checkGenerationBalance(session, sourceNode, generationConfig, mode === "video" && generationContext.referenceVideos.length > 0, commandContext.signal);
+             setRunningNodeId(nodeId);
+             const controller = startGenerationRequest(nodeId, nodeId, nodeId, new AbortController(), AbortSignal.any([commandContext.signal, generationContext.signal, ...(sourceResource ? [sourceResource.signal] : [])]));
+             const begin = (metadata: CanvasNodeMetadata) => {
+-                const changes = { status: NODE_STATUS_LOADING, errorDetails: undefined, tasks: undefined, prompt: effectivePrompt, composerContent: prompt, ...metadata };
++                const changes = { generationSubmittedAt: Date.now(), status: NODE_STATUS_LOADING, errorDetails: undefined, tasks: undefined, prompt: effectivePrompt, composerContent: prompt, ...metadata };
+                 if (rootId === nodeId) {
+                     commitCanvas([{ type: "update_node", id: nodeId, metadata: changes }]);
+                 } else {
+@@ -739,6 +742,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+             const generationType = savedImageMetadata?.generationType;
+             const useReferenceImages = generationType ? generationType === "edit" : Boolean(context?.referenceImages.length);
+             const sourceResource = useReferenceImages && !hasSavedImageMetadata ? readNodeResource(node, "execute", commandContext.scope) : null;
++            const hasVideo = node.metadata?.references?.some(ref => ref.kind === "video") ?? !!context?.referenceVideos.length;
++            await checkGenerationBalance(session, node, generationConfig, node.type === CanvasNodeType.Video && hasVideo, commandContext.signal);
+             setRunningNodeId(node.id);
+             const webVideoSubmissionId = node.type === CanvasNodeType.Video && !models.tasks ? crypto.randomUUID() : undefined;
+             const controller = startGenerationRequest(node.id, node.id, node.id, new AbortController(), AbortSignal.any([commandContext.signal, ...(context ? [context.signal] : []), ...(sourceResource ? [sourceResource.signal] : [])]));
+@@ -748,7 +753,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+ 
+             let resultAccepted = false;
+             try {
+-                commitCanvas([{ type: "update_node", id: node.id, metadata: { status: NODE_STATUS_LOADING, errorDetails: undefined, webVideoSubmissionId, images: node.metadata?.images?.map((image) => image.id === imageId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image) } }]);
++                commitCanvas([{ type: "update_node", id: node.id, metadata: { generationSubmittedAt: Date.now(), status: NODE_STATUS_LOADING, errorDetails: undefined, webVideoSubmissionId, images: node.metadata?.images?.map((image) => image.id === imageId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image) } }]);
+                 const saved = node.metadata?.references && (hasSavedImageMetadata || node.type === CanvasNodeType.Video) ? resolveMetadataReferences(node.metadata.references) : undefined;
+                 const retryImages = saved?.images ?? (useReferenceImages ? (context?.referenceImages.length ? context.referenceImages : sourceNodeReferenceImages(node, commandContext.scope)) : []);
+                 if (hasSavedImageMetadata && useReferenceImages && !saved?.images.length) throw new Error("参考图片已丢失，无法继续重试");
+diff --git a/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx b/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx
+index a64d866daccb0f204f879e22e63fb2398da9eab5..cfadec59cccb85578f813dd7ccce13608e2ce559 100644
+--- a/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx
++++ b/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx
+@@ -31,7 +31,7 @@ export async function reserveOrder(session: CanvasSession, node: string, config:
+     return run;
+ }
+ 
+-type Recover = (node: CanvasNodeData, model: string, run: string, id: string, fingerprint: string, script: string) => Promise<void>;
++type Recover = (node: CanvasNodeData, model: string, run: string, id: string, fingerprint: string, script: string, submittedAt: number | undefined) => Promise<void>;
+ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
+     const [choice, setChoice] = useState<Choice | null>(null);
+     const [busy, setBusy] = useState(false);
+@@ -54,16 +54,16 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
+             const run = automatic && exact ? proof.run : crypto.randomUUID();
+             const fingerprint = await videoChannelFingerprint(config, model, run);
+             if (exact && (automatic ? fingerprint : await videoChannelFingerprint(config, model, proof.run)) !== proof.fingerprint) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
+-            const bind = async (id: string) => {
++            const bind = async (id: string, submittedAt: number | undefined) => {
+                 if (await videoChannelFingerprint(useConfigStore.getState().config, model, run) !== fingerprint)
+                     throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
+                 const current = session.getSnapshot().nodes.find(n => n.id === node.id);
+                 if (!current || current.metadata?.model !== node.metadata?.model || current.metadata?.webVideoTask !== node.metadata?.webVideoTask ||
+                     current.metadata?.cgerRecoveryId !== node.metadata?.cgerRecoveryId || current.metadata?.status !== "error")
+                     throw new ModelExecutionError("MODEL_TASK_CONFLICT");
+-                await recover(current, model, run, id, fingerprint, video.source);
++                await recover(current, model, run, id, fingerprint, video.source, submittedAt);
+             };
+-            if (automatic) return await bind("receipt:" + run);
++            if (automatic) return await bind("receipt:" + run, node.metadata?.generationSubmittedAt);
+             const response = await fetch(cgerBase + "/videos?view=recent", {
+                 headers: { Authorization: "Bearer " + call.apiKey.trim() }, signal: session.signal, redirect: "error", cache: "no-store", credentials: "omit",
+             });
+@@ -72,7 +72,7 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
+             if (!Array.isArray(list)) throw new Error("暂时无法读取生成记录，请稍后再试。");
+             const rows = list.filter((r: Row) => r.model === call.model && /^job_[0-9a-f]{32}$/.test(r.id));
+             session.signal.throwIfAborted();
+-            setChoice({ title: call.model, rows, pick: row => bind(row.id) });
++            setChoice({ title: call.model, rows, pick: row => bind(row.id, Number.isFinite(row.created) && row.created > 0 ? row.created * 1000 : undefined) });
+         } catch (error) {
+             if (!session.signal.aborted) toast.error(error instanceof Error ? error.message : "找回失败，未重新生成。");
+         } finally { active.current.delete(node.id); }
+@@ -86,7 +86,7 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
+         <div className="thin-scrollbar max-h-[52vh] overflow-y-auto">
+             {choice.rows.length === 0 && <p className="py-4 text-sm">未找到同模型记录，请检查原 Key、提交时间和线路。</p>}
+             {choice.rows.map(r => <div key={r.id} className="flex items-center justify-between gap-3 border-t py-3 text-sm">
+-                <div className="min-w-0"><p>{new Date(r.created * 1000).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })} · {r.resolution} {r.seconds ? r.seconds + " 秒" : ""}</p>
++                <div className="min-w-0"><p>{new Date(r.created * 1000).toLocaleString("zh-CN", { hour12: false })}（本地） · {r.resolution} {r.seconds ? r.seconds + " 秒" : ""}</p>
+                     <p className="select-text break-all font-mono text-xs text-muted-foreground">{r.id}</p></div>
+                 <Button size="sm" variant="outline" disabled={busy || !["completed","processing","queued","checking","submitting","uncertain"].includes(r.state)}
+                     onClick={() => { setBusy(true); setChoice(null); void choice.pick(r).catch(e => { if (!session.signal.aborted) toast.error(e.message); }).finally(() => setBusy(false)); }}>
+diff --git a/scripts/cger/desktop-pack.mjs b/scripts/cger/desktop-pack.mjs
+index 4f418744a98a4d4e92ee3f41ee444191771fd3e6..35b6cdd089044f5515cf800a5e09baef182d1d7d 100644
+--- a/scripts/cger/desktop-pack.mjs
++++ b/scripts/cger/desktop-pack.mjs
+@@ -62,6 +62,7 @@ if(target==="win"){
+  copy("dist/release/CGER-Canvas.html",join(app,"canvas.html"));
+  copy("scripts/cger/Canvas.ico",join(app,"Canvas.ico"));
+  copy("apps/web/mac/subscriptions.cjs",join(app,"subscriptions.cjs"));
++ copy("apps/web/mac/updates.cjs",join(app,"updates.cjs"));
+  copy("dist/cger-canvas-mcp.cjs",join(app,"cger-canvas-mcp.cjs"));
+  runtime(app,"win32-x64");
+ }else if(target==="mac"){
+diff --git a/scripts/cger/mac.sh b/scripts/cger/mac.sh
+index 94aefea143446d2b6fbf2b94958d44632e322747..935aa818135bbc4d4723a7cd66ff504ead32bd06 100755
+--- a/scripts/cger/mac.sh
++++ b/scripts/cger/mac.sh
+@@ -17,7 +17,7 @@ app="$stage/CGER 无限画布.app"
+ r="$app/Contents/Resources"
+ mkdir -p "$r" "$app/Contents/MacOS"
+ cp dist/release/CGER-Canvas.html "$r/canvas.html"
+-cp apps/web/mac/subscriptions.cjs dist/cger-canvas-mcp.cjs scripts/cger/Canvas.icns LICENSE "$r/"
++cp apps/web/mac/subscriptions.cjs apps/web/mac/updates.cjs dist/cger-canvas-mcp.cjs scripts/cger/Canvas.icns LICENSE "$r/"
+ node scripts/cger/desktop-pack.mjs mac "$r"
+ cat > "$app/Contents/Info.plist" <<EOF
+ <?xml version="1.0" encoding="UTF-8"?>
+diff --git a/scripts/cger/windows.nsi b/scripts/cger/windows.nsi
+index ecfc7774d0e394e0da5b07ed2a854f5022f569d1..0338eb651dc345846b293b20093978c9ba8b863f 100644
+--- a/scripts/cger/windows.nsi
++++ b/scripts/cger/windows.nsi
+@@ -1,5 +1,6 @@
+ Unicode true
+ !include "MUI2.nsh"
++!include "FileFunc.nsh"
+ !define MUI_ICON "Canvas.ico"
+ !define MUI_UNICON "Canvas.ico"
+ !define MUI_ABORTWARNING
+@@ -28,6 +29,12 @@ Section
+   File /r "..\..\dist\native-win\*"
+   SetOutPath "$INSTDIR"
+   WriteUninstaller "$INSTDIR\Uninstall.exe"
++  ${GetParameters} $R0
++  ClearErrors
++  ${GetOptions} $R0 "/STAGE" $R1
++  IfErrors normal_install
++  Return
++  normal_install:
+   CreateDirectory "$DESKTOP"
+   CreateDirectory "$SMPROGRAMS"
+   SetOutPath "$INSTDIR\desktop"
+diff --git a/verification/desktop-update.cjs b/verification/desktop-update.cjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..369daecd81d3b4eb20eefe97d2303ca773b4c382
+--- /dev/null
++++ b/verification/desktop-update.cjs
+@@ -0,0 +1,71 @@
++const assert = require('node:assert/strict')
++const {join, resolve, basename, dirname} = require('node:path')
++const fs = require('node:fs')
++const {createHash} = require('node:crypto')
++const {spawn,execFileSync} = require('node:child_process')
++const {setTimeout:sleep} = require('node:timers/promises')
++const up = require('../apps/web/mac/updates.cjs')
++const sha = buf => createHash("sha256").update(buf).digest("hex")
++async function test(){
++ const root = fs.mkdtempSync(join(require('node:os').tmpdir(),'CGER 更新 '))
++ const current = "1.0.0", next=fs.readFileSync('VERSION','utf8').trim().slice(1)
++ const asset={state:'uploaded',name:up.file,browser_download_url:'https://github.com/cgerjimmy-design/cger-canvas/releases/download/v'+next+'/'+up.file,size:3,digest:'sha256:'+sha("abc")}
++ const data={draft:false,prerelease:false,tag_name:"v"+next,assets:[asset]}
++ for(const d of [{draft:true},{prerelease:true},{tag_name:'v0.1.1'},{assets:[asset,asset]},
++     {assets:[{...asset,digest:''}]},{assets:[{...asset,browser_download_url:'https://invalid.example/x'}]}]){
++   assert.throws(()=>up.release({...data,...d},current))
++ }
++ assert.throws(()=>up.release(data,next))
++ const request=response=>async (url,opts)=>{
++   assert.equal(opts.redirect,'manual')
++   assert.equal(opts.credentials,'omit')
++   return url===asset.browser_download_url?response():Response.json(data)
++ }
++ for(const response of [()=>new Response("abd"),()=>new Response("a"),()=>Response.redirect('https://invalid.example/')]){
++   await assert.rejects(up.download(root,current,request(response)))
++ }
++ assert.deepEqual(fs.readdirSync(root),[])
++ const info=await up.download(root,current,request(()=>new Response("abc")))
++ await up.download(root,current,request(()=>assert.fail("cache missed")))
++ const cached=join(root,info.sha+'-'+up.file)
++ fs.writeFileSync(cached,'abc!')
++ await assert.rejects(up.install(root,root,current,info,process.pid))
++ const names=['current','new','old'].map(n=>join(root,n))
++ fs.writeFileSync(names[0],'a')
++ fs.writeFileSync(names[1],'b')
++ assert.throws(()=>up.swap([names],()=>{throw Error('rejected')}))
++ assert.equal(fs.readFileSync(names[0],'utf8'),'a')
++ assert.equal(fs.readFileSync(names[1],'utf8'),'b')
++ console.log('PASS official-only updates, cache, bad hashes, changed bytes, interrupted responses and rollback')
++ if(process.env.GITHUB_ACTIONS!=='true'||process.env.CGER_VERIFY_WINDOWS_UPGRADE!=='1')return
++ const win=process.platform==='win32'
++ const app=win?join(process.env.LOCALAPPDATA,'CGER-Canvas'):join(process.env.RUNNER_TEMP,'CGER 无限画布.app')
++ const resources=win?join(app,'desktop','resources','app'):join(app,'Contents','Resources')
++ assert.equal(up.installed(app),next)
++ const helper=join(resources,'updates.cjs')
++ assert.equal(sha(fs.readFileSync(helper)),sha(fs.readFileSync('apps/web/mac/updates.cjs')))
++ const html=sha(fs.readFileSync(join(resources,'canvas.html')))
++ if(win){
++    const pkg=join(resources,'package.json')
++    fs.writeFileSync(pkg,JSON.stringify({...JSON.parse(fs.readFileSync(pkg)),version:current}))
++ }else{
++    execFileSync('/usr/bin/plutil',['-replace','CFBundleShortVersionString','-string',current,join(app,'Contents','Info.plist')])
++ }
++ assert.equal(up.installed(app),current)
++ const source=resolve('dist/release',up.file)
++ const receipt={next,size:fs.statSync(source).size,sha:sha(fs.readFileSync(source))}
++ fs.copyFileSync(source,join(root,receipt.sha+'-'+up.file))
++ const owner=spawn(process.execPath,['-e','process.stdin.resume()'],{stdio:['pipe','ignore','ignore']})
++ const child=spawn(process.execPath,[helper,'install',root,app,current,JSON.stringify(receipt),String(owner.pid)],{stdio:'inherit',cwd:root})
++ const finished=new Promise((res,rej)=>{child.once('error',rej);child.once('exit',res)})
++ await sleep(2000)
++ assert.equal(up.installed(app),current)
++ owner.stdin.end()
++ assert.equal(await finished,0)
++ assert.equal(up.installed(app),next)
++ assert.equal(sha(fs.readFileSync(join(resources,'canvas.html'))),html)
++ const saved=fs.readdirSync(dirname(app)).filter(n=>n.startsWith('.cger-update-')).map(n=>join(dirname(app),n,'previous',win?'':basename(app)))
++ assert.ok(saved.some(p=>fs.existsSync(p)&&up.installed(p)===current))
++ console.log('PASS install actual package only after process exit, original retained, installed version and HTML verified')
++}
++test().catch(e=>{console.error(e);process.exit(1)})
+diff --git a/verification/run.sh b/verification/run.sh
+index c9afc9c8b7a00177b57d0a8e542db1aa11c4eda8..1c0eb8990d6ac2df23feec31ec3ea3492f2dd5a1 100644
+--- a/verification/run.sh
++++ b/verification/run.sh
+@@ -33,7 +33,9 @@ else
+   pnpm build:mac
+   mkdir -p "$RUNNER_TEMP/mounted"
+   hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mounted" dist/release/CGER-Canvas-macOS-universal.dmg
+-  app="$RUNNER_TEMP/mounted/CGER 无限画布.app"
++  app="$RUNNER_TEMP/CGER 无限画布.app"
++  ditto "$RUNNER_TEMP/mounted/CGER 无限画布.app" "$app"
++  hdiutil detach "$RUNNER_TEMP/mounted"
+   codesign --verify --deep --strict "$app"
+   node verification/portable.cjs "$app/Contents/Resources"
+   "$app/Contents/MacOS/Canvas" >"$RUNNER_TEMP/app.log" 2>&1 &
+@@ -42,5 +44,5 @@ else
+   kill -0 "$pid"
+   kill "$pid"
+   wait "$pid" || true
+-  hdiutil detach "$RUNNER_TEMP/mounted"
+ fi
++node verification/desktop-update.cjs
+diff --git a/verification/video-status.mjs b/verification/video-status.mjs
+index 5e7c2f83eb82ed033b02de9f15e5e6b167840ace..fef2ecc3baa3c3bdf6f205594dde8ab37e9201d2 100644
+--- a/verification/video-status.mjs
++++ b/verification/video-status.mjs
+@@ -4,6 +4,7 @@ const headers={'access-control-allow-origin':'*','access-control-allow-headers':
+ const model={id:'bd-seedance2.5',kind:'video',pricing:{currency:'CNY',call_disabled:false,groups:[{specifications:[{id:'720p',prices:[{meter:'videos',amount:'5'}]}]}]}}
+ const id='job_'+'a'.repeat(32)
+ let receipts=0,submission=''
++let available="4.99"
+ let posts=0,queries=0,open=0,peak=0
+ const check=r=>r.headers().authorization==='Bearer test-cger-status'
+ const btn=(s,loc=page)=>loc.getByRole('button',{name:s,exact:true}).first()
+@@ -14,7 +15,7 @@ try {
+   if(r.method()==='OPTIONS')return route.fulfill({status:204,headers})
+   if(path==='/v1/models')return reply({object:'list',data:[model]})
+   if(path==='/v1/models/'+model.id)return reply(model)
+-  if(path==='/v1/balance')return reply({currency:'CNY',available_balance:'10'})
++  if(path==='/v1/balance')return reply({currency:'CNY',available_balance:available})
+   if(r.method()==='POST'&&path==='/v1/videos'){
+    assert(check(r))
+    assert(r.headers()['idempotency-key'])
+@@ -44,7 +45,7 @@ try {
+  await btn('API Key').click()
+  const key=page.locator('input[type=password]').first()
+  await key.fill('test-cger-status');await key.blur()
+- await page.getByText('可用余额 ¥10',{exact:false}).first().waitFor()
++ await page.getByText('可用余额 ¥4.99',{exact:false}).first().waitFor()
+  await page.getByText('已同步 1 个可用模型',{exact:true}).first().waitFor()
+  await page.keyboard.press('Escape')
+  await btn('新建画布').click()
+@@ -52,10 +53,23 @@ try {
+  const panel=page.locator('[data-node-panel]').first()
+  await panel.locator('[contenteditable=true],textarea').first().fill('镜头缓慢推进')
+  await page.evaluate(()=>{const f=window.setTimeout;window.setTimeout=(fn,t,...args)=>f(fn,t===2500?1:t,...args)})
+- await btn('生成',panel).click()
+  const original=page.locator('[data-node-id]').first()
++ const time=original.locator('[data-generation-time]')
++ await btn('生成',panel).click()
++ await page.getByText(/可用余额不足，未提交生成/).first().waitFor()
++ assert.equal(posts,0)
++ assert.equal(await time.count(),0)
++ assert.equal(await original.getByText("生成中",{exact:true}).count(),0)
++ console.log('PASS low balance stopped before POST, loading or timestamp')
++ available="5"
++ const start=Date.now()
++ await btn('生成',panel).click()
+  await original.getByText(id,{exact:true}).waitFor()
+  assert.equal(posts,1)
++ const submitted=Number(await time.getAttribute("data-generation-time"))
++ assert(submitted>=start && submitted<=Date.now())
++ assert.match(await time.innerText(),/提交 .*\d{2}:\d{2}:\d{2}/)
++ available="0"
+  assert.equal(queries,1)
+  assert.equal(await original.getByText('重试',{exact:true}).count(),0)
+  const second=page.waitForResponse(r=>r.url().endsWith(id) && queries===2)
+@@ -69,10 +83,14 @@ try {
+  assert.equal(posts,1)
+  assert.equal(peak,1)
+  assert.equal(queries,137)
++ assert.equal(Number(await time.getAttribute("data-generation-time")),submitted)
++ available="5"
++ console.log("PASS timestamp kept on original job even with empty balance")
+  console.log('PASS 1 POST, 137 serial reads including transient 503, rejection shown')
+  await btn('重新生成',page.locator('[data-node-id]').first()).click()
+  await page.locator('[data-node-id]').first().getByText(/原提交回执已核实 FIXTURE/).first().waitFor()
+  assert.equal(posts,2)
+  assert.equal(receipts,2)
++ assert(Number(await time.getAttribute("data-generation-time"))>submitted)
+  console.log('PASS POST reply and receipt lost, recovered via original receipt GET without duplicate order')
+ }finally{await browser.close()}
