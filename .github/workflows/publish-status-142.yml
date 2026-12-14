@@ -1,0 +1,95 @@
+name: Publish CGER Canvas 1.4.2
+on:
+  push:
+    branches: [verify/native-portability]
+    paths: [.github/workflows/publish-status-142.yml]
+permissions:
+  contents: read
+env:
+  BASE: 30825bb1493fa9cbcdb82ae35ddb066ae8733f08
+  TREE: a3a1cdd455494177e4ff4fa870297b2d8985d5a2
+  PATCH_SHA: 18d7240f40d9263184ecd2fee46efcfd01aa2a4b7df1f9bc1c42d50973230072
+jobs:
+  publish:
+    if: github.repository == 'cgerjimmy-design/cger-canvas' && github.ref == 'refs/heads/verify/native-portability'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Confirm the exact clean Windows and Mac run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/49243090939 --jq '.conclusion + " " + .head_sha + " " + .path')" = "success f7c841487e7f05674b3ef7d5feedcba7a1f16625 .github/workflows/verify-status-142.yml"
+          git diff --exit-code f7c841487e7f05674b3ef7d5feedcba7a1f16625 HEAD -- status-142b.patch .github/workflows/verify-status-142.yml
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 49243090939
+          github-token: ${{ github.token }}
+          pattern: desktop-*
+          path: packages-out
+          merge-multiple: true
+      - name: Validate files and publish only the verified tree and installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(git rev-parse origin/main)" = "$BASE"
+          test -z "$(git tag -l v1.4.2)"
+          echo "$PATCH_SHA  status-142b.patch" | sha256sum -c -
+          git read-tree "$BASE"
+          git apply --cached status-142b.patch
+          test "$(git write-tree)" = "$TREE"
+          test "$(git show :VERSION)" = v1.4.2
+          (
+            cd packages-out
+            for os in Windows macOS;do test "$(cat "tree-$os.txt")" = "$TREE";mv "tree-$os.txt" ..;done
+            for f in CGER-Canvas-Windows-Setup.exe CGER-Canvas-macOS-universal.dmg CGER-Canvas.html CGER-{codex,claude,antigravity,minimax,doubao,deepseek}.{cmd,command}; do
+              test -s "$f"
+            done
+            test "$(find . -type f | wc -l)" = 15
+            sha256sum CGER-* > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit-tree "$TREE" -p "$BASE" -m 'CGER 无限画布 v1.4.2 · 原单找回、结果本机保存与持续查单' > revision
+          REV=$(cat revision)
+          echo "Verified public revision $REV"
+          git push --atomic origin "$REV:refs/heads/main" "$REV:refs/tags/v1.4.2"
+          cat > release-notes.md <<'NOTES'
+          ## 找回视频与本机保存
+
+          - 升级后，请先用原来的 Key 打开原画布。显示「未取得视频任务编号」的旧节点可以点「找回原单」，按北京时间、规格和编号选择「取回视频」。列表仅含该 Key 同模型最近 48 小时提交或结束的订单。相似订单不会自动配对。重新生成会另行收费。
+          - 新任务在提交前记录本机核对信息。回执丢失可按原提交号查询。云端已完成但下载中断时，点「查询原任务」补存，保留原订单。
+          - 点击顶部「本机保存」选择每张画布专用的项目文件夹，Windows 建议避开 C 盘。生成文字、图片、视频、音频自动分类保存。修改目录会补存已有结果，原文件保留。「检查并补存」可以重新核对文件并尝试下载未保存的原件。
+          - 未选目录时，原件保存在本机应用库。浏览器版写入项目文件夹需要支持目录写入的浏览器和用户授权。请及时核对数量，云端超期或已无法取得的原片无法保证恢复。项目文件夹中的原件不含画布连线和编辑历史，完整迁移请另行导出画布备份。
+
+          ## 视频等待与结果显示
+
+          - CGER 视频查单取消 120 次上限。短暂断网、切回画布后继续查原订单，不重新提交生成。暂停、需复核、密钥失效或线路变化时，根据节点提示处理。
+          - 视频节点和分镜表会区分生成、下载和保存。已完成但下载中断，可点「查询原任务」。
+          - 新版配合 CGER 中转站，可在查单时等到结果直接返回。繁忙时仍能普通查询。
+
+          ## 更新提醒
+
+          - v1.4.2 在前台每分钟读取公开版本号，切回时补查。发现正式新版后，点击顶部绿色提示查看说明并选择下载。不会强制安装或重启。
+          - 改进 MCP 回执检查和 Agent 的协议请求头。离线桌面包排除非本平台的程序，保留桌面连接器和本机人声分离。
+
+          ## 升级
+
+          请先导出重要画布，再保存并退出应用。v1.4.0 和 v1.4.1 可点击顶部版本号，再点「检查更新」。v1.3.0 及更早的桌面版请手动下载一次。
+
+          Windows x64 选择 CGER-Canvas-Windows-Setup.exe。macOS 15 及以上选择 CGER-Canvas-macOS-universal.dmg，支持 Apple 芯片与 Intel。仅用浏览器可选择 CGER-Canvas.html。桌面订阅和一键跨域请用桌面版。
+
+          Windows 安装包未做发行者签名。Mac 使用本地签名，未经 Apple 公证。可用 SHA256SUMS.txt 核对下载文件。
+          NOTES
+          gh release create v1.4.2 --verify-tag --draft --title 'CGER 无限画布 v1.4.2 · 原单找回、结果本机保存与持续查单' --notes-file release-notes.md packages-out/*
+          gh release view v1.4.2 --json assets -q '.assets[].name' | sort > uploaded
+          (cd packages-out && ls -1 | sort) > expected
+          diff -u expected uploaded
+          gh release edit v1.4.2 --draft=false --latest
+          test "$(gh release view --json tagName --jq .tagName)" = v1.4.2
