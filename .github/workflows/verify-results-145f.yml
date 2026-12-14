@@ -1,0 +1,120 @@
+name: CGER Canvas 1.4.5
+on:
+  push:
+    branches: [verify/native-portability]
+    paths: [.github/workflows/verify-results-145f.yml, results-145f.patch]
+permissions:
+  contents: read
+env:
+  BASE: 64f98520f4a0cc88036d64536259f0f0e0bc67b6
+  TREE: f50523389de9979585950e03f602f0fb22c6a167
+  PATCH_SHA: 891c9349e9face99e4c9cd3eb5d4413a26022170270a5253750557e980959a64
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - name: Check exact public tree, run offline tests and verify installation
+        shell: bash
+        run: |
+          set -eu
+          git config --local core.autocrlf false
+          git show HEAD:results-145f.patch > results-145f.patch
+          node -e "if(require('crypto').createHash('sha256').update(require('fs').readFileSync('results-145f.patch')).digest('hex')!==process.env.PATCH_SHA)throw Error('source mismatch')"
+          git read-tree "$BASE"
+          git apply --cached results-145f.patch
+          test "$(git write-tree)" = "$TREE"
+          git checkout-index --all --prefix=verified/
+          cd verified
+          CGER_VERIFY_WINDOWS_UPGRADE=1 bash verification/run.sh
+          cat > verification/nodes-check.mjs <<'SMOKE'
+          import {page,browser} from './base.mjs'
+          import assert from 'node:assert/strict'
+          const btn=name=>page.getByRole('button',{name,exact:true}).first(),dlg=page.getByRole('dialog').last()
+          try {
+           await btn("新建画布").click();await btn('分享画布').waitFor()
+           await page.waitForFunction(async()=>{const db=await new Promise(resolve=>{const r=indexedDB.open('infinite-canvas-v1');r.onsuccess=()=>resolve(r.result)});const keys=await new Promise(resolve=>{const r=db.transaction('projects_v1').objectStore('projects_v1').getAllKeys();r.onsuccess=()=>resolve(r.result)});db.close();return keys.length===1})
+           await page.evaluate(async()=>{
+             const canvas=document.createElement('canvas');canvas.width=320;canvas.height=200
+             const ctx=canvas.getContext('2d');ctx.fillStyle='#587a9c';ctx.fillRect(0,0,320,200)
+             const still=await new Promise(r=>canvas.toBlob(r,'image/png'))
+             const buf=new ArrayBuffer(44+44100*4),view=new DataView(buf)
+             for(const [at,txt] of [[0,"RIFF"],[8,"WAVEfmt "],[36,"data"]])for(let i=0;i<txt.length;i++)view.setUint8(at+i,txt.charCodeAt(i))
+             for(const [at,val] of [[4,buf.byteLength-8],[16,16],[24,44100],[28,176400],[40,176400]])view.setUint32(at,val,true)
+             for(const [at,val] of [[20,1],[22,2],[32,4],[34,16]])view.setUint16(at,val,true)
+             for(let i=0;i<88200;i++)view.setInt16(44+2*i,Math.round(Math.sin((i%2?.009:.017)*i)*27000),true)
+             const get=r=>new Promise((yes,no)=>{r.onsuccess=()=>yes(r.result);r.onerror=()=>no(r.error)})
+             const db=await get(indexedDB.open('infinite-canvas-v1'))
+             const tx=db.transaction(['projects_v1','image_files','media_files'],'readwrite'),table=tx.objectStore('projects_v1'),[project]=await get(table.getAll())
+             tx.objectStore('image_files').put(still,'image:test')
+             tx.objectStore('media_files').put(new Blob([buf],{type:'audio/wav'}),'file:test')
+             const put=(id,type,x,y,metadata)=>({id,type,title:id,width:320,height:212,position:{x,y},metadata})
+             project.nodes=[put('a','image',100,100,{storageKey:'image:test'}),put('b','audio',100,440,{storageKey:'file:test'}),put('c','video',570,200,{composerContent:'原文'})]
+             table.put(project,project.id);await new Promise((yes,no)=>{tx.oncomplete=yes;tx.onerror=no});db.close()
+           })
+           const reload=async()=>{await page.reload({timeout:45000,waitUntil:'domcontentloaded'});await btn('分享画布').waitFor()}
+           await reload()
+           const go=async(id,name)=>{
+             const x=page.locator('[data-node-id="'+id+'"]')
+             await x.evaluate(el=>{const r=el.getBoundingClientRect();for(const e of ['pointerdown','mousedown','pointerup','mouseup','click'])el.dispatchEvent(new (e.startsWith('pointer')?PointerEvent:MouseEvent)(e,{bubbles:true,button:0,buttons:e.endsWith('down')?1:0,pointerId:1,isPrimary:true,pointerType:'mouse',clientX:r.x+5,clientY:r.y+12}))})
+             await page.locator('[data-node-toolbar="'+id+'"]').getByRole('button',{name,exact:true}).click()
+           }
+           const submit=async name=>{await dlg.getByRole('button',{name,exact:true}).click();await dlg.waitFor({state:'hidden'})}
+           await go('a','绑定主体');await dlg.getByLabel('主体名称').fill('林夏');await submit('新建并绑定')
+           await go('a','绑定场景');await dlg.getByLabel('场景名称').fill('北站');await submit('新建并绑定')
+           await go('b','绑定音色');await dlg.getByLabel('选择主体').selectOption({label:'林夏'});await submit('确认绑定')
+           await go('c','引用档案')
+           for(const name of ['林夏 · 主体','林夏 · 音色','北站 · 场景'])await dlg.getByRole('checkbox',{name:new RegExp(name)}).check()
+           await submit('连线并引用 · 3')
+           const read=async()=>page.evaluate(async()=>{
+             const get=r=>new Promise((yes,no)=>{r.onsuccess=()=>yes(r.result);r.onerror=()=>no(r.error)})
+             const db=await get(indexedDB.open('infinite-canvas-v1'))
+             const [p]=await get(db.transaction("projects_v1").objectStore("projects_v1").getAll())
+             const rows=p.nodes.filter(n=>n.type==='audio'),data=[]
+             for (const n of rows) {
+               const blob=await get(db.transaction('media_files').objectStore('media_files').get(n.metadata.storageKey))
+               data.push(new Int16Array(await blob.arrayBuffer(),44))
+             }
+             db.close()
+             return {prompt:p.nodes.find(n=>n.id==='c')?.metadata?.composerContent,edges:p.connections.length,parts:data.length,exact:data.length===3&&data[0].length===data[1].length+data[2].length&&data[0].every((v,i)=>v===(i<data[1].length?data[1][i]:data[2][i-data[1].length]))}
+           })
+           for(let n=0;n<60&&(await read()).edges!==2;n++)await page.waitForTimeout(200)
+           const saved=await read()
+           assert.equal(saved.edges,2);assert.match(saved.prompt,/原文.*林夏.*音色.*北站/s)
+           await reload()
+           await page.locator('[data-node-binding="a"]').waitFor()
+           console.log('PASS canvas-only subject, scene, voice, prompt and edges after reload')
+           await go('b','音频修剪');await submit('从播放头剪开')
+           for(let n=0;n<60&&(await read()).parts!==3;n++)await page.waitForTimeout(200)
+           assert.equal((await read()).exact,true)
+           assert.equal(await page.locator('.cger-cut').count(),0)
+           console.log('PASS audio node split, two-channel exact PCM roundtrip, timeline stayed closed')
+          }finally{await browser.close()}
+          SMOKE
+          (cd verification && node nodes-check.mjs)
+          mkdir ../packages-out
+          echo "$TREE" > ../packages-out/tree-$RUNNER_OS.txt
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp dist/release/CGER-Canvas-Windows-Setup.exe ../packages-out/
+          else
+            cp dist/release/CGER-Canvas-macOS-universal.dmg dist/release/CGER-Canvas.html dist/release/CGER-*.cmd dist/release/CGER-*.command ../packages-out/
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: packages-out/
+          compression-level: 0
+          if-no-files-found: error
