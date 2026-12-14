@@ -1,0 +1,85 @@
+name: Publish CGER Canvas 1.4.4
+on:
+  push:
+    branches: [verify/native-portability]
+    paths: [.github/workflows/publish-pricing-144b.yml]
+permissions:
+  contents: read
+env:
+  BASE: 067539f42211f0c36747c17cced9884467603edd
+  TREE: 492ea3d64474194ce897f4e1baf6a475a553b074
+  PATCH_SHA: fdffcad929fb419842e8b2e57ecadf425722933e73e159153f05c23401cd351f
+jobs:
+  publish:
+    if: github.repository == 'cgerjimmy-design/cger-canvas' && github.ref == 'refs/heads/verify/native-portability'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Confirm the exact clean Windows and Mac run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/49273095757 --jq '.conclusion + " " + .head_sha + " " + .path')" = "success 8f45b75f513f61648833a55e0c9d2c52b1abef75 .github/workflows/verify-pricing-144b.yml"
+          git diff --exit-code 8f45b75f513f61648833a55e0c9d2c52b1abef75 HEAD -- pricing-144b.patch .github/workflows/verify-pricing-144b.yml
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 49273095757
+          github-token: ${{ github.token }}
+          pattern: desktop-*
+          path: packages-out
+          merge-multiple: true
+      - name: Validate files and publish only the verified tree and installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(git rev-parse origin/main)" = "$BASE"
+          test -z "$(git tag -l v1.4.4)"
+          echo "$PATCH_SHA  pricing-144b.patch" | sha256sum -c -
+          git read-tree "$BASE"
+          git apply --cached pricing-144b.patch
+          test "$(git write-tree)" = "$TREE"
+          test "$(git show :VERSION)" = v1.4.4
+          (
+            cd packages-out
+            for os in Windows macOS;do test "$(cat "tree-$os.txt")" = "$TREE";mv "tree-$os.txt" ..;done
+            for f in CGER-Canvas-Windows-Setup.exe CGER-Canvas-macOS-universal.dmg CGER-Canvas.html CGER-{codex,claude,antigravity,minimax,doubao,deepseek}.{cmd,command}; do
+              test -s "$f"
+            done
+            test "$(find . -type f | wc -l)" = 15
+            sha256sum CGER-* > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit-tree "$TREE" -p "$BASE" -m 'CGER 无限画布 v1.4.4 · 自动升级、参考视频报价与任务提交时间' > revision
+          REV=$(cat revision)
+          echo "Verified public revision $REV"
+          git push --atomic origin "$REV:refs/heads/main" "$REV:refs/tags/v1.4.4"
+          cat > release-notes.md <<'NOTES'
+          ## 桌面版自动升级
+
+          - v1.4.3 及更早的桌面版请先手动安装本次更新。单文件网页版仍需手动下载。
+          - 从 v1.4.4 起，桌面版发现新正式版会自动下载安装包，并核对文件大小和 SHA-256。点击顶部版本号查看状态。出现「安装包已校验」后，正常退出即自动备份并安装，下次打开生效。不会强制退出，也不会自动重启。
+          - Mac 请将画布从镜像拖到可写的应用程序目录。Windows 请通过桌面快捷方式启动。网络中断或校验失败时保留旧版，点「检查更新」重试。
+
+          ## 生成节点更新
+
+          - 连接参考视频时，按秒模型按当前线路的计费规则显示整单预估价。断开参考或切换规格后，按钮同步更新。
+          - 节点下方显示任务提交时间，使用电脑本地时区，精确到秒。重新打开画布或继续查询保留原时间。点「找回原单」选中记录时，显示所选订单的原始时间。
+          - 生成之前核对当前 CGER Key 可用余额。已知余额不足时直接提示，不提交任务。无权查余额时由中转站在接单时核验。余额不足仍可取回已提交的订单。
+
+          Windows x64 选择 CGER-Canvas-Windows-Setup.exe。macOS 15 及以上选择 CGER-Canvas-macOS-universal.dmg，支持 Apple 芯片与 Intel。仅用浏览器可选择 CGER-Canvas.html。桌面订阅和一键跨域请用桌面版。
+
+          Windows 安装包未做发行者签名。Mac 使用本地签名，未经 Apple 公证。可用 SHA256SUMS.txt 核对下载文件。
+          NOTES
+          gh release create v1.4.4 --verify-tag --draft --title 'CGER 无限画布 v1.4.4 · 自动升级、参考视频报价与任务提交时间' --notes-file release-notes.md packages-out/*
+          gh release view v1.4.4 --json assets -q '.assets[].name' | sort > uploaded
+          (cd packages-out && ls -1 | sort) > expected
+          diff -u expected uploaded
+          gh release edit v1.4.4 --draft=false --latest
+          test "$(gh release view --json tagName --jq .tagName)" = v1.4.4
