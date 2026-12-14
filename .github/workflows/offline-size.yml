@@ -1,4 +1,4 @@
-name: CGER 1.4.1 offline package size check
+name: CGER 1.4.1 target-specific offline installers
 on:
   push:
     branches: [verify/native-portability]
@@ -28,32 +28,68 @@ jobs:
           git checkout-index --force --all
           cat > offline.diff <<'PATCH'
           diff --git a/scripts/cger/desktop-pack.mjs b/scripts/cger/desktop-pack.mjs
-          index a1b69c7..71862db 100644
+          index a1b69c7..4f41874 100644
           --- a/scripts/cger/desktop-pack.mjs
           +++ b/scripts/cger/desktop-pack.mjs
-          @@ -8,7 +8,11 @@ const sqlite={
+          @@ -1,5 +1,5 @@
+          -import {cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync} from "node:fs";
+          -import {join, resolve} from "node:path";
+          +import {cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync} from "node:fs";
+          +import {join, resolve, relative, sep} from "node:path";
+           import {createHash} from "node:crypto";
+           const cache=resolve(process.env.CGER_RUNTIME_DIR || "dist/runtime");
+           const target=process.argv[2];
+          @@ -8,7 +8,29 @@ const sqlite={
             "darwin-x64":"682f2d9850acd02e6209a2c1c5f7db19ec8c51ecc761b71a5501df56557c2f11",
             "darwin-arm64":"c6fac315df023cf5efec45a3511e6515c6b0f7461a4a284b1b7a79c7ef8febe7",
            };
           -const copy=(from,to)=>cpSync(from,to,{recursive:true,verbatimSymlinks:true,filter:(name)=>!/[\\/](?:\.bin|\.package-lock\.json|\.cache|\.DS_Store)$/.test(name)});
-          +const copy=(from,to,platform)=>cpSync(from,to,{recursive:true,verbatimSymlinks:true,filter:(name)=>{
-          + // MiniMax ships separate, self-contained computer-use binaries for four targets.
-          + const bundle = /[\\/]embedded[\\/]computer-use[\\/][^\\/]+[\\/]((?:darwin|win32)-(?:arm64|x64))$/.exec(name);
-          + if (platform && bundle) return bundle[1]===platform;
-          + return !/[\\/](?:\.bin|\.package-lock\.json|\.cache|\.DS_Store)$/.test(name)}});
+          +function includeModule(file, platform) {
+          + const [os]=platform.split("-");
+          + // We ship prebuilt native libraries. Their build trees are not needed at runtime.
+          + if (/^better-sqlite3\/(?:deps|src|binding\.gyp)$/.test(file))return false;
+          + if (/^@mariozechner\/clipboard\/(?:src|Cargo\.toml|build\.rs|exp\.ts|\.yarnrc\.yml)$/.test(file))return false;
+          + const prefix="@minimax-ai/code/";
+          + if(!file.startsWith(prefix))return true;
+          + const path=file.slice(prefix.length);
+          + // The separate mcode-tools/manifest.json requires every registry file for integrity.
+          + const bundle=/^embedded\/computer-use\/[^/]+\/([^/]+)$/.exec(path);
+          + if(bundle)return bundle[1]===platform;
+          + const native=/^native\/([^/]+)(?:\/prebuilds\/([^/]+))?$/.exec(path);
+          + if(native)return native[1]===os && (!native[2] || native[2]===platform);
+          + if(os==="win32" && /\/references\/(?:macos|commands-macos-linux)\.md$/.test(path))return false;
+          + if(os==="darwin" && (/\/references\/(?:windows|commands-windows-powershell)\.md$/.test(path) || path==="assets/skills/windows-tool-bootstrap"))return false;
+          + return true;
+          +}
+          +function copy(from,to,platform){
+          + cpSync(from,to,{recursive:true,verbatimSymlinks:true,filter:name=>{
+          +  if (/[\\/](?:\.bin|\.package-lock\.json|\.cache|\.DS_Store)$/.test(name))return false;
+          +  return !platform || includeModule(relative(from,name).split(sep).join("/"),platform);
+          + }});
+          +}
            function runtime(dir,platform) {
             const base=join(cache,platform),dest=join(dir,"runtime",platform);
             const modules=join(base,"node_modules");
-          @@ -17,7 +21,7 @@ function runtime(dir,platform) {
+          @@ -17,7 +39,17 @@ function runtime(dir,platform) {
             if(JSON.parse(readFileSync(join(modules,"@minimax-ai/code/package.json"))).version!=="0.8.8") throw Error("MiniMax Code package mismatch");
             mkdirSync(dest,{recursive:true});
             for(const file of platform==="win32-x64"?["node.exe","NODE-LICENSE.txt"]:["node","LICENSE"])copy(join(base,file),join(dest,file));
           - copy(modules,join(dest,"node_modules"));
-          + copy(modules,join(dest,"node_modules"),platform);
+          + const packed=join(dest,"node_modules");
+          + copy(modules,packed,platform);
+          + const tools=join(packed,"@minimax-ai/code/embedded/mcode-tools");
+          + for(const entry of JSON.parse(readFileSync(join(tools,"manifest.json"),"utf8")).resources){
+          +  if(createHash("sha256").update(readFileSync(join(tools,entry.path))).digest("hex")!==entry.sha256)throw Error("Invalid MiniMax tool: "+entry.path);
+          + }
+          + if(platform==="win32-x64"){
+          +  const entries=readdirSync(dest,{recursive:true});
+          +  const other=entries.find(f=>/(^|[/\\])(?:darwin(?:-[^/\\]+)?|macos|linux)(?:[/\\.]|$)|\.(?:dylib|so|app)$/i.test(f));
+          +  if(other)throw Error("Non-Windows component: "+other);
+          + }
            }
            if(target==="win"){
             const root=resolve("dist/native-win");
-          @@ -33,5 +37,7 @@ if(target==="win"){
+          @@ -33,5 +65,7 @@ if(target==="win"){
             copy("dist/cger-canvas-mcp.cjs",join(app,"cger-canvas-mcp.cjs"));
             runtime(app,"win32-x64");
            }else if(target==="mac"){
@@ -163,6 +199,22 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             export CGER_VERIFY_WINDOWS_UPGRADE=1
             powershell.exe -NoProfile -NonInteractive -File verification/verify-win.ps1
+            cd "$LOCALAPPDATA/CGER-Canvas/desktop"
+            node - <<'JS'
+            const fs=require("node:fs")
+            const all=fs.readdirSync(".", {recursive:true,withFileTypes:true}).filter(f=>f.isFile())
+            let pe=0
+            for(const f of all) {
+              const path=require("node:path").join(f.parentPath,f.name)
+              const fd=fs.openSync(path,"r"),b=Buffer.alloc(4)
+              fs.readSync(fd,b)
+              fs.closeSync(fd)
+              if(["feedface","feedfacf","cefaedfe","cffaedfe","cafebabe","bebafeca","cafebabf","bfbafeca","7f454c46"].includes(b.toString("hex")))throw Error("Non-Windows executable: "+path)
+              if(b.toString("ascii",0,2)==="MZ")pe++
+            }
+            console.log("PASS installed Windows binary scan, no Mach-O or ELF", all.length,pe)
+          JS
+            cd -
             cp "$LOCALAPPDATA/CGER-Canvas/desktop/resources/app/canvas.html" verification/local.html
           else
             mkdir -p "$RUNNER_TEMP/mounted"
