@@ -6,7 +6,10 @@ import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, Pointe
 import { useNavigate, useParams } from "react-router-dom";
 import { branch } from "@workbench/components/canvas/shots/graph";
 import { Work } from "@workbench/components/canvas/work/work";
+import { ProjectBook } from "@workbench/components/canvas/shots/project-book";
+import { NodeBinding, type BindingAction } from "@workbench/components/canvas/shots/node-binding";
 import { Shots } from "@workbench/components/canvas/shots/shots";
+import { NodeAudio, type AudioAction } from "@workbench/components/canvas/edit/node-audio";
 import { Timeline } from "@workbench/components/canvas/edit/timeline";
 import { Group, LoaderCircle, Video } from "lucide-react";
 import { saveAs } from "file-saver";
@@ -133,7 +136,7 @@ export default function CanvasPage() {
         </main>
     );
     if (!exists || !opened || opened.project.id !== projectId || opened.reloadVersion !== reloadVersion || opened.session.signal.aborted) return <CanvasRefreshShell />;
-    return <InfiniteCanvasPage key={`${projectId}:${reloadVersion}`} project={opened.project} session={opened.session} />;
+    return <ProjectBook key={`${projectId}:${reloadVersion}`} project={opened.session.projectId}><InfiniteCanvasPage project={opened.project} session={opened.session} /></ProjectBook>;
 }
 
 function InfiniteCanvasPage({ project, session }: { project: CanvasProject; session: CanvasSession }) {
@@ -381,6 +384,8 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
     useCanvasProjectExport(session);
     useMediaPicker(session, getCanvasCenter);
     useLayoutEffect(() => getCanvasCenter ? registerCanvasCreationMenus(session, getCanvasCenter) : undefined, [session, getCanvasCenter]);
+    const [sound, editSound] = useState<AudioAction|null>(null);
+    const [binding, bind] = useState<{id:string;action:BindingAction}|null>(null);
     const [timeline, openTimeline] = useState<{node?:string;time?:number;append?:string[]}|null>(null);
     const [work, showWork] = useState(false);
     const [shots, showShots] = useState<"auto" | "compare" | null>(null);
@@ -491,6 +496,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
     );
 
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+    const bindingNode = binding && nodeById.get(binding.id);
 
     // Connections are culled like nodes; a cubic curve stays inside its control-point hull, so endpoint bounds widened by the curvature is a safe test.
     const visibleConnections = useMemo(
@@ -1252,7 +1258,18 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
                         requestAnimationFrame(()=>focusNode(id));
                     }
                 }}/>}
+                {binding && bindingNode && <NodeBinding key={binding.id} session={session} node={bindingNode} action={binding.action} close={()=>bind(null)}/>}
+                {sound && <NodeAudio session={session} action={sound} close={id=>{
+                    editSound(null);
+                    if(id) locateShot(id);
+                }}/>}
                 <CanvasNodeHoverToolbar
+                    onSound={(id,mode)=>{
+                        const player=Array.from(containerRef.current?.querySelectorAll<HTMLMediaElement>("[data-node-id] audio, [data-node-id] video")??[]).find(el=>el.closest<HTMLElement>("[data-node-id]")?.dataset.nodeId===id);
+                        player?.pause();
+                        editSound({id,mode,time:player?.currentTime??0});
+                    }}
+                    onBind={(id,action)=>bind({id,action})}
                     onVersion={id => locateShot(branch(session, id))}
                     onEdit={editClip}
                     node={isNodeDragging || isNodeResizing || nodeImageSettingsOpen || Boolean(referencePickerNodeId) || expandedBatchNodeIds.has(toolbarNode?.id || "") ? null : toolbarNode}

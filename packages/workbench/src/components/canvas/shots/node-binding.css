@@ -1,0 +1,81 @@
+.node-tools {
+    display: grid;
+    gap: 14px;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+    grid-template-columns: minmax(0, 1fr);
+}
+.node-tools .nt-caption {
+    font-size: 12px;
+    opacity: 0.72;
+    line-height: 1.6;
+}
+.node-tools :is(label, button, .nt-source, .nt-link) {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+.node-tools :is(.nt-link, label) {
+    justify-content: space-between;
+}
+.node-tools .nt-link label {
+    justify-content: flex-start;
+    cursor: pointer;
+}
+.node-tools :is(select, input:not([type="checkbox"], [type="range"]), button) {
+    padding: 8px 10px;
+    border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+    border-radius: 9px;
+    min-width: 0;
+}
+.node-tools :is(select, input[type="number"], input:not([type])) {
+    flex: 1;
+    max-width: 73%;
+    color: inherit;
+    background: var(--workbench-elevated-panel);
+}
+.node-tools .nt-link select {
+    max-width: 38%;
+}
+.node-tools button {
+    flex-shrink: 0;
+    justify-content: center;
+    gap: 6px;
+    font-size: 13px;
+    cursor: pointer;
+}
+.node-tools button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+.node-tools button:hover:enabled {
+    background: color-mix(in srgb, currentColor 7%, transparent);
+}
+.node-tools .nt-confirm {
+    font-weight: 600;
+    border-color: currentColor;
+}
+.node-tools .nt-list {
+    max-height: 46dvh;
+    overflow: auto;
+    display: grid;
+    gap: 12px;
+}
+.node-tools .nt-source img,
+.node-tools .nt-mini img {
+    object-fit: cover;
+    border-radius: 8px;
+    width: 64px;
+    height: 64px;
+}
+.node-tools .nt-mini img {
+    width: 36px;
+    height: 36px;
+}
+.node-tools :is(.nt-mini, .nt-source img) {
+    flex-shrink: 0;
+}
+.node-tools :is(input, progress) {
+    accent-color: var(--primary, currentColor);
+}

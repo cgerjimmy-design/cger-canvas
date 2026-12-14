@@ -80,11 +80,11 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
         void ctx.commands.execute(canvasApply, { ops: [{ type: "delete_connections", ids }] }, { scope: ctx.scope }).catch(report);
     };
 
-    // Restore prompts only when switching nodes; preserve the current input after generation on the same node.
+    // A profile insertion or its undo can change this draft without switching nodes.
     useEffect(() => {
         setPrompt(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [node.id]);
+    }, [node.id, node.metadata?.composerContent]);
 
     const updatePrompt = (value: string) => {
         setPrompt(value);

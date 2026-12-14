@@ -9,7 +9,7 @@ import { toast } from "sonner";
 import { addShots, availableMedia } from "./graph";
 import { audit, type Book } from "./drama";
 import { Profiles } from "./drama-profiles";
-import { useDrama } from "./drama-store";
+import { useProjectBook } from "./project-book";
 import "./drama.css";
 type Params = {
     session: CanvasSession;
@@ -25,7 +25,7 @@ const tabs = [
     ["tools", "工作流工具箱", Wrench],
 ] as const;
 export function DramaStudio({ session, locate, center, append }: Params) {
-    const { book: b, status, change, reload } = useDrama(session.projectId);
+    const { book: b, status, change, reload } = useProjectBook();
     const [tab, go] = useState<(typeof tabs)[number][0]>("profiles");
     const graph = useSyncExternalStore(session.subscribe, session.getSnapshot);
     const media = useMemo(() => availableMedia(graph.nodes), [graph.nodes]);

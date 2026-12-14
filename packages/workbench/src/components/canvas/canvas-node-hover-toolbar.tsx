@@ -4,7 +4,9 @@ import { CanvasDialog } from "./canvas-dialog";
 import { CanvasSegments } from "./canvas-segments";
 import { attachNode } from "../agent/canvas-attachments";
 import {hostActions} from "@workbench/lib/canvas/host-actions";
-import { PenLine, Bot, CopyPlus, Ellipsis, Scissors } from "lucide-react";
+import type { BindingAction } from "./shots/node-binding";
+import { useLinks } from "./shots/project-book";
+import { PenLine, Bot, CopyPlus, Ellipsis, Scissors, UserRound, MapPin, BookOpen, Mic2, AudioLines, Clapperboard } from "lucide-react";
 
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { getNodeDefinition, readNodeResource } from "@workbench/lib/canvas/node-registry";
@@ -23,11 +25,13 @@ type CanvasNodeHoverToolbarProps = {
     onKeep: (nodeId: string) => void;
     onLeave: () => void;
     onVersion?: (id: string) => void;
+    onSound:(id:string,mode:"voice"|"trim")=>void;
+    onBind: (node:string,action:BindingAction)=>void;
     onEdit?: (node: string) => void;
     extraTools?: CanvasNodeToolbarItem[];
 };
 
-export function CanvasNodeHoverToolbar({ node, viewport, onKeep, onLeave, onEdit, onVersion, extraTools = [] }: CanvasNodeHoverToolbarProps) {
+export function CanvasNodeHoverToolbar({ node, viewport, onKeep, onLeave, onSound, onBind, onEdit, onVersion, extraTools = [] }: CanvasNodeHoverToolbarProps) {
     const [preferences, setPreferences] = useState<ImageToolbarPreferences>(() => {
         const stored = window.localStorage.getItem(IMAGE_TOOLBAR_PREFERENCES_KEY);
         return stored ? JSON.parse(stored) : { visibility: {}, showLabels: false };
@@ -40,6 +44,7 @@ export function CanvasNodeHoverToolbar({ node, viewport, onKeep, onLeave, onEdit
         setImageToolSettingsOpen(false);
     }, [node?.id]);
 
+    const links=useLinks(node?.id??"");
     const bar = useRef<HTMLDivElement>(null);
     const [space, measure] = useState({width:0, available:0});
     useLayoutEffect(() => {
@@ -66,10 +71,17 @@ export function CanvasNodeHoverToolbar({ node, viewport, onKeep, onLeave, onEdit
         setImageToolSettingsOpen(true);
     }
 
+    const hasAudio=node.type==="audio"&&readNodeResource(node,"render")?.kind==="audio";
     const toolbarTools: PluginMenuItem[] = [
+        { id:"builtin:voice",type:"action",title:"分离人声",showLabel:true,icon:<AudioLines/>,hidden:!hasAudio&&!(node.type==="video"&&readNodeResource(node,"render")?.kind==="video"),run:()=>onSound(activeNode.id,"voice") },
+        { id:"builtin:trim",type:"action",title:"音频修剪",showLabel:true,icon:<Scissors/>,hidden:!hasAudio,run:()=>onSound(activeNode.id,"trim") },
+        { id:"builtin:bind-person",type:"action",title:"绑定主体",showLabel:true,icon:<UserRound/>,active:links?.some(l=>l.group==="people"),hidden:!hasImage,run:()=>onBind(activeNode.id,"people") },
+        { id:"builtin:bind-scene",type:"action",title:"绑定场景",showLabel:true,icon:<MapPin/>,active:links?.some(l=>l.group==="places"),hidden:!hasImage,run:()=>onBind(activeNode.id,"places") },
+        { id:"builtin:bind-voice",type:"action",title:"绑定音色",showLabel:true,icon:<Mic2/>,active:!!links?.length,hidden:!hasAudio,run:()=>onBind(activeNode.id,"voice") },
+        { id:"builtin:profiles",type:"action",title:"引用档案",showLabel:true,icon:<BookOpen/>,hidden:!(isImage||node.type==="video"),run:()=>onBind(activeNode.id,"use") },
         { id:"builtin:agent-reference",type:"action",title:"加入 Agent",showLabel:true,icon:<Bot/>,hidden:!(hasImage||node.type==="video"&&!!readNodeResource(node,"render")),run:async()=>{await attachNode(activeNode.id)} },
         { id:"builtin:mark",type:"action",title:"标注",showLabel:true,icon:<PenLine/>,hidden:!hasImage,run:()=>hostActions.nodeOpenImageEditor({nodeId:activeNode.id,tool:"mark"}) },
-        { id: "builtin:edit", type: "action", title: node.type === "video" ? "截帧 · 剪辑" : "分离人声", icon: <Scissors/>, hidden: !onEdit || !["video","audio"].includes(node.type) || !readNodeResource(node,"render"), run: () => onEdit?.(activeNode.id) },
+        { id: "builtin:edit", type: "action", title: node.type === "video" ? "截帧 · 剪辑" : "剪辑", icon: <Clapperboard/>, hidden: !onEdit || !["video","audio"].includes(node.type) || !readNodeResource(node,"render"), run: () => onEdit?.(activeNode.id) },
         { id: "builtin:variant", type: "action", title: "另建版本", tooltip: "另建版本，保留原片和输入连线", icon: <CopyPlus />, hidden: !onVersion || !(hasImage || (node.type === "video" && !!readNodeResource(node, "render"))), run: () => onVersion?.(activeNode.id) },
         ...extraTools.map((tool): PluginMenuItem => ({ id: tool.id, type: "action", title: tool.label, tooltip: tool.title, icon: tool.icon, active: tool.active, danger: tool.danger, disabled: tool.disabled, hidden: isImage && !isImageToolbarToolVisible(tool, preferences.visibility), run: tool.onClick })),
         { id: "builtin:more", type: "action", title: "更多", tooltip: "配置快捷工具", icon: <Ellipsis />, hidden: !hasImage, active: imageToolSettingsOpen, run: openImageToolSettings },
