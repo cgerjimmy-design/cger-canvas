@@ -1,8 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { assertModelTaskTarget, ModelExecutionError, modelAssetUrl, type ModelTask, type ModelTaskTarget } from "@infinite-canvas/shared/model-http";
 import { CanvasNodeType, isCanvasTaskBinding, type CanvasNodeData, type CanvasNodeMetadata, type CanvasTaskBinding } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { imageMetadata, audioMetadata, videoMetadata } from "@workbench/lib/canvas/canvas-node-factory";
 import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
+import { registerCanvasNodeAsset } from "@workbench/lib/canvas/register-canvas-asset";
+import { subscribeRuntimeWake } from "@workbench/lib/local-socket";
 import { uploadMediaFile } from "@workbench/services/file-storage";
 import { models } from "@workbench/services/api/models/runtime";
 import type { ModelRequestOptions } from "@workbench/services/api/models/types";
@@ -13,6 +15,8 @@ import { useCanvasStore } from "@workbench/stores/canvas/use-canvas-store";
 
 type Binding = CanvasTaskBinding;
 type LiveTask = { binding: Binding; signal: AbortSignal; owner: AbortSignal; slot?: AbortController; terminal: boolean; restoring: boolean; submission?: Promise<ModelTask> };
+
+const WATCHDOG_INTERVAL_MS = 8_000;
 
 function targetOf({ projectId, nodeId, slotId }: Binding): ModelTaskTarget {
     return { page: "canvas", projectId, nodeId, slotId };
@@ -27,7 +31,7 @@ function hasBinding(nodes: readonly CanvasNodeData[], projectId: string, binding
     return !!node && isCanvasTaskBinding(projectId, node, binding) && !!node.metadata?.tasks?.some((item) => sameBinding(item, binding));
 }
 
-async function resultMetadata(session: CanvasSession, task: ModelTask, signal: AbortSignal): Promise<CanvasNodeMetadata> {
+async function resultMetadata(_session: CanvasSession, task: ModelTask, signal: AbortSignal): Promise<CanvasNodeMetadata> {
     if (task.action === "text") {
         if (typeof task.result !== "string") throw new ModelExecutionError("MODEL_RESULT_MISSING");
         return { content: task.result };
@@ -78,6 +82,9 @@ function updateRecovered(node: CanvasNodeData, binding: Binding, patch: CanvasNo
 export function useCanvasTasks(session: CanvasSession, cancel: (signal: AbortSignal) => void) {
     const projectId = session.projectId;
     const live = useRef(new Map<string, LiveTask>());
+    const applyingCompleted = useRef(new Set<string>());
+    const reconciling = useRef<Promise<number> | null>(null);
+
     useEffect(() => session.subscribe(() => {
         const nodes = session.getSnapshot().nodes;
         for (const item of live.current.values()) {
@@ -87,7 +94,10 @@ export function useCanvasTasks(session: CanvasSession, cancel: (signal: AbortSig
             }
         }
     }), [cancel, session]);
-    const setNodes = (update: (nodes: CanvasNodeData[]) => CanvasNodeData[]) => session.updateDocument((document) => ({ ...document, nodes: update(document.nodes) }), { source: { kind: "system", id: "model-task" }, history: false });
+
+    const setNodes = useCallback((update: (nodes: CanvasNodeData[]) => CanvasNodeData[]) => {
+        return session.updateDocument((document) => ({ ...document, nodes: update(document.nodes) }), { source: { kind: "system", id: "model-task" }, history: false });
+    }, [session]);
 
     function forget(item: LiveTask) {
         if (live.current.get(item.binding.taskId) === item) live.current.delete(item.binding.taskId);
@@ -104,28 +114,237 @@ export function useCanvasTasks(session: CanvasSession, cancel: (signal: AbortSig
         if (!hasBinding(session.getSnapshot().nodes, projectId, binding)) throw new ModelExecutionError("MODEL_TASK_CONFLICT");
     }
 
+    function commitBindingPatch(binding: Binding, patch: CanvasNodeMetadata, keep: boolean, kind?: ModelTask["action"]) {
+        if (session.signal.aborted || !hasBinding(session.getSnapshot().nodes, projectId, binding)) return false;
+        let updatedNode: CanvasNodeData | undefined;
+        setNodes((nodes) => nodes.map((node) => {
+            if (node.id !== binding.nodeId) return node;
+            const next = updateRecovered(node, binding, patch, keep);
+            updatedNode = next;
+            return next;
+        }));
+        if (kind) emitPluginEvent("result.applied", { projectId, kind, nodeIds: [binding.nodeId], taskId: binding.taskId });
+        if (patch.status === "success" && updatedNode) {
+            void registerCanvasNodeAsset(updatedNode, "生成");
+        }
+        return Boolean(updatedNode);
+    }
+
     function publish(item: LiveTask, signal: AbortSignal, patch: CanvasNodeMetadata, keep: boolean, kind?: ModelTask["action"]) {
         const { binding } = item;
         assertOwned(binding, signal);
         forget(item);
-        setNodes((nodes) => nodes.map((node) => node.id === binding.nodeId ? updateRecovered(node, binding, patch, keep) : node));
-        if (kind) emitPluginEvent("result.applied", { projectId, kind, nodeIds: [binding.nodeId], taskId: binding.taskId });
+        commitBindingPatch(binding, patch, keep, kind);
     }
 
     function publishFailure(item: LiveTask, signal: AbortSignal, error: unknown, keep: boolean) {
-        publish(item, signal, { status: "error", errorDetails: error instanceof ModelExecutionError ? error.message : "暂时无法读取生成结果，请重新打开画布。" }, keep);
+        publish(
+            item,
+            signal,
+            {
+                status: "error",
+                errorDetails: error instanceof ModelExecutionError ? error.message : "暂时无法读取生成结果，正在后台自动同步，也可点击「立即同步结果」重试（零重复扣费）。",
+            },
+            keep,
+        );
         return false;
     }
 
-    async function applyCompleted(item: LiveTask, snapshot: ModelTask, signal: AbortSignal) {
-        assertOwned(item.binding, signal);
-        assertModelTaskTarget(snapshot, item.binding.taskId, targetOf(item.binding));
-        let result: CanvasNodeMetadata;
-        try { result = await resultMetadata(session, snapshot, signal); }
-        catch (error) { return publishFailure(item, signal, error, true); }
-        publish(item, signal, { ...result, status: "success", errorDetails: undefined }, false, snapshot.action);
-        return true;
+    async function applyCompletedBinding(binding: Binding, snapshot: ModelTask, signal: AbortSignal, item?: LiveTask): Promise<boolean> {
+        if (applyingCompleted.current.has(binding.taskId)) return false;
+        assertOwned(binding, signal);
+        assertModelTaskTarget(snapshot, binding.taskId, targetOf(binding));
+        applyingCompleted.current.add(binding.taskId);
+        try {
+            let result: CanvasNodeMetadata;
+            try {
+                result = await resultMetadata(session, snapshot, signal);
+            } catch (error) {
+                if (signal.aborted || session.signal.aborted) return false;
+                if (item) return publishFailure(item, signal, error, true);
+                commitBindingPatch(binding, {
+                    status: "error",
+                    errorDetails: error instanceof ModelExecutionError ? error.message : "暂时无法读取生成结果，可稍后点击「立即同步结果」重试。",
+                }, true);
+                return false;
+            }
+            assertOwned(binding, signal);
+            const activeItem = item ?? live.current.get(binding.taskId);
+            if (activeItem) {
+                activeItem.terminal = true;
+                forget(activeItem);
+            }
+            return commitBindingPatch(binding, { ...result, status: "success", errorDetails: undefined }, false, snapshot.action);
+        } finally {
+            applyingCompleted.current.delete(binding.taskId);
+        }
     }
+
+    async function applyCompleted(item: LiveTask, snapshot: ModelTask, signal: AbortSignal) {
+        return applyCompletedBinding(item.binding, snapshot, signal, item);
+    }
+
+    function applyStreamedText(binding: Binding, content: string, task: ModelTask) {
+        if (session.signal.aborted || !hasBinding(session.getSnapshot().nodes, projectId, binding)) return;
+        try {
+            assertModelTaskTarget(task, binding.taskId, targetOf(binding));
+        } catch {
+            return;
+        }
+        setNodes((items) => items.map((entry) => {
+            if (entry.id !== binding.nodeId || !entry.metadata) return entry;
+            const meta = entry.metadata;
+            const currentSlotText = binding.slotId ? meta.texts?.find((t) => t.id === binding.slotId)?.content : meta.content;
+            if (currentSlotText === content) return entry;
+            return {
+                ...entry,
+                metadata: {
+                    ...meta,
+                    ...(!binding.slotId || meta.primaryTextId === binding.slotId ? { content } : {}),
+                    texts: meta.texts?.map((text) => text.id === binding.slotId ? { ...text, content } : text),
+                },
+            };
+        }));
+    }
+
+    function collectProjectBindings(filterNodeId?: string): Binding[] {
+        const found: Binding[] = [];
+        const seen = new Set<string>();
+        for (const node of session.getSnapshot().nodes) {
+            if (filterNodeId && node.id !== filterNodeId) continue;
+            for (const binding of node.metadata?.tasks ?? []) {
+                if (!isCanvasTaskBinding(projectId, node, binding) || seen.has(binding.taskId)) continue;
+                seen.add(binding.taskId);
+                found.push(binding);
+            }
+        }
+        return found;
+    }
+
+    async function reconcileSnapshots(snapshots: readonly ModelTask[], options?: { manual?: boolean; filterNodeId?: string }): Promise<number> {
+        if (session.signal.aborted || !snapshots.length) return 0;
+        const bindings = collectProjectBindings(options?.filterNodeId);
+        if (!bindings.length) return 0;
+        const byTaskId = new Map(bindings.map((b) => [b.taskId, b]));
+        let syncedCount = 0;
+
+        for (const snapshot of snapshots) {
+            if (session.signal.aborted) break;
+            const binding = byTaskId.get(snapshot.taskId);
+            if (!binding) continue;
+            try {
+                assertModelTaskTarget(snapshot, binding.taskId, targetOf(binding));
+            } catch {
+                continue;
+            }
+            if (snapshot.text !== undefined) {
+                applyStreamedText(binding, snapshot.text, snapshot);
+            }
+            if (snapshot.status === "completed") {
+                const ok = await applyCompletedBinding(binding, snapshot, session.signal).catch(() => false);
+                if (ok) syncedCount += 1;
+                continue;
+            }
+            const activeItem = live.current.get(binding.taskId);
+            const hasLiveWatcher = Boolean(activeItem && !activeItem.signal.aborted);
+            if (snapshot.status === "running") {
+                // 若节点因早先闪断显示了 error，而后台任务仍在 running，恢复其 loading 视觉态
+                const currentNode = session.getSnapshot().nodes.find((n) => n.id === binding.nodeId);
+                if (currentNode?.metadata?.status === "error") {
+                    setNodes((items) => items.map((n) => n.id === binding.nodeId ? {
+                        ...n,
+                        metadata: { ...n.metadata, status: "loading", errorDetails: undefined },
+                    } : n));
+                }
+                continue;
+            }
+            if (snapshot.status === "paused" && options?.manual && models.tasks) {
+                // 用户手动点击「立即同步结果」时，对暂挂任务触发无重发续查（服务端仅 GET 原单，绝不重发新单）
+                const currentNode = session.getSnapshot().nodes.find((n) => n.id === binding.nodeId);
+                if (currentNode && !hasLiveWatcher) {
+                    const controller = new AbortController();
+                    const abortOnClose = () => controller.abort(session.signal.reason);
+                    session.signal.addEventListener("abort", abortOnClose, { once: true });
+                    void restore({ ...currentNode, metadata: { ...currentNode.metadata, tasks: [binding] } }, controller, true)
+                        .catch(() => undefined)
+                        .finally(() => session.signal.removeEventListener("abort", abortOnClose));
+                }
+                continue;
+            }
+            if (!hasLiveWatcher && (snapshot.status === "failed" || snapshot.status === "cancelled" || snapshot.status === "interrupted" || snapshot.status === "paused")) {
+                const keep = snapshot.status === "paused" || snapshot.status === "interrupted";
+                const message = new ModelExecutionError(snapshot.code ?? "MODEL_FAILED", snapshot.message).message;
+                commitBindingPatch(binding, { status: "error", errorDetails: message }, keep);
+            }
+        }
+        return syncedCount;
+    }
+
+    const reconcileNow = useCallback(async (opts?: { manual?: boolean; nodeId?: string }): Promise<number> => {
+        if (!models.tasks || session.signal.aborted) return 0;
+        if (reconciling.current && !opts?.manual && !opts?.nodeId) return reconciling.current;
+        const run = (async () => {
+            const bindings = collectProjectBindings(opts?.nodeId);
+            if (!bindings.length) return 0;
+            const taskIds = bindings.map((b) => b.taskId);
+            let snapshots: ModelTask[] = [];
+            if (models.tasks?.queryMany) {
+                snapshots = await models.tasks.queryMany({ taskIds, projectId }, session.signal).catch(() => []);
+            } else if (models.tasks) {
+                const settled = await Promise.allSettled(taskIds.map((id) => models.tasks!.read(id, session.signal)));
+                snapshots = settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+            }
+            return reconcileSnapshots(snapshots, { manual: opts?.manual, filterNodeId: opts?.nodeId });
+        })();
+        if (!opts?.manual && !opts?.nodeId) {
+            reconciling.current = run.finally(() => {
+                if (reconciling.current === run) reconciling.current = null;
+            });
+            return reconciling.current;
+        }
+        return run;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [projectId, session]);
+
+    // 免关画布实时自动对账看门狗（Live Task Watchdog）：
+    // 1. 仅在当前画布存在在途/待恢复 tasks 绑定时开启单一定时器（每 8s 批量轻量核对一次，绝不每节点乱开定时器，空闲时 0 定时器）；
+    // 2. 联动 WS /api/models/events 实时推送 + 系统唤醒/切回前台/网络恢复瞬时触发，结果秒级热更新上屏！
+    useEffect(() => {
+        if (!models.tasks || session.signal.aborted) return;
+        let watchdogTimer: ReturnType<typeof setInterval> | undefined;
+
+        const syncWatchdogTimer = () => {
+            const hasPending = !session.signal.aborted && collectProjectBindings().length > 0;
+            if (hasPending && watchdogTimer === undefined) {
+                watchdogTimer = setInterval(() => {
+                    void reconcileNow().catch(() => undefined);
+                }, WATCHDOG_INTERVAL_MS);
+                (watchdogTimer as unknown as { unref?: () => void }).unref?.();
+            } else if (!hasPending && watchdogTimer !== undefined) {
+                clearInterval(watchdogTimer);
+                watchdogTimer = undefined;
+            }
+        };
+
+        syncWatchdogTimer();
+        const unsubscribeSession = session.subscribe(syncWatchdogTimer);
+        const unsubscribePush = models.tasks.subscribe?.((pushed) => {
+            void reconcileSnapshots(pushed).catch(() => undefined);
+        });
+        const unsubscribeWake = subscribeRuntimeWake((reason) => {
+            if (collectProjectBindings().length > 0) {
+                void reconcileNow({ manual: reason === "manual-sync" }).catch(() => undefined);
+            }
+        });
+
+        return () => {
+            if (watchdogTimer !== undefined) clearInterval(watchdogTimer);
+            unsubscribeSession();
+            unsubscribePush?.();
+            unsubscribeWake();
+        };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [reconcileNow, session]);
 
     function options(nodeId: string, sourceId: string, owner: AbortSignal, slotId?: string, slot?: AbortController): ModelRequestOptions {
         const signal = slot ? AbortSignal.any([owner, slot.signal]) : owner;
@@ -236,40 +455,35 @@ export function useCanvasTasks(session: CanvasSession, cancel: (signal: AbortSig
         }
         const results = await Promise.allSettled(bindings.map(async (binding) => {
             const slot = binding.slotId !== undefined ? new AbortController() : undefined;
-            const signal = slot ? AbortSignal.any([controller.signal, slot.signal]) : controller.signal;
-            const item: LiveTask = { binding, signal, owner: controller.signal, slot, terminal: false, restoring: true };
+            const slotSignal = slot ? AbortSignal.any([controller.signal, slot.signal]) : controller.signal;
+            const item: LiveTask = { binding, signal: slotSignal, owner: controller.signal, slot, terminal: false, restoring: true };
             const target = targetOf(binding);
             live.current.set(binding.taskId, item);
             try {
                 let snapshot: ModelTask;
                 try {
                     snapshot = await models.tasks!.wait(binding.taskId, {
-                        signal, resume, target,
+                        signal: slotSignal, resume, target,
                         onText: (content, task) => {
-                            assertOwned(binding, signal);
-                            assertModelTaskTarget(task, binding.taskId, target);
-                            setNodes((items) => items.map((entry) => {
-                                if (entry.id !== node.id) return entry;
-                                const meta = entry.metadata!;
-                                return { ...entry, metadata: { ...meta, ...(!binding.slotId || meta.primaryTextId === binding.slotId ? { content } : {}), texts: meta.texts?.map((text) => text.id === binding.slotId ? { ...text, content } : text) } };
-                            }));
+                            assertOwned(binding, slotSignal);
+                            applyStreamedText(binding, content, task);
                         },
                         onTerminalFailure: (task) => {
-                            assertOwned(binding, signal);
+                            assertOwned(binding, slotSignal);
                             assertModelTaskTarget(task, binding.taskId, target);
                             item.terminal = true;
                         },
                     });
                 } catch (error) {
-                    if (signal.aborted || session.signal.aborted) return false;
+                    if (slotSignal.aborted || session.signal.aborted) return false;
                     if (error instanceof ModelExecutionError && error.code === "MODEL_TASK_CONFLICT") throw error;
-                    return publishFailure(item, signal, error, !item.terminal);
+                    return publishFailure(item, slotSignal, error, !item.terminal);
                 }
-                return await applyCompleted(item, snapshot, signal);
+                return await applyCompleted(item, snapshot, slotSignal);
             } finally { forget(item); }
         }));
         for (const result of results) if (result.status === "rejected") throw result.reason;
         return results.some((result) => result.status === "fulfilled" && result.value);
     }
-    return { options, finish, restore, stop, canApply, applied };
+    return { options, finish, restore, stop, canApply, applied, reconcileNow };
 }

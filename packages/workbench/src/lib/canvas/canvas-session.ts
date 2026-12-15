@@ -3,7 +3,7 @@ import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { nanoid } from "nanoid";
 import { z } from "zod";
 import { applyOps, canvasDocumentOpSchema, type CanvasDocumentOp } from "@infinite-canvas/shared/canvas/ops/apply";
-import type { CanvasGraph } from "@infinite-canvas/shared/canvas/schema/canvas";
+import { CanvasNodeType, type CanvasGraph, type CanvasNodeMetadata } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { readonlySnapshot } from "@infinite-canvas/plugin-sdk/readonly-snapshot";
 import type { CanvasChangeSource, CanvasSelection, CanvasSnapshot, CanvasViewport, CanvasSessionEvents, CanvasTransactionOptions, CanvasSession as PublicCanvasSession } from "@infinite-canvas/plugin-sdk";
@@ -15,6 +15,27 @@ type TransactionOptions = CanvasTransactionOptions & { source: CanvasChangeSourc
 type SessionOptions = { project: Pick<CanvasProject, "id" | "nodes" | "connections" | "viewport">; store: Pick<CanvasStore, "openProject" | "updateProject" | "flush" | "subscribeSaves">; signal?: AbortSignal };
 const selectionSchema = z.object({ nodeIds: z.array(z.string()), connectionId: z.string().nullable() }).strict();
 const viewportSchema = z.object({ x: z.number().finite(), y: z.number().finite(), k: z.number().finite().positive() }).strict();
+
+export function sanitizeViewport(input?: Partial<CanvasViewport> | null, fallback: CanvasViewport = { x: 0, y: 0, k: 1 }): CanvasViewport {
+    const k = typeof input?.k === "number" && Number.isFinite(input.k) && input.k > 0 ? Math.min(Math.max(input.k, 0.05), 5) : fallback.k;
+    const x = typeof input?.x === "number" && Number.isFinite(input.x) ? input.x : fallback.x;
+    const y = typeof input?.y === "number" && Number.isFinite(input.y) ? input.y : fallback.y;
+    return { x, y, k };
+}
+
+function isInFlightGenerationMetadata(metadata?: CanvasNodeMetadata): boolean {
+    return Boolean(metadata && (metadata.status === "loading" || metadata.webVideoTask || metadata.webVideoSubmissionId || metadata.tasks?.length));
+}
+
+function sameInFlightGenerationRun(a?: CanvasNodeMetadata, b?: CanvasNodeMetadata): boolean {
+    if (!a || !b || !isInFlightGenerationMetadata(a) || !isInFlightGenerationMetadata(b)) return false;
+    if (a.generationSubmittedAt !== b.generationSubmittedAt) return false;
+    if (a.webVideoSubmissionId !== b.webVideoSubmissionId) return false;
+    if ((a.webVideoTask?.id ?? "") !== (b.webVideoTask?.id ?? "") || (a.webVideoTask?.runId ?? "") !== (b.webVideoTask?.runId ?? "")) return false;
+    const aTasks = a.tasks?.map((t) => t.taskId).join(",") ?? "";
+    const bTasks = b.tasks?.map((t) => t.taskId).join(",") ?? "";
+    return aTasks === bTasks;
+}
 
 /** 网页的实时图权威；存储只接收已提交快照，预览与图历史分开。 */
 export class CanvasSession implements PublicCanvasSession {
@@ -43,7 +64,7 @@ export class CanvasSession implements PublicCanvasSession {
         this.projectId = options.project.id;
         this.signal = this.controller.signal;
         this.document = readonlySnapshot(applyOps<CanvasGraph>({ nodes: [], connections: [] }, [{ type: "replace_graph", graph: { nodes: options.project.nodes, connections: options.project.connections } }])) as CanvasGraph;
-        this.snapshot = readonlySnapshot<CanvasSessionSnapshot>({ ...this.document, projectId: this.projectId, revision: 0, selection: { nodeIds: [], connectionId: null }, viewport: viewportSchema.parse(options.project.viewport), canUndo: false, canRedo: false }) as CanvasSessionSnapshot;
+        this.snapshot = readonlySnapshot<CanvasSessionSnapshot>({ ...this.document, projectId: this.projectId, revision: 0, selection: { nodeIds: [], connectionId: null }, viewport: sanitizeViewport(options.project.viewport), canUndo: false, canRedo: false }) as CanvasSessionSnapshot;
         this.unsubscribeSaves = options.store.subscribeSaves((receipt) => this.saved(receipt));
         if (options.signal) {
             const close = () => { void this.close().catch((error) => console.error("画布退出保存失败", error)); };
@@ -127,24 +148,61 @@ export class CanvasSession implements PublicCanvasSession {
         const viewport = candidateViewport.x === before.viewport.x && candidateViewport.y === before.viewport.y && candidateViewport.k === before.viewport.k ? before.viewport : candidateViewport;
         if (!changed && selection === before.selection && viewport === before.viewport) return before;
         const source = readonlySnapshot({ ...options.source });
-        const generation = !history && source.kind === "system" && (source.id === "generation" || source.id === "web-video-task");
+        const generation = !history && source.kind === "system" && (source.id === "generation" || source.id === "web-video-task" || source.id === "model-task");
         const nextHistory = changed ? { past: history ? [...this.history.past.slice(-49), this.document] : this.history.past, future: generation ? this.history.future : [] } : this.history;
         const document = readonlySnapshot(graph) as CanvasGraph;
-        if (changed && generation) {
-            const previous = new Map(this.document.nodes.map(node => [node.id, node]));
+        const previousById = changed ? new Map(this.document.nodes.map(node => [node.id, node])) : undefined;
+        if (changed && previousById) {
             for (const node of document.nodes) {
-                const old = previous.get(node.id);
+                const old = previousById.get(node.id);
                 const metadata = old?.metadata;
-                if (!old || old.type !== node.type || !metadata || !node.metadata || metadata === node.metadata ||
-                    !(metadata.status === "loading" || metadata.webVideoTask || metadata.webVideoSubmissionId)) continue;
-                const record = this.generationResults.get(metadata) ?? { latest: old };
-                record.latest = node;
-                this.generationResults.set(metadata, record);
-                this.generationResults.set(node.metadata, record);
+                if (!old || old.type !== node.type || !metadata || !node.metadata || metadata === node.metadata) continue;
+                if (generation) {
+                    if (!isInFlightGenerationMetadata(metadata)) continue;
+                    const record = this.generationResults.get(metadata) ?? { latest: old };
+                    record.latest = node;
+                    this.generationResults.set(metadata, record);
+                    this.generationResults.set(node.metadata, record);
+                } else if (sameInFlightGenerationRun(metadata, node.metadata)) {
+                    // Preserve result linkage when the user moves/groups/edits a node while its generation is still running.
+                    const record = this.generationResults.get(metadata) ?? { latest: node };
+                    this.generationResults.set(metadata, record);
+                    this.generationResults.set(node.metadata, record);
+                }
             }
         }
-        const snapshot = readonlySnapshot({ ...visualGraph, projectId: this.projectId, revision: before.revision + Number(changed), selection, viewport, canUndo: nextHistory.past.length > 0, canRedo: nextHistory.future.length > 0 }) as CanvasSessionSnapshot;
-        if (changed) this.preview = undefined;
+        if (changed && this.preview) {
+            if (generation && previousById) {
+                // 后台生成回显到达时，若用户正在拖拽/缩放其他节点（preview 激活），将新结果无损合并进 preview.graph，
+                // 既不打断用户正在进行的拖拽手势，也绝不允许拖拽结束提交旧 preview 时覆盖刚回显的 src/storageKey！
+                const nextById = new Map(document.nodes.map(node => [node.id, node]));
+                const rebasedNodes = this.preview.graph.nodes.map(previewNode => {
+                    const oldNode = previousById.get(previewNode.id);
+                    const nextNode = nextById.get(previewNode.id);
+                    if (!oldNode || !nextNode || oldNode === nextNode) return previewNode;
+                    const userMovedOrResized =
+                        previewNode.position.x !== oldNode.position.x ||
+                        previewNode.position.y !== oldNode.position.y ||
+                        previewNode.width !== oldNode.width ||
+                        previewNode.height !== oldNode.height;
+                    if (!userMovedOrResized) return nextNode;
+                    const userResized = previewNode.width !== oldNode.width || previewNode.height !== oldNode.height;
+                    if (userResized) return { ...previewNode, metadata: nextNode.metadata };
+                    const centerX = previewNode.position.x + previewNode.width / 2;
+                    const centerY = previewNode.position.y + previewNode.height / 2;
+                    return {
+                        ...nextNode,
+                        position: { x: centerX - nextNode.width / 2, y: centerY - nextNode.height / 2 },
+                    };
+                });
+                this.preview.graph = readonlySnapshot({ nodes: rebasedNodes, connections: this.preview.graph.connections }) as CanvasGraph;
+            } else {
+                this.preview = undefined;
+            }
+        }
+        const effectiveVisualGraph = this.preview ? this.preview.graph : document;
+        const effectiveSelection = changed && this.preview ? this.selected(effectiveVisualGraph, options.selection) : selection;
+        const snapshot = readonlySnapshot({ ...effectiveVisualGraph, projectId: this.projectId, revision: before.revision + Number(changed), selection: effectiveSelection, viewport, canUndo: nextHistory.past.length > 0, canRedo: nextHistory.future.length > 0 }) as CanvasSessionSnapshot;
         this.document = document;
         this.history = readonlySnapshot(nextHistory) as History;
         this.snapshot = snapshot;
@@ -225,11 +283,16 @@ export class CanvasSession implements PublicCanvasSession {
         this.assertActive();
         const historyGraph = this.history[direction].at(-1);
         if (!historyGraph) return this.snapshot;
+        const validGroupIds = new Set(historyGraph.nodes.filter(node => node.type === CanvasNodeType.Group).map(node => node.id));
         const nodes = historyGraph.nodes.map(node => {
             const latest = node.metadata && this.generationResults.get(node.metadata)?.latest;
             if (!latest || latest.id !== node.id || latest.type !== node.type || latest.metadata === node.metadata) return node;
-            // Keep the layout from this history step, including moves and resizes.
-            return { ...node, metadata: latest.metadata };
+            // Keep layout and valid group membership from this history step so undoing group/ungroup never creates dangling groupIds.
+            const historicalGroupId = node.metadata?.groupId && validGroupIds.has(node.metadata.groupId) ? node.metadata.groupId : undefined;
+            const mergedMetadata = latest.metadata && latest.metadata.groupId !== historicalGroupId
+                ? { ...latest.metadata, groupId: historicalGroupId }
+                : latest.metadata;
+            return { ...node, metadata: mergedMetadata };
         });
         const target = readonlySnapshot({ ...historyGraph, nodes }) as CanvasGraph;
         const next = direction === "past" ? { past: this.history.past.slice(0, -1), future: [...this.history.future, this.document] } : { past: [...this.history.past.slice(-49), this.document], future: this.history.future.slice(0, -1) };
@@ -258,6 +321,7 @@ export class CanvasSession implements PublicCanvasSession {
     private scheduleViewport() {
         clearTimeout(this.viewportTimer);
         this.viewportTimer = setTimeout(() => { this.persistViewport(); }, 500);
+        (this.viewportTimer as unknown as { unref?: () => void }).unref?.();
     }
 
     private persistViewport() {

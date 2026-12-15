@@ -2,12 +2,15 @@ import { useLayoutEffect } from "react";
 import { useNavigate, type NavigateFunction } from "react-router-dom";
 import { toast } from "sonner";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
-import { Home, Images, Redo2, Undo2 } from "lucide-react";
+import { Cloud, Home, Images, LayoutGrid, Redo2, Share2, Undo2 } from "lucide-react";
 import type { PluginMenuItem } from "@infinite-canvas/plugin-sdk";
-import { canvasUndo, canvasRedo, menus } from "@infinite-canvas/plugin-sdk/builtin";
+import { canvasApply, canvasUndo, canvasRedo, menus } from "@infinite-canvas/plugin-sdk/builtin";
 import { PluginError } from "@infinite-canvas/shared/plugins";
+import { autoArrangeCanvasNodes, resolveMovableUnits } from "@workbench/lib/canvas/canvas-layout";
 import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
+import { shareEvent } from "@workbench/lib/canvas/share";
 import { builtinPlugin } from "@workbench/lib/plugins/registry";
+import { useConfigStore } from "@workbench/stores/use-config-store";
 
 export function registerCanvasProjectMenu(session: CanvasSession, navigate: NavigateFunction, feedback: Pick<typeof toast, "error"> = toast) {
     let active = true;
@@ -29,6 +32,27 @@ export function registerCanvasProjectMenu(session: CanvasSession, navigate: Navi
                     { id: "builtin:home", type: "action", icon: <Home />, title: "主页", run: () => navigate("/") },
                     { id: "builtin:projects", type: "action", icon: <Images />, title: "我的画布", run: () => navigate("/canvas") },
                     { id: "builtin:project:separator", type: "separator" },
+                    {
+                        id: "builtin:share-canvas",
+                        type: "action",
+                        icon: <Share2 />,
+                        title: "分享画布",
+                        disabled: !snapshot.nodes.length,
+                        run: () => {
+                            if (!session.signal.aborted && typeof window !== "undefined") {
+                                window.dispatchEvent(new CustomEvent(shareEvent, { detail: session.projectId }));
+                            }
+                        },
+                    },
+                    {
+                        id: "builtin:cloud-storage",
+                        type: "action",
+                        icon: <Cloud />,
+                        title: "云端与对象存储",
+                        run: () => {
+                            useConfigStore.getState().openConfigDialog(false, "builtin:object-storage");
+                        },
+                    },
                     { id: "builtin:history:separator", type: "separator" },
                     {
                         id: "builtin:undo", type: "action", disabled: !snapshot.canUndo || !ctx.commands.canExecute(canvasUndo, undefined, options), icon: <Undo2 />, title: "撤销", shortcut: "⌘ Z",
@@ -42,6 +66,23 @@ export function registerCanvasProjectMenu(session: CanvasSession, navigate: Navi
                         run: async () => {
                             try { await ctx.commands.execute(canvasRedo, undefined, options); }
                             catch (error) { report(error, "暂时无法重做，请重试。"); }
+                        },
+                    },
+                    {
+                        id: "builtin:tidy-layout",
+                        type: "action",
+                        disabled: resolveMovableUnits(snapshot.nodes).length < 2,
+                        icon: <LayoutGrid />,
+                        title: "一键整理画布排版",
+                        run: async () => {
+                            try {
+                                const latest = canvas.getSnapshot();
+                                const patches = autoArrangeCanvasNodes(latest.nodes, latest.connections);
+                                if (!patches.length) return;
+                                await ctx.commands.execute(canvasApply, { ops: [{ type: "move_nodes", items: patches }] }, options);
+                            } catch (error) {
+                                report(error, "暂时无法整理画布排版，请重试。");
+                            }
                         },
                     },
                 ];

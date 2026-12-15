@@ -62,9 +62,14 @@ function formatDetails(details: unknown) {
 
 /** 清理日志内容中的敏感数据和不可序列化引用。 */
 function sanitize(value: unknown, key = "", seen = new WeakSet<object>()): unknown {
-    if (/token|authorization|api.?key|dataurl/i.test(key)) return "[REDACTED]";
-    if (typeof value === "string" && value.startsWith("data:")) return `[DATA URL ${value.length} chars]`;
-    if (value instanceof Error) return {name: value.name, message: value.message, stack: value.stack};
+    if (/token|authorization|api.?key|access.?key|secret|password|passwd|cookie|credential|signature|dataurl/i.test(key)) return "[REDACTED]";
+    if (typeof value === "string") {
+        if (value.startsWith("data:")) return `[DATA URL ${value.length} chars]`;
+        return value
+            .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [REDACTED]")
+            .replace(/([?&](?:key|api_key|apikey|token|access_token|secret|password|X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|OSSAccessKeyId|Signature|q-signature)=)[^&\s]+/gi, "$1[REDACTED]");
+    }
+    if (value instanceof Error) return {name: value.name, message: sanitize(value.message) as string, stack: sanitize(value.stack) as string};
     if (!value || typeof value !== "object") return value;
     if (seen.has(value)) return "[CIRCULAR]";
     seen.add(value);

@@ -1,9 +1,11 @@
 import { network } from "@workbench/services/network/runtime";
+import { getMediaFallbackUrl } from "@infinite-canvas/model-runtime/script";
 import { storedAssetFromUrl } from "@workbench/lib/media-source";
 import { storage } from "@workbench/services/storage/runtime";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { nanoid } from "nanoid";
 import { createImageThumbnail } from "@workbench/lib/image-thumbnail";
+import { findPersistedAssetStorageKey } from "@workbench/stores/use-asset-store";
 
 export type UploadedImage = {
     url: string;
@@ -18,21 +20,90 @@ const previewUrls = new Map<string, string>();
 const previewListeners = new Set<() => void>();
 let previewRevision = 0;
 const IMAGE_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+const IMAGE_CDN_PRIMARY_TIMEOUT_MS = 18_000;
 const IMAGE_REMOTE_LOAD_TIMEOUT_MS = 10 * 60_000;
 const IMAGE_DECODE_TIMEOUT_MS = 10_000;
 const IMAGE_RESPONSE_ERROR = "ImageResponseError";
 const IMAGE_TIMEOUT_ERROR = "ImageTimeoutError";
 
-type ImageReadOptions = { signal?: AbortSignal };
+type ImageReadOptions = { signal?: AbortSignal; nodeId?: string; timeoutMs?: number };
+
+function delayAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+        throwIfAborted(signal);
+        const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+        }, ms);
+        (timer as unknown as { unref?: () => void }).unref?.();
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(abortReason(signal!));
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+    });
+}
 
 export async function readImageBlob(storageKey: string | undefined, url: string | undefined, options?: ImageReadOptions): Promise<Blob> {
     throwIfAborted(options?.signal);
     if (!storageKey && !url) throw new PluginError("PLUGIN_NOT_FOUND");
-    let blob: Blob | null;
-    try { blob = storageKey ? await storage.images.getItem<Blob>(storageKey) : await fetchImageBlob(url!, options); }
-    finally { throwIfAborted(options?.signal); }
-    if (!blob) throw new PluginError("PLUGIN_NOT_FOUND");
-    return blob;
+    const retryDelays = [200, 500];
+    let lastError: unknown;
+    try {
+        if (storageKey) {
+            for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+                throwIfAborted(options?.signal);
+                try {
+                    const blob = await storage.images.getItem<Blob>(storageKey);
+                    if (blob) return blob;
+                } catch (err) {
+                    throwIfAborted(options?.signal);
+                    lastError = err;
+                }
+                if (attempt < retryDelays.length) await delayAbortable(retryDelays[attempt], options?.signal);
+            }
+            if (url) {
+                const fetched = await fetchImageBlob(url, options).catch(() => null);
+                if (fetched) return fetched;
+            }
+        } else if (url) {
+            const fallbackUrl = getMediaFallbackUrl(url);
+            const isLocalAssetUrl = Boolean(storedAssetFromUrl(url) || url.startsWith("/api/assets/"));
+            const maxAttempts = isLocalAssetUrl ? retryDelays.length : fallbackUrl ? 0 : 1;
+            for (let attempt = 0; attempt <= maxAttempts; attempt++) {
+                throwIfAborted(options?.signal);
+                try {
+                    const blob = await fetchImageBlob(url, fallbackUrl ? { ...options, timeoutMs: options?.timeoutMs ?? IMAGE_CDN_PRIMARY_TIMEOUT_MS } : options);
+                    if (blob) return blob;
+                } catch (err) {
+                    throwIfAborted(options?.signal);
+                    lastError = err;
+                }
+                if (attempt < maxAttempts) await delayAbortable(retryDelays[attempt] ?? 300, options?.signal);
+            }
+            // 直连海外上游 CDN 因 CORS 或超时失败时，同次无缝切换 VPS fallbackUrl 兜底拉取
+            if (fallbackUrl && fallbackUrl !== url) {
+                throwIfAborted(options?.signal);
+                try {
+                    const viaFallback = await fetchImageBlob(fallbackUrl, options);
+                    if (viaFallback) return viaFallback;
+                } catch (err) {
+                    throwIfAborted(options?.signal);
+                    lastError = err;
+                }
+            }
+            // 1 小时远端临时签名 URL 过期时，自动回退已持久化的本地资产库 storageKey
+            const fallbackKey = findPersistedAssetStorageKey("image", { url, nodeId: options?.nodeId });
+            if (fallbackKey) {
+                const fallbackBlob = await storage.images.getItem<Blob>(fallbackKey).catch(() => null);
+                if (fallbackBlob) return fallbackBlob;
+            }
+        }
+    } finally {
+        throwIfAborted(options?.signal);
+    }
+    if (lastError) throw lastError;
+    throw new PluginError("PLUGIN_NOT_FOUND");
 }
 
 export async function resolveImageInput(input: string | Blob, options?: ImageReadOptions): Promise<{ blob: Blob } | { storageKey: string; url: string } | { external: UploadedImage }> {
@@ -40,12 +111,32 @@ export async function resolveImageInput(input: string | Blob, options?: ImageRea
     if (typeof input !== "string") return { blob: input };
     const asset = storedAssetFromUrl(input);
     if (asset?.collection === "images") return { storageKey: asset.key, url: input };
+    const fallbackUrl = getMediaFallbackUrl(input);
     try {
-        return { blob: await fetchImageBlob(input, options) };
-    } catch (error) {
-        if (options?.signal?.aborted || isNamedError(error, IMAGE_RESPONSE_ERROR) || isNamedError(error, IMAGE_TIMEOUT_ERROR) || !/^https?:\/\//i.test(input)) throw error;
+        return {
+            blob: await fetchImageBlob(
+                input,
+                fallbackUrl ? { ...options, timeoutMs: options?.timeoutMs ?? IMAGE_CDN_PRIMARY_TIMEOUT_MS } : options,
+            ),
+        };
+    } catch (primaryError) {
+        throwIfAborted(options?.signal);
+        if (fallbackUrl && fallbackUrl !== input) {
+            try {
+                return { blob: await fetchImageBlob(fallbackUrl, options) };
+            } catch (fallbackError) {
+                throwIfAborted(options?.signal);
+                if (isNamedError(fallbackError, IMAGE_RESPONSE_ERROR) || isNamedError(fallbackError, IMAGE_TIMEOUT_ERROR) || !/^https?:\/\//i.test(fallbackUrl)) {
+                    throw fallbackError;
+                }
+                const fallbackMeta = await loadImageMeta(fallbackUrl, options, IMAGE_REMOTE_LOAD_TIMEOUT_MS);
+                if (fallbackMeta) return { external: { url: fallbackUrl, width: fallbackMeta.width, height: fallbackMeta.height, bytes: 0, mimeType: "" } };
+                throw fallbackError;
+            }
+        }
+        if (isNamedError(primaryError, IMAGE_RESPONSE_ERROR) || isNamedError(primaryError, IMAGE_TIMEOUT_ERROR) || !/^https?:\/\//i.test(input)) throw primaryError;
         const meta = await loadImageMeta(input, options, IMAGE_REMOTE_LOAD_TIMEOUT_MS);
-        if (!meta) throw error;
+        if (!meta) throw primaryError;
         return { external: { url: input, width: meta.width, height: meta.height, bytes: 0, mimeType: "" } };
     }
 }
@@ -85,20 +176,24 @@ export async function fetchImageBlob(url: string, options?: ImageReadOptions) {
     const abort = () => controller.abort();
     if (options?.signal?.aborted) abort();
     else options?.signal?.addEventListener("abort", abort, { once: true });
-    const timer = window.setTimeout(() => {
+    const timeoutMs = options?.timeoutMs ?? IMAGE_DOWNLOAD_TIMEOUT_MS;
+    const timer = globalThis.setTimeout(() => {
         timedOut = true;
         controller.abort();
-    }, IMAGE_DOWNLOAD_TIMEOUT_MS);
+    }, timeoutMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
     try {
         const response = await fetch(network.url(url), { signal: controller.signal });
         if (!response.ok) throw namedError(IMAGE_RESPONSE_ERROR);
-        return await response.blob();
+        const blob = await response.blob();
+        if (!blob.size || /^(text\/|application\/(json|xml))/i.test(blob.type)) throw namedError(IMAGE_RESPONSE_ERROR);
+        return blob;
     } catch (error) {
         if (timedOut) throw namedError(IMAGE_TIMEOUT_ERROR);
         if (options?.signal?.aborted) throw abortReason(options.signal);
         throw error;
     } finally {
-        window.clearTimeout(timer);
+        globalThis.clearTimeout(timer);
         options?.signal?.removeEventListener("abort", abort);
     }
 }
@@ -157,6 +252,15 @@ export async function getImageBlob(storageKey: string) {
 
 export function previewUrlFor(storageKey?: string) {
     return storageKey ? previewUrls.get(storageKey) : undefined;
+}
+
+export function primeImagePreview(storageKey: string, preview: Blob) {
+    if (!storageKey || previewUrls.has(storageKey)) return previewUrls.get(storageKey);
+    const url = URL.createObjectURL(preview);
+    previewUrls.set(storageKey, url);
+    previewRevision += 1;
+    previewListeners.forEach((listener) => listener());
+    return url;
 }
 
 // 缩略图加载完成时通知展示界面。

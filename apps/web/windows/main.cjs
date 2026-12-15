@@ -1,6 +1,7 @@
 "use strict";
-const { app, BrowserWindow, ipcMain, dialog, shell, session } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, session, powerMonitor } = require("electron");
 const { spawn } = require("node:child_process");
+const os = require("node:os");
 const path = require("node:path"), fs=require("node:fs");
 const { pathToFileURL }=require("node:url");
 const bucket=require("./bucket.cjs").createBucket();
@@ -13,7 +14,8 @@ const execute=require("node:util").promisify(require("node:child_process").execF
 const options={windowsHide:true,shell:false,encoding:"utf8"};
 const helper=path.join(__dirname,"cger-canvas-mcp.cjs");
 const worker=path.join(__dirname,"subscriptions.cjs");
-const ps=path.join(process.env.SystemRoot,"System32","WindowsPowerShell","v1.0","powershell.exe");
+const systemRoot=process.env.SystemRoot||process.env.WINDIR||"C:\\Windows";
+const ps=path.join(systemRoot,"System32","WindowsPowerShell","v1.0","powershell.exe");
 const providers={codex:"ChatGPT · Codex",antigravity:"Antigravity",minimax:"MiniMax Token Plan",doubao:"豆包接单对话"};
 const clients={doubao:["Doubao","豆包"],minimax:["MiniMax Code","MiniMax"],codex:["Codex"],antigravity:["Antigravity"],claude:["Claude"],deepseek:["DeepSeek Harness","DeepSeek"]};
 const jobs=new Map();
@@ -47,7 +49,11 @@ app.once("will-quit",()=>{
 });
 function application(id) {
     if (!Object.hasOwn(clients,id)) return;
-    for (const root of [path.join(process.env.LOCALAPPDATA,"Programs"),process.env.LOCALAPPDATA,process.env.ProgramFiles]) {
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    const programFiles = process.env.ProgramFiles || "C:\\Program Files";
+    const programFilesX86 = process.env["ProgramFiles(x86)"];
+    const roots = [path.join(localAppData, "Programs"), localAppData, programFiles, programFilesX86].filter(Boolean);
+    for (const root of roots) {
         for (const name of clients[id]) {
             const exe=path.join(root,name,name+".exe");
             if (fs.existsSync(exe)) return exe;
@@ -57,12 +63,36 @@ function application(id) {
 function assert(ok,message="请核对当前画布和官方客户端。") {
     if (!ok) throw Error(message);
 }
-function stop(id) {
+function killProcessTree(proc) {
+    if (!proc || proc.exitCode !== null) return;
+    if (process.platform === "win32" && proc.pid) {
+        try {
+            const killer = spawn(path.join(systemRoot, "System32", "taskkill.exe"), ["/PID", String(proc.pid), "/T", "/F"], {
+                windowsHide: true,
+                shell: false,
+                stdio: "ignore",
+            });
+            killer.on("error", () => {
+                try { proc.kill(); } catch {}
+            });
+            killer.unref();
+            return;
+        } catch {
+            /* fallback to direct kill */
+        }
+    }
+    try { proc.kill(); } catch {}
+}
+function stop(id, force = false) {
     const job=jobs.get(id);
-    if (job && !job.killed) {
-        if (job.voice) job.kill();
-        else if (job.stdin.writable) job.stdin.end("stop\n");
-        else job.kill();
+    if (job && job.exitCode === null) {
+        if (force || job.voice || !job.stdin || !job.stdin.writable) {
+            killProcessTree(job);
+        } else {
+            try { job.stdin.end("stop\n"); } catch {}
+            const timer = setTimeout(() => killProcessTree(job), 1200);
+            timer.unref();
+        }
     }
     return true;
 }
@@ -136,7 +166,7 @@ async function subscriptions(r) {
         if(!exe && provider==="codex"){
             const id=await codex.storeDesktop();
             if(!id)return false;
-            spawn(path.join(process.env.SystemRoot,"explorer.exe"),["shell:AppsFolder\\"+id],{shell:false,stdio:"ignore"}).on("error",()=>{});
+            spawn(path.join(systemRoot,"explorer.exe"),["shell:AppsFolder\\"+id],{windowsHide:true,shell:false,stdio:"ignore"}).on("error",()=>{});
             return true;
         }
         return !!exe && !(await shell.openPath(exe));
@@ -202,7 +232,16 @@ else {
     app.on("second-instance",()=>{if(win){win.restore();win.focus();}});
     app.whenReady().then(()=>{
         win=new BrowserWindow({title:"CGER 无限画布",width:1450,height:930,autoHideMenuBar:true,icon:path.join(__dirname,"Canvas.ico"),
-            webPreferences:{preload:path.join(__dirname,"preload.cjs"),contextIsolation:true,nodeIntegration:false,sandbox:true,webviewTag:false}});
+            webPreferences:{preload:path.join(__dirname,"preload.cjs"),contextIsolation:true,nodeIntegration:false,sandbox:true,webviewTag:false,backgroundThrottling:false}});
+        const notifyRendererWake=()=>{
+            if(!win||win.isDestroyed()||win.webContents.isDestroyed())return;
+            win.webContents.executeJavaScript('window.dispatchEvent(new Event("canvas:system-resume"))').catch(()=>{});
+        };
+        win.on("restore",notifyRendererWake);
+        if(powerMonitor&&typeof powerMonitor.on==="function"){
+            powerMonitor.on("resume",notifyRendererWake);
+            powerMonitor.on("unlock-screen",notifyRendererWake);
+        }
         files=createFiles(app.getPath("userData"),async()=>{
             for (;;) {
                 const result=await dialog.showOpenDialog(win,{title:"选择画布项目文件夹（建议避开 C 盘）",properties:["openDirectory","createDirectory"]});
@@ -221,7 +260,7 @@ else {
         win.webContents.setWindowOpenHandler(({url})=>{external(url);return {action:"deny"};});
         win.webContents.on("will-navigate",(e,url)=>{e.preventDefault();external(url);});
         win.webContents.on("will-attach-webview",event=>event.preventDefault());
-        win.on("closed",()=>{for(const id of jobs.keys())stop(id);files.dispose();bucket.dispose();app.quit();});
+        win.on("closed",()=>{for(const id of jobs.keys())stop(id,true);files.dispose();bucket.dispose();app.quit();});
         expose("canvas-bucket",bucket.handle);
         expose("subscriptions",subscriptions);
         expose("canvas-link",link);

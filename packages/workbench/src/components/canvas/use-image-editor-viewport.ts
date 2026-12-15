@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { isEditableEventTarget, isImeComposing } from "@workbench/lib/keyboard-event";
 
 type ImageSize = { width: number; height: number };
 
@@ -36,9 +37,8 @@ export function useImageEditorViewport(image: ImageSize | null, open: boolean) {
             setSpacePressed(false);
         };
         const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.code !== "Space" || event.repeat) return;
-            const target = event.target instanceof Element ? event.target : null;
-            if (target?.closest("input,textarea,[contenteditable='true']")) return;
+            if (event.code !== "Space" || event.repeat || isImeComposing(event)) return;
+            if (isEditableEventTarget(event)) return;
             event.preventDefault();
             event.stopPropagation();
             event.stopImmediatePropagation();
@@ -205,7 +205,7 @@ export function useImageEditorViewport(image: ImageSize | null, open: boolean) {
 }
 
 function fitImage(image: ImageSize | null, viewport: ImageSize): ImageSize {
-    if (!image || !viewport.width || !viewport.height) return { width: 0, height: 0 };
+    if (!image || !image.width || !image.height || !viewport.width || !viewport.height) return { width: 0, height: 0 };
     const availableWidth = Math.max(1, viewport.width - viewportPadding * 2);
     const availableHeight = Math.max(1, viewport.height - viewportPadding * 2);
     const scale = Math.min(availableWidth / image.width, availableHeight / image.height, 1);

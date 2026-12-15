@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { FileText, Image as ImageIcon, Music2, Video } from "lucide-react";
 
 import { canvasThemes } from "@workbench/lib/canvas-theme";
+import { activeQuery, filterResourceMentionCandidates } from "@workbench/lib/canvas/linked-media";
 import { isImeComposing, isPlainEnterKey } from "@workbench/lib/keyboard-event";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import type { CanvasResourceReference } from "@workbench/lib/canvas/canvas-resource-references";
@@ -27,22 +28,40 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const overlayRef = useRef<HTMLDivElement | null>(null);
+    const composingRef = useRef(false);
+    const blurTimerRef = useRef<number | null>(null);
+    const rafSetRef = useRef(new Set<number>());
     const [mention, setMention] = useState<MentionState | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
     const [hasSelection, setHasSelection] = useState(false);
+
+    const scheduleFrame = (fn: () => void) => {
+        const id = requestAnimationFrame(() => {
+            rafSetRef.current.delete(id);
+            fn();
+        });
+        rafSetRef.current.add(id);
+    };
+
+    useEffect(
+        () => () => {
+            if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+            for (const id of rafSetRef.current) cancelAnimationFrame(id);
+            rafSetRef.current.clear();
+        },
+        [],
+    );
     const candidates = useMemo(() => {
         if (!mention) return [];
-        const query = mention.query.trim().toLowerCase();
         const activeReferences = references.filter((item) => item.active);
-        if (!query) return activeReferences;
-        return activeReferences.filter((item) => `${item.label} ${item.title} ${item.kind} ${item.text || ""}`.toLowerCase().includes(query));
+        return filterResourceMentionCandidates(activeReferences, mention.query);
     }, [mention, references]);
     const activeLabels = useMemo(() => (highlightLabels ? Array.from(new Set(references.filter((item) => item.active).map((item) => item.label))).sort((a, b) => b.length - a.length) : []), [highlightLabels, references]);
 
     const updateValue = (next: string, selectionStart?: number) => {
         onChange(next);
         if (typeof selectionStart !== "number") return;
-        requestAnimationFrame(() => {
+        scheduleFrame(() => {
             textareaRef.current?.focus();
             textareaRef.current?.setSelectionRange(selectionStart, selectionStart);
         });
@@ -55,12 +74,12 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
 
     const syncMention = (nextValue: string, cursor: number) => {
         const prefix = nextValue.slice(0, cursor);
-        const match = /(^|\s)@([^\s@]*)$/.exec(prefix);
+        const match = activeQuery.exec(prefix);
         if (!match || !references.some((item) => item.active)) {
             closeMention();
             return;
         }
-        setMention({ start: cursor - match[2].length - 1, query: match[2] });
+        setMention({ start: cursor - (match[1] || "").length - 1, query: match[1] || "" });
         setActiveIndex(0);
     };
 
@@ -116,11 +135,20 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
                 onChange={(event) => {
                     const next = event.target.value;
                     onChange(next);
-                    syncMention(next, event.target.selectionStart);
-                    requestAnimationFrame(() => {
+                    if (!composingRef.current) syncMention(next, event.target.selectionStart);
+                    scheduleFrame(() => {
                         syncOverlayScroll();
                         updateSelectionState();
                     });
+                }}
+                onCompositionStart={(event) => {
+                    composingRef.current = true;
+                    props.onCompositionStart?.(event);
+                }}
+                onCompositionEnd={(event) => {
+                    composingRef.current = false;
+                    syncMention(event.currentTarget.value, event.currentTarget.selectionStart);
+                    props.onCompositionEnd?.(event);
                 }}
                 onSelect={(event) => {
                     updateSelectionState();
@@ -135,7 +163,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
                     props.onPointerUp?.(event);
                 }}
                 onKeyDown={(event) => {
-                    if (isImeComposing(event)) {
+                    if (composingRef.current || isImeComposing(event)) {
                         onKeyDown?.(event);
                         return;
                     }
@@ -146,7 +174,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
                             if (result) {
                                 event.preventDefault();
                                 updateValue(result.value, result.caret);
-                                requestAnimationFrame(updateSelectionState);
+                                scheduleFrame(updateSelectionState);
                                 return;
                             }
                         }
@@ -185,8 +213,13 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
                     props.onScroll?.(event);
                 }}
                 onBlur={(event) => {
+                    composingRef.current = false;
                     setHasSelection(false);
-                    window.setTimeout(closeMention, 120);
+                    if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+                    blurTimerRef.current = window.setTimeout(() => {
+                        blurTimerRef.current = null;
+                        closeMention();
+                    }, 120);
                     props.onBlur?.(event);
                 }}
             />

@@ -9,8 +9,27 @@ const { setTimeout: sleep } = require("node:timers/promises");
 const { join, dirname } = path;
 const repo = "cgerjimmy-design/cger-canvas";
 const win = process.platform === "win32";
+const systemRoot = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
 const file = win ? "CGER-Canvas-Windows-Setup.exe" : "CGER-Canvas-macOS-universal.dmg";
 const version = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const TRANSIENT_FS_LOCK_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
+function syncSleep(ms) {
+    try { Atomics.wait(sleepBuffer, 0, 0, ms); } catch {}
+}
+function renameSyncWithRetry(from, to, attempts = 8, renameFn = fs.renameSync, sleepFn = syncSleep) {
+    let delayMs = 25;
+    for (let i = 0; ; i++) {
+        try {
+            renameFn(from, to);
+            return;
+        } catch (err) {
+            if (!err || !TRANSIENT_FS_LOCK_CODES.has(err.code) || i + 1 >= attempts) throw err;
+            sleepFn(delayMs);
+            delayMs = Math.min(300, delayMs * 2);
+        }
+    }
+}
 function check(ok) { if (!ok) throw Error("Invalid update"); }
 function newer(candidate, installed) {
     check(version.test(candidate) && version.test(installed));
@@ -56,7 +75,7 @@ async function download(root, current, request = fetch) {
         check(response.status === 200);
         await pipeline(response.body, fs.createWriteStream(part, { flags: "wx", mode: 0o600 }));
         check(await verified(part, info));
-        fs.renameSync(part, target);
+        renameSyncWithRetry(part, target);
         return info;
     } finally { fs.rmSync(part, {force: true}); }
 }
@@ -96,20 +115,20 @@ function prepareMac(image, app, stage, next) {
     return bundle;
 }
 // Only application files move. Keep backups outside the application and data directories.
-function swap(pairs, validate) {
+function swap(pairs, validate, renameFn = renameSyncWithRetry) {
     const undo = [];
     try {
         for (const [old, fresh, backup] of pairs) {
             if (fs.existsSync(old)) {
-                fs.renameSync(old,backup);
+                renameFn(old,backup);
                 undo.unshift([backup,old]);
             }
-            fs.renameSync(fresh,old);
+            renameFn(fresh,old);
             undo.unshift([old,fresh]);
         }
         validate();
     } catch (e) {
-        for (const [from,to] of undo) fs.renameSync(from,to);
+        for (const [from,to] of undo) renameFn(from,to);
         throw e;
     }
 }
@@ -138,13 +157,13 @@ async function install(root, app, current, info, pid) {
     check(installed(app)===current);
     swap(pairs,()=>{
         check(installed(app)===info.next);
-        if (win) run(join(process.env.SystemRoot,"System32","reg.exe"),"add",
+        if (win) run(join(systemRoot,"System32","reg.exe"),"add",
             "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CGERCanvas",
             "/v","DisplayVersion","/t","REG_SZ","/d",info.next,"/f");
     });
     fs.rmSync(source,{force:true});
 }
-module.exports = { file, release, download, verified, swap, install, installed };
+module.exports = { file, release, download, verified, swap, install, installed, renameSyncWithRetry };
 if (require.main===module) {
     const [op,root,app,current,receipt,parent] = process.argv.slice(2);
     const error = join(root,"failed");

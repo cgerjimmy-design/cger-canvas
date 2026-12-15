@@ -31,7 +31,7 @@ export type ModelResults = {
 };
 
 function isAbort(error: unknown) {
-    return axios.isCancel(error) || (error instanceof DOMException && error.name === "AbortError");
+    return axios.isCancel(error) || (error instanceof DOMException && error.name === "AbortError") || (error instanceof Error && (error.name === "AbortError" || (error as { code?: string }).code === "ABORT_ERR"));
 }
 
 /** 尽量展示上游原始报错：服务错误说明 > 纯文本响应 > 请求失败原因；都拿不到时才用错误码的固定文案。 */
@@ -49,10 +49,10 @@ export function toModelError(error: unknown, proxied?: ScriptHost["proxied"], ap
     else if (status === 401 || status === 403) code = "MODEL_AUTH";
     else if (status === 429) code = "MODEL_LIMITED";
     else if (status === 404) code = "MODEL_NOT_FOUND";
-    else if (status === 502) code = "MODEL_BAD_GATEWAY";
+    else if (status === 502 || (status !== undefined && status >= 520 && status <= 523)) code = "MODEL_BAD_GATEWAY";
     else if (status === 503) code = "MODEL_BUSY";
-    else if (networkCode === "ECONNABORTED" || networkCode === "ETIMEDOUT") code = "MODEL_TIMEOUT";
-    else if (axios.isAxiosError(error) && !error.response) code = "MODEL_NETWORK";
+    else if (status === 408 || status === 504 || status === 524 || ["ECONNABORTED", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].includes(networkCode ?? "")) code = "MODEL_TIMEOUT";
+    else if ((axios.isAxiosError(error) && !error.response) || ["ERR_NETWORK", "ECONNRESET", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "UND_ERR_SOCKET"].includes(networkCode ?? "")) code = "MODEL_NETWORK";
     const reason = getModelErrorMessage(response?.data, apiKey);
     if (status === 402 && reason && /^Insufficient (account balance|key balance|credits)$/i.test(reason)) {
         return new ModelExecutionError("MODEL_FAILED", "CGER 可用余额不足，生成已拒绝。请检查账户余额和当前 Key 的限额。");
@@ -91,6 +91,7 @@ export async function executeModel<A extends ModelAction>(run: ModelRun & { acti
             // A lost POST response can cause a receipt GET before regular polling starts.
             cgerQuery: (capability === "video" && run.call.scriptId === "cger-video") ||
                 (action === "image" && run.call.scriptId === "cger-image"),
+            statusQuery: action === "video-query",
             config: run.config,
             prompt: run.prompt,
             options: run.options,

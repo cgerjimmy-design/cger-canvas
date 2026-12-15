@@ -8,6 +8,8 @@ import { getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
 import { CanvasResourceMentionTextarea } from "../canvas-resource-mention-textarea";
 import { CanvasNodeBatchFrame } from "../canvas-node-batch-frame";
 import { buildNodeMentionReferences } from "@workbench/lib/canvas/canvas-resource-references";
+import { hostActions } from "@workbench/lib/canvas/host-actions";
+import { isImeComposing } from "@workbench/lib/keyboard-event";
 
 type TextSlot = NonNullable<NonNullable<ReadonlyCanvasNode["metadata"]>["texts"]>[number];
 
@@ -47,7 +49,7 @@ export function TextContent({ ctx }: CanvasNodeContentProps) {
     };
 
     if (!texts.length && !content && node.metadata?.status === "loading") return <TextSlotStatus ctx={ctx} text={{ id: node.id, content: "", status: "loading" }} />;
-    if (!texts.length && node.metadata?.status === "error") return <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
+    if (!texts.length && !content && node.metadata?.status === "error") return <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
         <div className="text-xs leading-5 text-destructive">{node.metadata.errorDetails || "生成失败"}</div>
         <button type="button" className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} onClick={(event) => { event.stopPropagation(); void ctx.commands.execute(nodeRetry, { nodeId: node.id }, { scope: ctx.scope }).catch((error) => { if (!ctx.scope.signal.aborted) toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error); }); }}>
             <RefreshCw className="size-3.5" />重试
@@ -59,12 +61,34 @@ export function TextContent({ ctx }: CanvasNodeContentProps) {
         <div className="flex h-full w-full flex-col overflow-hidden rounded-3xl" onDoubleClick={(event) => { event.stopPropagation(); setEditing(true); }}>
             {editing ? <CanvasResourceMentionTextarea
                 ref={textarea}
+                data-canvas-no-zoom
                 className={`thin-scrollbar m-0 block h-full w-full resize-none appearance-none overflow-y-auto whitespace-pre-wrap break-words border-none bg-transparent font-mono outline-none select-text ${padding}`}
                 style={textStyle} value={content} references={references} highlightLabels={false} onChange={update}
-                onBlur={() => setEditing(false)} onKeyDown={(event) => { if (event.key === "Escape") setEditing(false); }}
+                onBlur={() => setEditing(false)} onKeyDown={(event) => { if (!isImeComposing(event) && event.key === "Escape") setEditing(false); }}
                 onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()}
-            /> : content ? <div className={`thin-scrollbar block h-full w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent font-mono ${padding}`} style={textStyle} onWheel={(event) => event.stopPropagation()}>{content}</div>
-                : primary ? <TextSlotStatus ctx={ctx} text={primary} /> : <div className="p-4 font-mono" style={{ color: theme.node.placeholder }}>双击编辑文字</div>}
+            /> : content ? <>
+                <div data-canvas-no-zoom className={`thin-scrollbar block min-h-0 flex-1 w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent font-mono ${padding}`} style={textStyle} onWheel={(event) => event.stopPropagation()}>{content}</div>
+                {node.metadata?.status === "error" && (
+                    <div data-canvas-no-zoom className="flex shrink-0 items-center justify-between gap-2 border-t px-3 py-1.5 text-[11px]" style={{ borderColor: theme.node.stroke, background: theme.toolbar.panel }}>
+                        <span className="truncate text-destructive" title={node.metadata.errorDetails || "流式传输中断"}>{node.metadata.errorDetails || "流式连接已中断，已保留草稿"}</span>
+                        <button
+                            type="button"
+                            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 font-medium transition hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{ borderColor: theme.toolbar.border, color: theme.node.text }}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                void ctx.commands.execute(nodeRetry, { nodeId: node.id }, { scope: ctx.scope }).catch((error) => {
+                                    if (!ctx.scope.signal.aborted) toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error);
+                                });
+                            }}
+                        >
+                            <RefreshCw className="size-3" />重试
+                        </button>
+                    </div>
+                )}
+            </> : primary ? <TextSlotStatus ctx={ctx} text={primary} /> : <div className="p-4 font-mono" style={{ color: theme.node.placeholder }}>双击编辑文字</div>}
         </div>
         {texts.length > 1 ? <button
             type="button" className="absolute right-2.5 top-2.5 z-30 flex h-8 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.12)] backdrop-blur-md transition hover:scale-[1.02]"
@@ -96,5 +120,22 @@ function TextSlotStatus({ ctx, text }: { ctx: CanvasNodeContext; text: TextSlot 
     return <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: failed ? theme.node.text : theme.node.activeStroke }}>
         {failed ? <span className="text-xs leading-5">{text.errorDetails || "生成失败"}</span> : loading ? <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} /> : <span className="text-xs">没有返回内容</span>}
         {loading ? <span className="text-[10px] tracking-[0.2em]">生成中</span> : null}
+        {loading && Boolean(ctx.node.metadata?.tasks?.length) ? (
+            <button
+                type="button"
+                data-canvas-no-zoom
+                className="inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition hover:bg-black/5 dark:hover:bg-white/10"
+                style={{ borderColor: theme.toolbar.border, color: theme.node.text }}
+                title="主动同步任务最新状态，不会重新生成"
+                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                    event.stopPropagation();
+                    void hostActions.canvasSyncTasks({ nodeId: ctx.node.id }).catch(() => undefined);
+                }}
+            >
+                <RefreshCw className="size-3" />同步状态
+            </button>
+        ) : null}
     </div>;
 }

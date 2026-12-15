@@ -8,7 +8,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "test": "node --import tsx --test src/plugins/*.test.ts"
+    "test": "node --import tsx --test src/utils/win32.test.ts src/plugins/manager.test.ts src/storage/records.test.ts src/server/http-security-range.test.ts src/server/realtime-resilience.test.ts src/models/tasks-runtime.test.ts"
   },
   "dependencies": {
     "@infinite-canvas/model-runtime": "workspace:*",

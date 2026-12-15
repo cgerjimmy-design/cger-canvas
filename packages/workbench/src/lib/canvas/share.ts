@@ -1,5 +1,6 @@
 import { bucketOrigin } from "@infinite-canvas/model-runtime/bucket-cors";
 import { allowsViewer, bucketFetch, directBucket, probeViewer, viewerAddress } from "@workbench/services/bucket-transport";
+import type { CanvasGraph } from "@infinite-canvas/shared/canvas/schema/canvas";
 import type { CanvasSessionSnapshot } from "./canvas-session";
 import { readImageBlob } from "@workbench/services/image-storage";
 import { readMediaBlob } from "@workbench/services/file-storage";
@@ -9,34 +10,75 @@ import { useWorkspaceConfigStore, workspaceConfigWrites } from "@workbench/store
 import { uploadPublicMedia } from "@infinite-canvas/model-runtime/object-storage";
 import { useMacBucket, checkMacShare, macUpload } from "@workbench/services/mac-cos";
 import { network } from "@workbench/services/network/runtime";
-import template from "./share-viewer.html?raw";
+import { shareViewerTemplate } from "./share-viewer-template";
 
 export const shareEvent = "cger:canvas-share";
 export type Options = { scope: "all" | "chain" | "selection"; text: boolean; prompt: boolean; params: boolean };
+export type ShareInputGraph = Pick<CanvasGraph, "nodes" | "connections"> & {
+    selection?: { nodeIds: readonly string[] };
+};
 type Kind = "image" | "video" | "audio";
 type Source = { kind: Kind; storageKey?: string; url?: string };
-type Asset = { type: string; chunks: string[] };
+type Asset = { type: string; chunks: string[]; remoteUrl?: string };
 type Progress = (message: string) => void;
 export const viewer = viewerAddress;
 
-function clean(s?: string) {
+export const SHARE_MEDIA_MIME_PATTERN =
+    /^(image\/(png|jpeg|webp|gif|avif|bmp|heic)|audio\/(mpeg|wav|ogg|aac|flac|webm|mp4|x-m4a|x-wav|opus)|video\/(mp4|webm|quicktime|ogg|x-m4v))$/;
+
+const INLINE_CREDENTIAL_PATTERN =
+    /(?:\b(?:sk|cger|rk|pk|ak|hf|gh[pousr]|github_pat)_[A-Za-z0-9_-]{8,}|\b(?:sk|cger)-[A-Za-z0-9_-]{8,}|\b(?:AKIA|ASIA)[0-9A-Z]{12,}|\b(?:AKID|LTAI)[A-Za-z0-9]{10,}|\bAIza[0-9A-Za-z_-]{20,}|-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|$))/gi;
+
+const INLINE_KV_SECRET_PATTERN =
+    /(?:api[ _-]?key|access[ _-]?key(?:[ _-]?(?:id|secret))?|secret[ _-]?(?:access[ _-]?)?key|security[ _-]?token|x-amz-(?:credential|signature|security-token)|x-oss-(?:signature|security-token)|q-signature|password|passwd|authorization|bearer|token|cookie|密钥|密码|口令|令牌)\s*(?:为|是|[=：:]|\s)\s*["']?[^\s"'，。；,;)）]+["']?/gi;
+
+const WINDOWS_SPACED_DIR_SEGMENT =
+    "(?:Program Files(?: \\(x86\\))?|User Data|My Documents|Application Data|Local Settings|WindowsPowerShell)";
+
+const INLINE_WINDOWS_PATH_PATTERN = new RegExp(
+    `(?:\\\\\\\\(?:\\\\)?[A-Za-z0-9_.-]+(?:\\\\\\\\|\\\\)|[A-Za-z]:(?:\\\\\\\\|[\\\\/]))(?:${WINDOWS_SPACED_DIR_SEGMENT}(?:\\\\\\\\|[\\\\/])|Users(?:\\\\\\\\|[\\\\/])[^\\s"'<>，。；\\\\/]+(?: [A-Za-z0-9_.-]+)?(?:\\\\\\\\|[\\\\/])|[^\\s"'<>，。；）)]+(?:\\\\\\\\|[\\\\/]))*[^\\s"'<>，。；）)]*`,
+    "gi",
+);
+
+const INLINE_URI_OR_PATH_PATTERN =
+    /(?:(?:https?|wss?|file|ftp|s3|oss|cos):\/\/|blob:|data:\w+\/|\/(?:Users|Volumes|home|root|var|private|tmp|etc|opt|mnt)\/)[^\s"'<>，。；）)]+/gi;
+
+export function sanitizeShareText(s?: string): string {
     if (!s) return "";
     return s
-        .split(/\r?\n/)
-        .map((line) =>
-            sensitive(line)
-                ? "〔已隐藏疑似私密信息〕"
-                : line.replace(
-                      /(?:https?:\/\/|file:\/\/|blob:|data:\w+\/|\/Users\/|\/Volumes\/|[a-z]:\\)[^\s，。；]+/gi,
-                      "〔已隐藏链接或路径〕",
-                  ),
-        )
+        .split(/\r\n?|\n/)
+        .map((line) => {
+            if (sensitive(line)) return "〔已隐藏疑似私密信息〕";
+            return line
+                .replace(INLINE_CREDENTIAL_PATTERN, "〔已隐藏疑似私密信息〕")
+                .replace(INLINE_KV_SECRET_PATTERN, "〔已隐藏疑似私密信息〕")
+                .replace(INLINE_URI_OR_PATH_PATTERN, "〔已隐藏链接或路径〕")
+                .replace(INLINE_WINDOWS_PATH_PATTERN, "〔已隐藏链接或路径〕");
+        })
         .join("\n");
 }
 
+/**
+ * Safely serialize JSON for embedding inside an HTML `<script type="application/json">` block,
+ * escaping `</script>`, `<!--`, `-->`, `&`, and U+2028/U+2029 JS line terminators.
+ */
+export function escapeInlineJsonForHtml(value: unknown): string {
+    return JSON.stringify(value)
+        .replace(/</g, "\\u003c")
+        .replace(/>/g, "\\u003e")
+        .replace(/&/g, "\\u0026")
+        .replace(/\u2028/g, "\\u2028")
+        .replace(/\u2029/g, "\\u2029");
+}
+
+function finiteNumber(value: unknown, fallback: number): number {
+    return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
 // Derive steps from dependencies, never from node IDs, screen order, or supposed timestamps.
-export function planShare(graph: CanvasSessionSnapshot, title: string, opt: Options) {
+export function planShare(graph: ShareInputGraph | CanvasSessionSnapshot, title: string, opt: Options) {
     const { nodes, connections } = graph;
+    const selectedIds = graph.selection?.nodeIds ?? [];
     const links = new Map<string, string[]>(),
         members = new Map<string, string[]>();
     for (const edge of connections) {
@@ -50,7 +92,7 @@ export function planShare(graph: CanvasSessionSnapshot, title: string, opt: Opti
             list.push(n.id);
             members.set(n.metadata.groupId, list);
         }
-    const ids = new Set(opt.scope === "all" ? nodes.map((n) => n.id) : graph.selection.nodeIds);
+    const ids = new Set(opt.scope === "all" ? nodes.map((n) => n.id) : selectedIds);
     for (const id of ids) {
         for (const child of members.get(id) ?? []) ids.add(child);
         if (opt.scope === "chain") for (const from of links.get(id) ?? []) ids.add(from);
@@ -82,7 +124,7 @@ export function planShare(graph: CanvasSessionSnapshot, title: string, opt: Opti
             refs.push(asset({ kind: r.kind, ...("storageKey" in r ? { storageKey: r.storageKey } : { url: r.url }) }));
         const text =
             kind === "text" && opt.text
-                ? clean(m.texts?.find((t) => t.id === m.primaryTextId)?.content ?? m.content ?? m.texts?.[0]?.content)
+                ? sanitizeShareText(m.texts?.find((t) => t.id === m.primaryTextId)?.content ?? m.content ?? m.texts?.[0]?.content)
                 : "";
         const params = opt.params
             ? [
@@ -94,17 +136,17 @@ export function planShare(graph: CanvasSessionSnapshot, title: string, opt: Opti
                   ["生成模式", m.videoMode],
                   ["配音", m.audioVoice],
                   ["音频格式", m.audioFormat],
-              ].flatMap(([k, v]) => (v ? [[k, clean(v)]] : []))
+              ].flatMap(([k, v]) => (v ? [[k, sanitizeShareText(String(v))]] : []))
             : [];
         return {
             kind: ["text", "image", "audio", "video", "group"].includes(kind) ? kind : "other",
-            title: clean(n.title),
-            x: n.position.x,
-            y: n.position.y,
-            w: n.width,
-            h: n.height,
+            title: sanitizeShareText(n.title),
+            x: finiteNumber(n.position?.x, 0),
+            y: finiteNumber(n.position?.y, 0),
+            w: Math.max(1, finiteNumber(n.width, 240)),
+            h: Math.max(1, finiteNumber(n.height, 180)),
             text,
-            prompt: opt.prompt ? clean(m.prompt || m.composerContent) : "",
+            prompt: opt.prompt ? sanitizeShareText((m.prompt || m.composerContent)?.replace(/@\[node:[^\]]+\]/g, "@引用素材")) : "",
             params,
             output,
             refs,
@@ -134,36 +176,120 @@ export function planShare(graph: CanvasSessionSnapshot, title: string, opt: Opti
             if (v) queue.push(i);
         });
     const steps = queue.filter((i) => items[i].kind !== "group");
-    return { sources, page: { version: 1, title: clean(title), items, edges, steps, cycle } };
+    return { sources, page: { version: 1, title: sanitizeShareText(title), items, edges, steps, cycle } };
 }
-type Plan = ReturnType<typeof planShare>;
+export type SharePlan = ReturnType<typeof planShare>;
+type Plan = SharePlan;
 const chunkSize = 6 * 1024 * 1024;
-function to64(blob: Blob): Promise<string> {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = () => reject(Error("未能读取素材。"));
-        reader.onload = () => resolve(String(reader.result).split(",")[1]);
-        reader.readAsDataURL(blob);
-    });
+
+function normalizeMediaMime(rawType: string, kind: Kind, header?: Uint8Array): string {
+    const cleaned = rawType.split(";")[0].trim().toLowerCase();
+    const aliased =
+        cleaned === "image/jpg"
+            ? "image/jpeg"
+            : cleaned === "audio/mp3"
+              ? "audio/mpeg"
+              : cleaned === "video/mov"
+                ? "video/quicktime"
+                : cleaned;
+    if (SHARE_MEDIA_MIME_PATTERN.test(aliased) && aliased.startsWith(`${kind}/`)) return aliased;
+    if (header && header.length >= 12) {
+        if (kind === "image") {
+            if (header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47) return "image/png";
+            if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) return "image/jpeg";
+            if (header[0] === 0x47 && header[1] === 0x49 && header[2] === 0x46 && header[3] === 0x38) return "image/gif";
+            if (header[0] === 0x52 && header[1] === 0x49 && header[2] === 0x46 && header[3] === 0x46 && header[8] === 0x57 && header[9] === 0x45 && header[10] === 0x42 && header[11] === 0x50) return "image/webp";
+            if (header[4] === 0x66 && header[5] === 0x74 && header[6] === 0x79 && header[7] === 0x70) return "image/avif";
+        } else if (kind === "video") {
+            if (header[4] === 0x66 && header[5] === 0x74 && header[6] === 0x79 && header[7] === 0x70) return "video/mp4";
+            if (header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3) return "video/webm";
+            if (header[0] === 0x4f && header[1] === 0x67 && header[2] === 0x67 && header[3] === 0x53) return "video/ogg";
+        } else if (kind === "audio") {
+            if (header[0] === 0x52 && header[1] === 0x49 && header[2] === 0x46 && header[3] === 0x46 && header[8] === 0x57 && header[9] === 0x41 && header[10] === 0x56 && header[11] === 0x45) return "audio/wav";
+            if (header[0] === 0x49 && header[1] === 0x44 && header[2] === 0x33) return "audio/mpeg";
+            if (header[0] === 0xff && (header[1] & 0xe0) === 0xe0) return "audio/mpeg";
+            if (header[0] === 0x4f && header[1] === 0x67 && header[2] === 0x67 && header[3] === 0x53) return "audio/ogg";
+            if (header[0] === 0x66 && header[1] === 0x4c && header[2] === 0x61 && header[3] === 0x43) return "audio/flac";
+            if (header[4] === 0x66 && header[5] === 0x74 && header[6] === 0x79 && header[7] === 0x70) return "audio/mp4";
+        }
+    }
+    return aliased;
 }
+
+function sanitizePublicCloudMediaUrl(rawUrl: string | undefined, kind: Kind): { remoteUrl: string; type: string } | null {
+    if (!rawUrl) return null;
+    try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.hash) return null;
+        if (!parsed.hostname.includes(".") || /(^|\.)(localhost|local|internal|lan|test)$|^\d+\.|^\[/i.test(parsed.hostname)) return null;
+        // Reject signed/credentialed query strings so temporary tokens or AKs never leak into static HTML.
+        for (const key of parsed.searchParams.keys()) {
+            if (/(?:sign|token|secret|key|credential|auth|expires|policy|security)/i.test(key)) return null;
+        }
+        const ext = parsed.pathname.split(".").pop()?.toLowerCase() ?? "";
+        const byExt: Record<string, string> = {
+            png: "image/png",
+            jpg: "image/jpeg",
+            jpeg: "image/jpeg",
+            webp: "image/webp",
+            gif: "image/gif",
+            avif: "image/avif",
+            bmp: "image/bmp",
+            mp4: kind === "audio" ? "audio/mp4" : "video/mp4",
+            m4v: "video/x-m4v",
+            webm: kind === "audio" ? "audio/webm" : "video/webm",
+            mov: "video/quicktime",
+            mp3: "audio/mpeg",
+            wav: "audio/wav",
+            ogg: kind === "video" ? "video/ogg" : "audio/ogg",
+            aac: "audio/aac",
+            flac: "audio/flac",
+            m4a: "audio/x-m4a",
+            opus: "audio/opus",
+        };
+        const defaultMime = kind === "image" ? "image/png" : kind === "video" ? "video/mp4" : "audio/mpeg";
+        const type = byExt[ext]?.startsWith(`${kind}/`) ? byExt[ext] : defaultMime;
+        return { remoteUrl: parsed.href, type };
+    } catch {
+        return null;
+    }
+}
+
+async function to64(blob: Blob): Promise<string> {
+    if (typeof FileReader !== "undefined") {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onerror = () => reject(Error("未能读取素材。"));
+            reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+            reader.readAsDataURL(blob);
+        });
+    }
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let binary = "";
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + step));
+    }
+    return btoa(binary);
+}
+
 async function read(source: Source, signal: AbortSignal) {
     const { kind, url } = source;
     const key = source.storageKey || storedAssetFromUrl(url || "")?.key;
     if (!key && !/^(?:https:|blob:|data:(image|video|audio)\/)/i.test(url || "")) throw Error("请先将外部素材保存到画布。");
     const blob = await (kind === "image" ? readImageBlob : readMediaBlob)(key, url, { signal });
-    const type = blob.type.split(";")[0].toLowerCase();
-    if (
-        !blob.size ||
-        !type.startsWith(kind + "/") ||
-        !/^(image\/(png|jpeg|webp|gif|avif|bmp|heic)|audio\/(mpeg|wav|ogg|aac|flac|webm|mp4|x-m4a|x-wav|opus)|video\/(mp4|webm|quicktime|ogg|x-m4v))$/.test(
-            type,
-        )
-    )
+    const header = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+    const type = normalizeMediaMime(blob.type, kind, header);
+    if (!blob.size || !type.startsWith(kind + "/") || !SHARE_MEDIA_MIME_PATTERN.test(type)) {
         throw Error("素材格式无法预览。");
+    }
     return { blob, type };
 }
-async function collect(plan: Plan, signal: AbortSignal, progress: Progress) {
-    const files = [];
+
+type CollectedMedia = { blob: Blob; type: string } | { remoteUrl: string; type: string };
+
+async function collect(plan: Plan, signal: AbortSignal, progress: Progress, allowRemoteFallback = false): Promise<CollectedMedia[]> {
+    const files: CollectedMedia[] = [];
     for (const [i, source] of plan.sources.entries()) {
         signal.throwIfAborted();
         progress("读取素材 " + (i + 1) + " / " + plan.sources.length);
@@ -171,36 +297,116 @@ async function collect(plan: Plan, signal: AbortSignal, progress: Progress) {
             files.push(await read(source, signal));
         } catch {
             signal.throwIfAborted();
+            const fallback = allowRemoteFallback && !source.storageKey ? sanitizePublicCloudMediaUrl(source.url, source.kind) : null;
+            if (fallback) {
+                files.push(fallback);
+                continue;
+            }
             const name = plan.page.items.find((n) => n.output.includes(i) || n.refs.includes(i))?.title || "未命名节点";
             throw Error("「" + name + "」的素材缺失、无法读取或格式不支持。请重新导入，或仅分享其他节点。");
         }
     }
     return files;
 }
+
+export function renderShareHtmlFromAssets(
+    page: Plan["page"],
+    embeddedAssets: ReadonlyArray<{ type: string; base64Chunks?: readonly string[]; remoteUrl?: string }>,
+): string {
+    const usesRemoteHttps = embeddedAssets.some((item) => Boolean(item.remoteUrl && (!item.base64Chunks || !item.base64Chunks.length)));
+    let htmlTemplate = shareViewerTemplate.replace("connect-src https:", "connect-src 'none'");
+    if (usesRemoteHttps) {
+        htmlTemplate = htmlTemplate
+            .replace("media-src blob:;", "media-src blob: https:;")
+            .replace("img-src blob:;", "img-src blob: https:;");
+    }
+    const [start, end] = htmlTemplate.split("<!--CGER_DATA-->");
+    const chunksOut: string[] = [start];
+    const assets: Asset[] = [];
+    embeddedAssets.forEach((entry, i) => {
+        if (!SHARE_MEDIA_MIME_PATTERN.test(entry.type)) throw Error("素材格式无法预览。");
+        if (entry.remoteUrl && (!entry.base64Chunks || !entry.base64Chunks.length)) {
+            assets.push({ type: entry.type, chunks: [], remoteUrl: entry.remoteUrl });
+            return;
+        }
+        const chunkIds: string[] = [];
+        for (const payload of entry.base64Chunks ?? []) {
+            if (!/^[A-Za-z0-9+/=]*$/.test(payload)) throw Error("素材编码校验失败。");
+            const id = `asset-${i}-${chunkIds.length}`;
+            chunksOut.push(`<script type="application/octet-stream" id="${id}">`, payload, "</script>");
+            chunkIds.push(id);
+        }
+        assets.push({ type: entry.type, chunks: chunkIds });
+    });
+    chunksOut.push('<script id="snapshot" type="application/json">', escapeInlineJsonForHtml({ ...page, assets }), "</script>", end);
+    return chunksOut.join("");
+}
+
 export async function offlinePage(plan: Plan, signal: AbortSignal, progress: Progress) {
-    const files = await collect(plan, signal, progress);
-    const [start, end] = template.replace("connect-src https:", "connect-src 'none'").split("<!--CGER_DATA-->");
+    const files = await collect(plan, signal, progress, true);
+    const usesRemoteHttps = files.some((item) => "remoteUrl" in item);
+    let htmlTemplate = shareViewerTemplate.replace("connect-src https:", "connect-src 'none'");
+    if (usesRemoteHttps) {
+        htmlTemplate = htmlTemplate
+            .replace("media-src blob:;", "media-src blob: https:;")
+            .replace("img-src blob:;", "img-src blob: https:;");
+    }
+    const [start, end] = htmlTemplate.split("<!--CGER_DATA-->");
     const parts: BlobPart[] = [start],
         assets: Asset[] = [];
-    for (const [i, { blob, type }] of files.entries()) {
+    for (const [i, item] of files.entries()) {
         progress("打包素材 " + (i + 1) + " / " + files.length);
+        if ("remoteUrl" in item) {
+            assets.push({ type: item.type, chunks: [], remoteUrl: item.remoteUrl });
+            continue;
+        }
+        const { blob, type } = item;
         const chunks: string[] = [];
         for (let p = 0; p < blob.size; p += chunkSize) {
             signal.throwIfAborted();
             const id = "asset-" + i + "-" + chunks.length;
-            parts.push('<script type="application/octet-stream" id="' + id + '">', await to64(blob.slice(p, p + chunkSize)), "</script>");
+            const b64 = await to64(blob.slice(p, p + chunkSize));
+            if (!/^[A-Za-z0-9+/=]*$/.test(b64)) throw Error("素材编码校验失败。");
+            parts.push('<script type="application/octet-stream" id="' + id + '">', b64, "</script>");
             chunks.push(id);
         }
         assets.push({ type, chunks });
     }
     signal.throwIfAborted();
-    parts.push(
-        '<script id="snapshot" type="application/json">',
-        JSON.stringify({ ...plan.page, assets }).replace(/</g, "\\u003c"),
-        "</script>",
-        end,
-    );
+    parts.push('<script id="snapshot" type="application/json">', escapeInlineJsonForHtml({ ...plan.page, assets }), "</script>", end);
     return new Blob(parts, { type: "text/html;charset=utf-8" });
+}
+
+/**
+ * Reusable pure sanitized static HTML builder for one-click cloud sharing or offline export.
+ * Guarantees zero API keys, cloud AK/SK/tokens, or unescaped `</script>` sequences in the output HTML.
+ */
+export async function buildSanitizedShareHtml(
+    graph: ShareInputGraph | CanvasSessionSnapshot,
+    title: string,
+    options: Partial<Options> & { signal?: AbortSignal; onProgress?: Progress } = {},
+) {
+    const signal = options.signal ?? new AbortController().signal;
+    const progress: Progress = options.onProgress ?? (() => {});
+    const resolvedOptions: Options = {
+        scope: options.scope ?? "all",
+        text: options.text ?? true,
+        prompt: options.prompt ?? false,
+        params: options.params ?? false,
+    };
+    const plan = planShare(graph, title, resolvedOptions);
+    if (!plan.page.steps.length) throw Error("当前画布范围没有可分享的节点。");
+    const blob = await offlinePage(plan, signal, progress);
+    const html = await blob.text();
+    signal.throwIfAborted();
+    const safeBaseName = (plan.page.title || "CGER画布").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").slice(0, 64) || "CGER画布";
+    return {
+        blob,
+        html,
+        fileName: `${safeBaseName}-制作过程.html`,
+        stepCount: plan.page.steps.length,
+        mediaCount: plan.sources.length,
+    };
 }
 
 function url64(s: string) {
@@ -233,7 +439,7 @@ export async function shareLink(plan: Plan, signal: AbortSignal, progress: Progr
         }
     }
     cfg.prefix = [cfg.prefix ?? "references", "canvas-shares", shareId].filter(Boolean).join("/");
-    const files = await collect(plan, signal, progress);
+    const files = (await collect(plan, signal, progress, false)) as Array<{ blob: Blob; type: string }>;
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
     async function publish(data: ArrayBuffer, tag: string) {
         signal.throwIfAborted();

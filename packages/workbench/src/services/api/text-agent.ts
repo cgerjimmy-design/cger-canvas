@@ -46,7 +46,7 @@ function forwardReasoning(response: Response, onDelta: (text: string) => void) {
             while (true) {
                 const { done, value } = await reader.read();
                 if (done) break;
-                buffer += decoder.decode(value, { stream: true });
+                buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
                 let index = buffer.indexOf("\n\n");
                 while (index >= 0) {
                     const event = buffer.slice(0, index);

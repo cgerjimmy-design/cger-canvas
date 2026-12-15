@@ -1,10 +1,32 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
 import type { PluginPanel } from "@infinite-canvas/plugin-sdk";
 import type { RegisteredContribution, ScopeBinding } from "@infinite-canvas/plugin-sdk/runtime";
 import { PluginScope } from "@infinite-canvas/plugin-sdk/scope";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import type { InstalledPlugin, PluginErrorCode, PluginRuntimeStatus } from "@infinite-canvas/shared/plugins";
+
+const memoryPluginStorage = new Map<string, string>();
+const safePluginStorage = {
+    getItem: (name: string) =>
+        typeof localStorage !== "undefined" && localStorage && typeof localStorage.getItem === "function"
+            ? localStorage.getItem(name)
+            : (memoryPluginStorage.get(name) ?? null),
+    setItem: (name: string, value: string) => {
+        if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.setItem === "function") {
+            localStorage.setItem(name, value);
+        } else {
+            memoryPluginStorage.set(name, value);
+        }
+    },
+    removeItem: (name: string) => {
+        if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.removeItem === "function") {
+            localStorage.removeItem(name);
+        } else {
+            memoryPluginStorage.delete(name);
+        }
+    },
+};
 
 type OpenPluginPanel = {
     id: string;
@@ -55,5 +77,6 @@ export const usePluginStore = create<{
     },
 }), {
     name: "infinite-canvas:plugin-selection",
+    storage: createJSONStorage(() => safePluginStorage),
     partialize: ({ layoutSelection }) => ({ layoutSelection }),
 }));

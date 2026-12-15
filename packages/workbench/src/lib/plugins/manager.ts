@@ -158,8 +158,13 @@ async function installFrom(name: string, signal: AbortSignal | undefined, instal
     }
 }
 
-export function installPlugin(request: Omit<PluginInstall, "host">, signal?: AbortSignal) {
-    return installFrom(request.name, signal, (active) => plugins.install({ ...request, host: APP_VERSION }, active));
+export const resolvePluginHostVersion = (requested?: string) =>
+    requested || (/^\d+\.\d+\.\d+/.test(APP_VERSION) ? APP_VERSION : "1.0.0");
+
+export function installPlugin(request: Omit<PluginInstall, "host"> & { host?: string }, signal?: AbortSignal) {
+    return installFrom(request.name, signal, (active) =>
+        plugins.install({ ...request, host: resolvePluginHostVersion(request.host) }, active),
+    );
 }
 
 export async function installPluginPackage(bytes: Uint8Array, signal?: AbortSignal) {

@@ -17,6 +17,7 @@ import {
     Undo2,
 } from "lucide-react";
 import { CanvasDialog } from "../canvas-dialog";
+import { isImeComposing } from "@workbench/lib/keyboard-event";
 import { readNodeResource } from "@workbench/lib/canvas/node-registry";
 import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
 import { arrange, fresh, loadAsset, mono, stamp, wav, type Asset, type Clip, type Source } from "./media";
@@ -205,6 +206,17 @@ export function Timeline({ session, start, close }: Props) {
         return () => {
             controller.abort();
             job.current?.abort();
+            if (player.current) {
+                player.current.pause();
+                player.current.removeAttribute("src");
+                player.current.load();
+            }
+            for (const audio of overdubs.values()) {
+                audio.pause();
+                audio.removeAttribute("src");
+                audio.load();
+            }
+            overdubs.clear();
             for (const entry of pool.values()) URL.revokeObjectURL(entry.src);
             pool.clear();
         };
@@ -348,7 +360,7 @@ export function Timeline({ session, start, close }: Props) {
                 data-canvas-no-zoom
                 data-canvas-shortcuts-ignore
                 onKeyDown={(e) => {
-                    if (e.key === "Escape") return;
+                    if (isImeComposing(e) || e.key === "Escape") return;
                     e.stopPropagation();
                     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLButtonElement || busy || !focus) return;
                     if (e.code === "Space") {

@@ -1,4 +1,5 @@
 import { mentionLabel } from "./linked-media";
+import { sortCanvasMediaNodes } from "./media-sort-link";
 
 import { readNodeResource } from "@workbench/lib/canvas/node-registry";
 import { previewUrlFor } from "@workbench/services/image-storage";
@@ -61,7 +62,7 @@ function expandGroupResourceNodes<T extends ReadonlyCanvasNode>(inputNodes: T[],
 }
 
 export function getGroupResourceNodes<T extends ReadonlyCanvasNode>(groupId: string, nodes: readonly T[], mode: "render" | "execute" = "render", binding?: ScopeBinding) {
-    return nodes.filter((node) => node.metadata?.groupId === groupId && isResourceNode(node, mode, binding));
+    return sortCanvasMediaNodes(nodes.filter((node) => node.metadata?.groupId === groupId && isResourceNode(node, mode, binding)));
 }
 
 function labelResourceNodes(nodes: readonly ReadonlyCanvasNode[], active: boolean, binding?: ScopeBinding) {

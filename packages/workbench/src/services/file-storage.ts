@@ -5,6 +5,8 @@ import { PluginError } from "@infinite-canvas/shared/plugins";
 import { storage } from "@workbench/services/storage/runtime";
 import { nanoid } from "nanoid";
 import { getThumbnailDimensions } from "@workbench/lib/image-thumbnail";
+import { primeImagePreview } from "@workbench/services/image-storage";
+import { findPersistedAssetStorageKey } from "@workbench/stores/use-asset-store";
 
 
 export type UploadedFile = { url?: string; storageKey?: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
@@ -26,8 +28,11 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file", sig
     const { poster, ...meta } = await readMediaInfo(blob, signal);
     signal?.throwIfAborted();
     if (!existingKey) await store.setItem(storageKey, blob);
-    // 视频封面与图片缩略图同库同键保存，播放器未加载视频时直接展示。
-    if (poster) void storage.previews.setItem(storageKey, poster).catch((error) => console.error("[media] poster", error));
+    // 视频封面与图片缩略图同库同键保存，并立即写入内存预览缓存通知画布，新成片上屏即刻显示首帧封面。
+    if (poster) {
+        primeImagePreview(storageKey, poster);
+        await storage.previews.setItem(storageKey, poster).catch((error) => console.error("[media] poster", error));
+    }
     return { storageKey, bytes: blob.size, mimeType: blob.type || "application/octet-stream", ...meta };
 }
 
@@ -79,21 +84,73 @@ async function downloadWithProgress(url: string, idleMs: number, signal?: AbortS
     }
 }
 
-export async function readMediaBlob(storageKey: string | undefined, url: string | undefined, options?: { signal?: AbortSignal; idleMs?: number }): Promise<Blob> {
+function waitMediaRetry(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+        signal?.throwIfAborted();
+        const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+        }, ms);
+        (timer as unknown as { unref?: () => void }).unref?.();
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal!.reason);
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+    });
+}
+
+export async function readMediaBlob(storageKey: string | undefined, url: string | undefined, options?: { signal?: AbortSignal; idleMs?: number; nodeId?: string; kind?: "video" | "audio" }): Promise<Blob> {
     const signal = options?.signal;
     signal?.throwIfAborted();
+    const retryDelays = [220, 550];
     try {
         if (storageKey) {
-            const blob = await store.getItem<Blob>(storageKey);
-            if (!blob) throw new PluginError("PLUGIN_NOT_FOUND");
-            return blob;
+            let lastErr: unknown;
+            for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+                signal?.throwIfAborted();
+                try {
+                    const blob = await store.getItem<Blob>(storageKey);
+                    if (blob) return blob;
+                } catch (err) {
+                    signal?.throwIfAborted();
+                    lastErr = err;
+                }
+                if (attempt < retryDelays.length) await waitMediaRetry(retryDelays[attempt], signal);
+            }
+            if (!url) {
+                if (lastErr) throw lastErr;
+                throw new PluginError("PLUGIN_NOT_FOUND");
+            }
         }
         if (!url) throw new PluginError("PLUGIN_NOT_FOUND");
         if (options?.idleMs) return await downloadWithProgress(network.url(url), options.idleMs, signal);
-        const response = await fetch(network.url(url), { signal });
-        signal?.throwIfAborted();
-        if (!response.ok) throw new PluginError("PLUGIN_OPERATION_FAILED");
-        return await response.blob();
+        const isLocalAsset = Boolean(storedAssetFromUrl(url) || url.startsWith("/api/assets/"));
+        const maxAttempts = isLocalAsset ? retryDelays.length : 1;
+        let fetchError: unknown;
+        for (let attempt = 0; attempt <= maxAttempts; attempt++) {
+            signal?.throwIfAborted();
+            try {
+                const response = await fetch(network.url(url), { signal });
+                signal?.throwIfAborted();
+                if (response.ok) return await response.blob();
+                fetchError = new PluginError("PLUGIN_OPERATION_FAILED");
+            } catch (err) {
+                signal?.throwIfAborted();
+                fetchError = err;
+            }
+            if (attempt < maxAttempts) await waitMediaRetry(retryDelays[attempt] ?? 300, signal);
+        }
+        // 远端 1 小时临时签名 URL 失效时，自动回退已持久化的 useAssetStore 本地 storageKey
+        const fallbackKey =
+            (options?.kind ? findPersistedAssetStorageKey(options.kind, { url, nodeId: options.nodeId }) : undefined) ??
+            findPersistedAssetStorageKey("video", { url, nodeId: options?.nodeId }) ??
+            findPersistedAssetStorageKey("audio", { url, nodeId: options?.nodeId });
+        if (fallbackKey) {
+            const localBlob = await store.getItem<Blob>(fallbackKey).catch(() => null);
+            if (localBlob) return localBlob;
+        }
+        throw fetchError ?? new PluginError("PLUGIN_OPERATION_FAILED");
     } finally { signal?.throwIfAborted(); }
 }
 

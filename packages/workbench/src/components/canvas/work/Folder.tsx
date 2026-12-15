@@ -94,7 +94,7 @@ export function FolderPane({
                     {listing.root ? "更换" : "选择文件夹"}
                 </button>
             </div>
-            <small>绑定后自动补存生成原件。{ /Windows/i.test(navigator.userAgent) ? "建议选择 D 盘等非系统盘，避免占满 C 盘。" : "" }</small>
+            <small>绑定后自动补存生成原件。{ /Win/i.test(navigator.platform || navigator.userAgent) ? "建议选择 D 盘等非系统盘，避免占满 C 盘。" : "" }</small>
             {error && <p role="alert">{error}</p>}
             {listing.root ? (
                 <>
@@ -108,7 +108,7 @@ export function FolderPane({
                                 })
                             }
                         >
-                            {[listing.root.split("/").at(-1), ...parts].join(" / ")}
+                            {[listing.root.replace(/[/\\]+$/, "").split(/[/\\]/).filter(Boolean).at(-1) || listing.root, ...parts].join(" / ")}
                         </button>
                         <button
                             aria-label="上层目录"
@@ -195,7 +195,7 @@ export function FolderPane({
                     </div>
                 </>
             ) : (
-                <p>选择后自动补齐 9 个工作目录。每张画布单独绑定，保留原文件，绑定不会上传内容。</p>
+                <p>选择后自动补齐 9 个工作目录。每张画布单独绑定，保留原文件，绑定不会上传内容。{/Win/i.test(navigator.platform || navigator.userAgent) ? "Windows 用户建议选择 D 盘等非系统盘，避免视频占满 C 盘。" : ""}</p>
             )}
         </aside>
     );

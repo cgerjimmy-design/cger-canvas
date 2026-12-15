@@ -1,9 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, createWriteStream } from "node:fs";
-import { mkdir, open, readFile, readdir, rename, rm, stat, statfs, writeFile, type FileHandle } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, readFile, readdir, rm, stat, statfs, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { tryLock } from "fs-native-extensions";
-import { pipeline } from "node:stream/promises";
 import { isDeepStrictEqual } from "node:util";
 import { Readable } from "node:stream";
 import { canvasDocumentSchema, type CanvasDocument, type PluginStandaloneWork } from "@infinite-canvas/shared/canvas/schema/canvas";
@@ -15,9 +14,10 @@ import {
 import { storageCategoryInfo, type StorageCategoryUsage, type StorageEntry, type StorageUsage } from "@infinite-canvas/shared/storage-inspection";
 import { collectStorageReferences, collectStringValues, referenceCollections, type StorageReference } from "@infinite-canvas/shared/resource-references";
 import { logger } from "../utils/logger.js";
+import { isPathInsideRoot, isUnsafeCrossPlatformFilename, isWindowsReservedDeviceName, renameWithWin32Retry } from "../utils/win32.js";
 import { archiveResourceSchema, type ArchiveInstall, type ArchiveResource } from "@infinite-canvas/shared/work-archive";
 import { applyAssetEdits, assetLibraryEditsSchema, type AssetLibraryEdits } from "@infinite-canvas/shared/sync-records";
-import { readDiskJson, writeDiskJson } from "./records.js";
+import { flushDiskJsonWrites, readDiskJson, removeDiskJson, writeDiskJson } from "./records.js";
 import { pluginSyncStorageKey, pluginSyncStoragePrefix, type PluginSyncDomainSnapshot } from "@infinite-canvas/shared/sync-data";
 import { applyWorkspaceConfigMutation, defaultWorkspaceConfig, storedWorkspaceConfigSchema, type WorkspaceConfigMutation } from "@infinite-canvas/shared/workspace-config";
 
@@ -31,21 +31,37 @@ const binaryDirectories = ["assets/images", "assets/previews", "assets/media"];
 const recordDirectories = [...Object.values(directories).filter((directory) => !directory.startsWith("assets/") && !directory.startsWith("private/")), directories.task];
 const pluginData = "plugins/data", pluginFiles = "plugins/files";
 const extensions: Record<string, string> = {
-    "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/avif": "avif", "image/svg+xml": "svg",
-    "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov", "audio/mpeg": "mp3", "audio/wav": "wav", "audio/ogg": "ogg", "audio/mp4": "m4a", "audio/webm": "weba",
+    "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/avif": "avif", "image/svg+xml": "svg", "image/bmp": "bmp",
+    "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov",
+    "audio/mpeg": "mp3", "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav", "audio/ogg": "ogg", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/webm": "weba", "audio/opus": "opus", "audio/aac": "aac", "audio/flac": "flac",
 };
 
-/** 小写字母、数字、下划线和连字符组成的键直接作文件名，其余用哈希，避免非法字符、路径穿越和大小写不敏感文件系统上的冲突。 */
+function normalizeMime(mime: string) {
+    const cleaned = mime.split(";")[0]?.trim().toLowerCase();
+    return cleaned && /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(cleaned) ? cleaned : "application/octet-stream";
+}
+
+/** 小写字母、数字、下划线和连字符组成的键直接作文件名，其余统一 NFC 归一化后取哈希，避免 macOS NFD/NFC 编码分裂、Windows 保留字、路径穿越和大小写冲突。 */
 function safeName(key: string) {
-    return /^[a-z0-9_-]{1,100}$/.test(key) ? key : createHash("sha256").update(key).digest("hex");
+    const normalized = key.normalize("NFC");
+    return /^[a-z0-9_-]{1,100}$/.test(normalized) && !isWindowsReservedDeviceName(normalized)
+        ? normalized
+        : createHash("sha256").update(normalized).digest("hex");
 }
 
 function binaryFile(base: string, mime: string) {
-    return `${base}.${extensions[mime] ?? "bin"}`;
+    const normalized = normalizeMime(mime);
+    return `${base}.${extensions[normalized] ?? "bin"}`;
 }
 
 function isBinary(collection: string) {
     return collection === "images" || collection === "previews" || collection === "media" || collection.startsWith("plugin-files:");
+}
+
+function assertInsideDirectory(root: string, target: string) {
+    if (!isPathInsideRoot(root, target)) {
+        throw new StorageError("STORAGE_INVALID");
+    }
 }
 
 async function readNames(directory: string) {
@@ -55,10 +71,39 @@ async function readNames(directory: string) {
     });
 }
 
-/** 读取目录中的 .json 记录；二进制集合的 .json 是元数据，同名文件按 mime 后缀保存原件。 */
+/** 读取目录中的 .json 记录（优先走 .bak 备份自动恢复；若主备均损坏则隔离损坏文件并记录错误，防止单文件损坏导致整库崩溃）。 */
 async function readRows(directory: string) {
     const names = (await readNames(directory)).filter((name) => name.endsWith(".json"));
-    return Promise.all(names.map(async (name) => ({ base: path.join(directory, name.slice(0, -5)), row: JSON.parse(await readFile(path.join(directory, name), "utf8")) as StorageRecord })));
+    const rows = await Promise.all(names.map(async (name) => {
+        const file = path.join(directory, name);
+        try {
+            const row = await readDiskJson<StorageRecord>(file);
+            if (!row || typeof row !== "object" || typeof row.key !== "string") return null;
+            return { base: path.join(directory, name.slice(0, -5)), row };
+        } catch (error) {
+            const quarantine = `${file}.corrupt-${Date.now()}`;
+            await renameWithWin32Retry(file, quarantine).catch(() => undefined);
+            logger.error("存储 JSON 记录损坏且无有效 .bak 备份，已隔离保留原文件", { file: name, quarantine: path.basename(quarantine), error });
+            return null;
+        }
+    }));
+    return rows.filter((entry): entry is { base: string; row: StorageRecord } => entry !== null);
+}
+
+async function cleanStaleTempFiles(directory: string) {
+    const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return [];
+        throw error;
+    });
+    await Promise.all(entries.map(async (entry) => {
+        const fullPath = path.join(directory, entry.name);
+        if (entry.isDirectory()) {
+            if (entry.name.startsWith(".install-") || entry.name.startsWith(".backup-")) return;
+            await cleanStaleTempFiles(fullPath);
+        } else if (entry.isFile() && entry.name.endsWith(".tmp")) {
+            await rm(fullPath, { force: true }).catch(() => undefined);
+        }
+    }));
 }
 
 export class FsStorage {
@@ -68,19 +113,22 @@ export class FsStorage {
     private constructor(readonly directory: string, private readonly lock: FileHandle) {}
 
     static async open(directory: string) {
-        await mkdir(directory, { recursive: true, mode: 0o700 });
-        const lock = await open(path.join(directory, ".canvas.lock"), "a+", 0o600);
+        const resolvedDirectory = path.resolve(directory);
+        await mkdir(resolvedDirectory, { recursive: true, mode: 0o700 });
+        const lock = await open(path.join(resolvedDirectory, ".canvas.lock"), "a+", 0o600);
         try {
             if (!tryLock(lock.fd)) throw new StorageError("WORKSPACE_LOCKED");
-            const manifest = path.join(directory, "workspace.json");
-            try {
-                const data = JSON.parse(await readFile(manifest, "utf8"));
-                if (data.schemaVersion !== 1) throw new StorageError("STORAGE_INVALID");
-            } catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-                await writeFile(manifest, JSON.stringify({ schemaVersion: 1, id: randomUUID() }, null, 2), { mode: 0o600 });
+            await cleanStaleTempFiles(resolvedDirectory);
+            const manifest = path.join(resolvedDirectory, "workspace.json");
+            const data = await readDiskJson<{ schemaVersion?: number; id?: string }>(manifest).catch(() => {
+                throw new StorageError("STORAGE_INVALID");
+            });
+            if (data === null) {
+                await writeDiskJson(manifest, { schemaVersion: 1, id: randomUUID() });
+            } else if (data.schemaVersion !== 1) {
+                throw new StorageError("STORAGE_INVALID");
             }
-            return new FsStorage(directory, lock);
+            return new FsStorage(resolvedDirectory, lock);
         } catch (error) {
             await lock.close();
             throw error;
@@ -90,16 +138,30 @@ export class FsStorage {
     private collectionPath(collection: string) {
         const relative = collection.startsWith("plugin:") ? `${pluginData}/${safeName(collection.slice("plugin:".length))}` : collection.startsWith("plugin-files:") ? `${pluginFiles}/${safeName(collection.slice("plugin-files:".length))}` : directories[collection];
         if (!relative) throw new StorageError("STORAGE_INVALID");
-        return path.join(this.directory, relative);
+        const target = path.join(this.directory, relative);
+        assertInsideDirectory(this.directory, target);
+        return target;
     }
 
     private recordPath(collection: string, key: string) {
-        if (collection === "projects" && !/^[\w-]+$/.test(key)) throw new StorageError("STORAGE_INVALID");
-        return path.join(this.collectionPath(collection), `${collection === "projects" ? key : safeName(key)}.json`);
+        if (!key || key.includes("\0")) throw new StorageError("STORAGE_INVALID");
+        if (collection === "projects" && (!/^[\w-]{1,120}$/.test(key) || isUnsafeCrossPlatformFilename(key))) throw new StorageError("STORAGE_INVALID");
+        const target = path.join(this.collectionPath(collection), `${collection === "projects" ? key : safeName(key)}.json`);
+        assertInsideDirectory(this.directory, target);
+        return target;
     }
 
     private binaryPath(collection: string, key: string, mime: string) {
-        return binaryFile(this.recordPath(collection, key).slice(0, -5), mime);
+        const target = binaryFile(this.recordPath(collection, key).slice(0, -5), mime);
+        assertInsideDirectory(this.directory, target);
+        return target;
+    }
+
+    private binaryCandidates(collection: string, key: string, mime: string) {
+        const base = this.recordPath(collection, key).slice(0, -5);
+        const primary = binaryFile(base, mime);
+        const fallback = `${base}.bin`;
+        return primary === fallback ? [primary] : [primary, fallback];
     }
 
     read<T = unknown>(collection: string, key: string) {
@@ -115,8 +177,17 @@ export class FsStorage {
         const records = (await this.list(collection)).filter((record) => record.value !== null);
         return Promise.all(records.map(async (record): Promise<StorageEntry> => {
             const binary = isBinary(collection);
-            const file = binary ? this.binaryPath(collection, record.key, (record.value as { mime: string }).mime) : this.recordPath(collection, record.key);
-            return { key: record.key, name: record.key, bytes: (await stat(file)).size, mimeType: binary ? (record.value as { mime: string }).mime : null };
+            const mime = binary ? normalizeMime((record.value as { mime: string }).mime) : null;
+            let bytes = 0;
+            if (binary) {
+                for (const candidate of this.binaryCandidates(collection, record.key, (record.value as { mime: string }).mime)) {
+                    const size = await stat(candidate).then((s) => s.size, (e: NodeJS.ErrnoException) => e.code === "ENOENT" ? null : Promise.reject(e));
+                    if (size !== null) { bytes = size; break; }
+                }
+            } else {
+                bytes = await stat(this.recordPath(collection, record.key)).then((s) => s.size, (e: NodeJS.ErrnoException) => e.code === "ENOENT" ? 0 : Promise.reject(e));
+            }
+            return { key: record.key, name: record.key, bytes, mimeType: mime };
         }));
     }
 
@@ -127,11 +198,20 @@ export class FsStorage {
     /** 插件设置的正文不参与盘点，只解析以同步域信封开头的记录。 */
     private async listSyncDomains(collection: string) {
         const directory = this.collectionPath(collection), header = `{\n  "key": "${pluginSyncStoragePrefix}`;
-        const texts = await Promise.all((await readNames(directory)).filter((name) => name.endsWith(".json")).map((name) => readFile(path.join(directory, name), "utf8")));
-        return texts.filter((text) => text.startsWith(header)).map((text) => {
-            try { return JSON.parse(text) as StorageRecord; }
-            catch { throw new StorageError("STORAGE_INVALID"); }
-        });
+        const names = (await readNames(directory)).filter((name) => name.endsWith(".json"));
+        const rows: StorageRecord[] = [];
+        for (const name of names) {
+            const file = path.join(directory, name);
+            const raw = await readFile(file, "utf8").catch((e: NodeJS.ErrnoException) => e.code === "ENOENT" ? "" : Promise.reject(e));
+            if (!raw.startsWith(header) && !(await readFile(`${file}.bak`, "utf8").catch(() => "")).startsWith(header)) continue;
+            try {
+                const parsed = await readDiskJson<StorageRecord>(file);
+                if (parsed && typeof parsed.key === "string" && parsed.key.startsWith(pluginSyncStoragePrefix)) rows.push(parsed);
+            } catch {
+                throw new StorageError("STORAGE_INVALID");
+            }
+        }
+        return rows;
     }
 
     async inspectReferences(resource: ArchiveResource, signal?: AbortSignal) {
@@ -189,11 +269,19 @@ export class FsStorage {
             for (const directory of [...binaryDirectories, ...fileDirectories]) {
                 for (const { base, row } of await readRows(path.join(this.directory, directory))) {
                     if (used.has(row.key)) continue;
-                    const file = binaryFile(base, (row.value as { mime: string }).mime);
-                    bytes += (await stat(file)).size;
+                    const mime = (row.value as { mime?: string } | null)?.mime ?? "application/octet-stream";
+                    const candidates = new Set([binaryFile(base, mime), `${base}.bin`]);
+                    let removedBytes = 0;
+                    for (const candidate of candidates) {
+                        const size = await stat(candidate).then((s) => s.size, (e: NodeJS.ErrnoException) => e.code === "ENOENT" ? null : Promise.reject(e));
+                        if (size !== null) {
+                            removedBytes += size;
+                            await rm(candidate, { force: true });
+                        }
+                    }
+                    bytes += removedBytes;
                     files += 1;
-                    await rm(`${base}.json`);
-                    await rm(file);
+                    await removeDiskJson(`${base}.json`);
                 }
             }
             return { files, bytes };
@@ -350,13 +438,35 @@ export class FsStorage {
 
     private async writeAsset(collection: string, key: string, source: Readable, mime: string, clientId: string) {
         if (!isBinary(collection)) throw new StorageError("STORAGE_INVALID");
-        const target = this.binaryPath(collection, key, mime), temporary = `${target}.${randomUUID()}.tmp`;
+        const cleanMime = normalizeMime(mime);
+        const previous = await this.read<{ mime: string }>(collection, key).catch(() => null);
+        const target = this.binaryPath(collection, key, cleanMime), temporary = `${target}.${randomUUID()}.tmp`;
         await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+        let handle: FileHandle | undefined;
         try {
-            await pipeline(source, createWriteStream(temporary, { mode: 0o600 }));
-            await rename(temporary, target);
-        } finally { await rm(temporary, { force: true }); }
-        await writeDiskJson(this.recordPath(collection, key), { key, value: { mime } });
+            handle = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+            for await (const chunk of source) {
+                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                let offset = 0;
+                while (offset < buf.byteLength) {
+                    const { bytesWritten } = await handle.write(buf, offset, buf.byteLength - offset);
+                    offset += bytesWritten;
+                }
+            }
+            await handle.sync();
+            await handle.close();
+            handle = undefined;
+            await renameWithWin32Retry(temporary, target);
+        } finally {
+            if (handle) await handle.close().catch(() => undefined);
+            await rm(temporary, { force: true }).catch(() => undefined);
+        }
+        await writeDiskJson(this.recordPath(collection, key), { key, value: { mime: cleanMime } });
+        if (previous?.value?.mime) {
+            for (const oldCandidate of this.binaryCandidates(collection, key, previous.value.mime)) {
+                if (oldCandidate !== target) await rm(oldCandidate, { force: true }).catch(() => undefined);
+            }
+        }
         this.notify(collection, key, clientId);
     }
 
@@ -368,8 +478,12 @@ export class FsStorage {
         return this.commit(async () => {
             if (!isBinary(collection)) throw new StorageError("STORAGE_INVALID");
             const record = await this.read<{ mime: string }>(collection, key);
-            await rm(this.recordPath(collection, key), { force: true });
-            if (record?.value) await rm(this.binaryPath(collection, key, record.value.mime), { force: true });
+            await removeDiskJson(this.recordPath(collection, key));
+            if (record?.value) {
+                for (const candidate of this.binaryCandidates(collection, key, record.value.mime)) {
+                    await rm(candidate, { force: true });
+                }
+            }
             this.notify(collection, key, clientId);
         });
     }
@@ -378,7 +492,24 @@ export class FsStorage {
         if (!isBinary(collection)) throw new StorageError("STORAGE_INVALID");
         const record = await this.read<{ mime: string }>(collection, key);
         if (!record?.value) return null;
-        return { handle: await open(this.binaryPath(collection, key, record.value.mime), constants.O_RDONLY | constants.O_NOFOLLOW), mime: record.value.mime };
+        const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+        for (const candidate of this.binaryCandidates(collection, key, record.value.mime)) {
+            let handle: FileHandle | undefined;
+            try {
+                handle = await open(candidate, flags);
+                const info = await handle.stat();
+                if (!info.isFile()) {
+                    await handle.close();
+                    continue;
+                }
+                return { handle, mime: normalizeMime(record.value.mime), size: info.size };
+            } catch (error) {
+                if (handle) await handle.close().catch(() => undefined);
+                if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+                throw error;
+            }
+        }
+        return null;
     }
 
     subscribe(listener: (event: StorageChange) => void) {
@@ -390,6 +521,7 @@ export class FsStorage {
         this.closing = true;
         try {
             await this.queue;
+            await flushDiskJsonWrites();
         } finally {
             this.listeners.clear();
             await this.lock.close();
@@ -399,12 +531,18 @@ export class FsStorage {
 
 async function readFileSizes(directory: string, prefix = ""): Promise<Map<string, number>> {
     const files = new Map<string, number>();
-    for (const entry of await readdir(path.join(directory, prefix), { withFileTypes: true })) {
+    const entries = await readdir(path.join(directory, prefix), { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return [];
+        throw error;
+    });
+    for (const entry of entries) {
+        if (entry.name.endsWith(".tmp")) continue;
         const name = prefix ? `${prefix}/${entry.name}` : entry.name;
         if (entry.isDirectory()) {
             for (const [file, size] of await readFileSizes(directory, name)) files.set(file, size);
         } else if (entry.isFile()) {
-            files.set(name, (await stat(path.join(directory, name))).size);
+            const size = await stat(path.join(directory, name)).then((s) => s.size, (e: NodeJS.ErrnoException) => e.code === "ENOENT" ? null : Promise.reject(e));
+            if (size !== null) files.set(name, size);
         }
     }
     return files;

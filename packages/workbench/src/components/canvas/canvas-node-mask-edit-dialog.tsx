@@ -10,6 +10,7 @@ import { Brush, Eraser, ImagePlus, LoaderCircle, Redo2, RotateCcw, Undo2, WandSp
 import { getPluginErrorMessage, PluginError } from "@infinite-canvas/shared/plugins";
 import { useImageEditorViewport } from "@workbench/components/canvas/use-image-editor-viewport";
 import { hostActions } from "@workbench/lib/canvas/host-actions";
+import { isEditableEventTarget, isImeComposing } from "@workbench/lib/keyboard-event";
 import type { ImageNodeEditorProps } from "@workbench/components/canvas/use-image-node-edits";
 
 type DrawMode = "paint" | "erase";
@@ -186,8 +187,7 @@ export function CanvasNodeMaskEditDialog({ nodeId, scope, dataUrl, loadingPrevie
     useEffect(() => {
         if (!open) return;
         const handleKeyDown = (event: KeyboardEvent) => {
-            const target = event.target instanceof Element ? event.target : null;
-            if (target?.closest("input,textarea,[contenteditable='true']")) return;
+            if (isImeComposing(event) || isEditableEventTarget(event)) return;
             const key = event.key.toLowerCase();
             const modifier = (event.metaKey || event.ctrlKey) && !event.altKey;
             const isUndo = modifier && !event.shiftKey && key === "z";

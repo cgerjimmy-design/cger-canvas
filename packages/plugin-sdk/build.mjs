@@ -14,11 +14,27 @@ export async function buildPlugin(metaUrl, overrides = {}) {
     // 与 shared 的 createPluginPackage 约定一致：id 取包名去掉作用域和 canvas-plugin- 前缀，名称、说明、版本、作者读 plugin.json，入口 dist/client.js，图标与说明按固定文件名查找。
     const exists = async (files) => { for (const file of files) if (await stat(join(root, file)).then(info => info.isFile(), () => false)) return file; };
     const describe = async (current) => {
-        const meta = JSON.parse(await readFile(join(root, "plugin.json"), "utf8"));
-        const id = current.name.replace(/^@[^/]+\//, "").replace(/^canvas-plugin-/, "");
+        const meta = await readFile(join(root, "plugin.json"), "utf8").then(
+            JSON.parse,
+            (error) => {
+                if (error?.code === "ENOENT" && current.infiniteCanvas) return {};
+                throw error;
+            },
+        );
+        const id = current.infiniteCanvas?.id ?? (current.name ?? "").replace(/^@[^/]+\//, "").replace(/^canvas-plugin-/, "");
         return {
-            name: current.name, version: meta.version ?? current.version, description: meta.description ?? current.description, author: meta.author ?? current.author,
-            infiniteCanvas: { id, name: meta.name, client: "dist/client.js", icon: await exists(["icon.svg", "icon.png", "icon.webp"]), readme: await exists(["GUIDE.md", "README.md"]) },
+            name: current.name,
+            version: meta.version ?? current.version,
+            description: meta.description ?? current.description,
+            author: meta.author ?? current.author,
+            infiniteCanvas: {
+                ...current.infiniteCanvas,
+                id,
+                name: meta.name ?? current.infiniteCanvas?.name,
+                client: current.infiniteCanvas?.client ?? "dist/client.js",
+                icon: current.infiniteCanvas?.icon ?? await exists(["icon.svg", "icon.png", "icon.webp"]),
+                readme: current.infiniteCanvas?.readme ?? await exists(["GUIDE.md", "README.md"]),
+            },
         };
     };
     const manifest = (await describe(pkg)).infiniteCanvas;

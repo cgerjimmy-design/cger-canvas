@@ -1,5 +1,7 @@
 // 客户端插件公开入口；Node 入口单独从 /host 导入。
 export * from "./types";
+export * from "./cloud/sigv4";
+export * from "./cloud/xml";
 export { definePlugin } from "./define-plugin";
 export { defineCommand } from "./commands";
 export { defineExtensionPoint, contribute, defineCapability } from "./runtime/contracts";

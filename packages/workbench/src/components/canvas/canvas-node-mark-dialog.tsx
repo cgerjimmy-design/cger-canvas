@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
+import { isEditableEventTarget, isImeComposing, resolveHistoryShortcut } from "@workbench/lib/keyboard-event";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import { readImageBlob } from "@workbench/services/image-storage";
 import { hostActions } from "@workbench/lib/canvas/host-actions";
@@ -188,10 +189,11 @@ export function CanvasNodeMarkDialog({ nodeId, scope, storageKey, sourceUrl, onC
                 disabled={busy}
                 className="flex min-w-0 flex-col gap-2 text-xs"
                 onKeyDown={(e) => {
-                    if (e.target === textBox.current) return;
-                    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+                    if (isImeComposing(e) || e.target === textBox.current || isEditableEventTarget(e)) return;
+                    const historyAction = resolveHistoryShortcut(e);
+                    if (historyAction) {
                         e.preventDefault();
-                        e.shiftKey ? redo() : undo();
+                        historyAction === "redo" ? redo() : undo();
                     }
                 }}
             >
@@ -309,7 +311,7 @@ export function CanvasNodeMarkDialog({ nodeId, scope, storageKey, sourceUrl, onC
                                 value={caption.text}
                                 onChange={(e) => preview({ ...caption, text: e.target.value })}
                                 onKeyDown={(e) => {
-                                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                                    if (e.key === "Enter" && !isImeComposing(e)) {
                                         e.preventDefault();
                                         finishText();
                                     }

@@ -4,8 +4,8 @@ import { PluginError } from "@infinite-canvas/shared/plugins";
 import type { Position } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { workspaceBinding } from "@workbench/lib/plugins/registry";
 import { bindCanvasScope, runPluginCallback } from "@workbench/lib/plugins/runtime";
-import { focusViewportForNode } from "./canvas-node-geometry";
-import type { CanvasSession } from "./canvas-session";
+import { fitViewportForNodes, focusViewportForNode } from "./canvas-node-geometry";
+import { sanitizeViewport, type CanvasSession } from "./canvas-session";
 
 export type CanvasViewSnapshot = Readonly<{ tool: "select" | "pan"; miniMapOpen: boolean }>;
 
@@ -19,6 +19,7 @@ export type CanvasViewController = {
     focusNode(nodeId: string, callerSignal?: AbortSignal, canvas?: PluginCanvas): Promise<void>;
     setZoom(scale: number, canvas: PluginCanvas): CanvasSnapshot;
     resetViewport(canvas: PluginCanvas): CanvasSnapshot;
+    fitView(canvas: PluginCanvas, nodeIds?: readonly string[]): CanvasSnapshot;
     bind(ctx: PluginContext, contributionId: string): CanvasSideTabView;
     dispose(): void;
 };
@@ -51,7 +52,7 @@ export function createCanvasView(session: CanvasSession, container: { readonly c
 
     function getCenter() {
         const rect = getContainer().getBoundingClientRect();
-        const viewport = session.getSnapshot().viewport;
+        const viewport = sanitizeViewport(session.getSnapshot().viewport);
         return { x: (rect.width / 2 - viewport.x) / viewport.k, y: (rect.height / 2 - viewport.y) / viewport.k };
     }
 
@@ -101,7 +102,7 @@ export function createCanvasView(session: CanvasSession, container: { readonly c
                 operationSignal.throwIfAborted();
                 if (!session.getSnapshot().nodes.some((item) => item.id === nodeId)) throw new PluginError("PLUGIN_NOT_FOUND");
             };
-            const start = { ...graph.viewport };
+            const start = sanitizeViewport(graph.viewport);
             const step = (now: number) => {
                 frame = null;
                 try {
@@ -170,8 +171,9 @@ export function createCanvasView(session: CanvasSession, container: { readonly c
         setZoom(scale, canvas) {
             if (canvas.projectId !== session.projectId) throw new PluginError("PLUGIN_PROJECT_CHANGED");
             const rect = getContainer().getBoundingClientRect();
-            const viewport = canvas.getSnapshot().viewport;
-            const k = Math.min(Math.max(scale, 0.05), 5);
+            const viewport = sanitizeViewport(canvas.getSnapshot().viewport);
+            const safeScale = Number.isFinite(scale) && scale > 0 ? scale : viewport.k;
+            const k = Math.min(Math.max(safeScale, 0.05), 5);
             canvas.setViewport({ x: rect.width / 2 - ((rect.width / 2 - viewport.x) / viewport.k) * k, y: rect.height / 2 - ((rect.height / 2 - viewport.y) / viewport.k) * k, k });
             const result = canvas.getSnapshot();
             signal.throwIfAborted();
@@ -182,6 +184,25 @@ export function createCanvasView(session: CanvasSession, container: { readonly c
             if (canvas.projectId !== session.projectId) throw new PluginError("PLUGIN_PROJECT_CHANGED");
             const rect = getContainer().getBoundingClientRect();
             canvas.setViewport({ x: rect.width / 2, y: rect.height / 2, k: 1 });
+            const result = canvas.getSnapshot();
+            signal.throwIfAborted();
+            onFocus();
+            return result;
+        },
+        fitView(canvas, nodeIds) {
+            if (canvas.projectId !== session.projectId) throw new PluginError("PLUGIN_PROJECT_CHANGED");
+            const element = getContainer();
+            const rect = element.getBoundingClientRect();
+            const dockRect = typeof document !== "undefined" ? document.querySelector<HTMLElement>("[data-canvas-bottom-toolbar]")?.getBoundingClientRect() : undefined;
+            const bottomInset = dockRect ? Math.max(0, rect.bottom - dockRect.top) : 0;
+            const allNodes = canvas.getSnapshot().nodes;
+            const filterIds = nodeIds?.length ? new Set(nodeIds) : null;
+            const targets = filterIds ? allNodes.filter((item) => filterIds.has(item.id)) : allNodes;
+            animation?.controller.abort(new PluginError("PLUGIN_INACTIVE"));
+            const nextViewport = targets.length
+                ? fitViewportForNodes(targets, { width: rect.width, height: rect.height }, { bottomInset, maxScale: 1.25, padding: 72 })
+                : { x: rect.width / 2, y: rect.height / 2, k: 1 };
+            canvas.setViewport(nextViewport);
             const result = canvas.getSnapshot();
             signal.throwIfAborted();
             onFocus();

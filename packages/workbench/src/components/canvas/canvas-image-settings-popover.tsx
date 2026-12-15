@@ -5,6 +5,7 @@ import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 
 import { ImageSettingsPanel, imageQualityLabel, imageSizeLabel } from "@workbench/components/image-settings-panel";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
+import { isImeComposing } from "@workbench/lib/keyboard-event";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import type { AiConfig } from "@workbench/stores/use-config-store";
 
@@ -47,7 +48,7 @@ export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChang
         };
 
         const escape = (event: KeyboardEvent) => {
-            if (event.key !== "Escape" || event.isComposing) return;
+            if (event.key !== "Escape" || isImeComposing(event)) return;
             event.preventDefault();
             event.stopPropagation();
             setOpen(false);

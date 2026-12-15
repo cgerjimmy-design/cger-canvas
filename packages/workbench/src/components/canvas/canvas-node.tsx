@@ -10,6 +10,7 @@ import { GripHorizontal, MoveDiagonal2, Puzzle } from "lucide-react";
 
 import { BindingLabel } from "./shots/project-book";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
+import { isImeComposing } from "@workbench/lib/keyboard-event";
 import { getNodeDefinition, getNodePluginId, readNodeResource, useNodeRegistryVersion } from "@workbench/lib/canvas/node-registry";
 import { buildNodeContext } from "@workbench/lib/canvas/plugin-node-context";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
@@ -20,19 +21,37 @@ const submissionClock = new Intl.DateTimeFormat("zh-CN", {
     year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
 });
 
-function SubmissionTime({ value, scale, color }: { value: number; scale: number; color: string }) {
+function formatElapsed(ms: number) {
+    const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    const hours = Math.floor(minutes / 60);
+    if (hours > 0) return `${hours}:${String(minutes % 60).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+    return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function SubmissionTime({ value, scale, color, loading }: { value: number; scale: number; color: string; loading?: boolean }) {
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => {
+        if (!loading) return;
+        setNow(Date.now());
+        const timer = window.setInterval(() => setNow(Date.now()), 1000);
+        return () => window.clearInterval(timer);
+    }, [loading, value]);
     const date = new Date(value);
     if (value <= 0 || !Number.isFinite(date.getTime())) return null;
     const label = submissionClock.format(date);
+    const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+    const elapsed = loading && now >= value ? ` · 已用时 ${formatElapsed(now - value)}` : "";
     return (
         <time
             data-generation-time={value}
             dateTime={date.toISOString()}
-            aria-label={`任务提交时间（本地）${label}`}
+            aria-label={`任务提交时间（本地）${label}${elapsed}`}
             className="pointer-events-none absolute right-2 top-full origin-top-right whitespace-nowrap text-[11px] leading-4 tabular-nums"
-            style={{ color, transform: `scale(${Math.min(1, 1 / scale)})` }}
+            style={{ color, transform: `scale(${Math.min(1, 1 / safeScale)})` }}
         >
-            提交 {label}
+            提交 {label}{elapsed}
         </time>
     );
 }
@@ -166,8 +185,9 @@ export const CanvasNode = React.memo(function CanvasNode({
         (event: MouseEvent) => {
             if (!resizeRef.current.isResizing) return;
 
-            const dx = (event.clientX - resizeRef.current.startX) / scale;
-            const dy = (event.clientY - resizeRef.current.startY) / scale;
+            const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+            const dx = (event.clientX - resizeRef.current.startX) / safeScale;
+            const dy = (event.clientY - resizeRef.current.startY) / safeScale;
             const minWidth = 220;
             const minHeight = 160;
             const startRight = resizeRef.current.startLeft + resizeRef.current.startWidth;
@@ -221,6 +241,12 @@ export const CanvasNode = React.memo(function CanvasNode({
             return;
         }
         onResizeStart(data.id);
+        const rawRatioW = data.metadata?.naturalWidth || data.width;
+        const rawRatioH = data.metadata?.naturalHeight || data.height;
+        const safeRatio =
+            Number.isFinite(rawRatioW) && rawRatioW > 0 && Number.isFinite(rawRatioH) && rawRatioH > 0
+                ? Math.min(Math.max(rawRatioW / rawRatioH, 0.1), 10)
+                : 1;
         resizeRef.current = {
             isResizing: true,
             corner,
@@ -231,7 +257,7 @@ export const CanvasNode = React.memo(function CanvasNode({
             startWidth: data.width,
             startHeight: data.height,
             keepRatio,
-            ratio: (data.metadata?.naturalWidth || data.width) / (data.metadata?.naturalHeight || data.height || 1),
+            ratio: safeRatio,
         };
         window.addEventListener("mousemove", handleResizeMove);
         window.addEventListener("mouseup", handleResizeUp);
@@ -284,6 +310,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                             onChange={(event) => setTitleDraft(event.target.value)}
                             onBlur={finishTitleEditing}
                             onKeyDown={(event) => {
+                                if (isImeComposing(event)) return;
                                 if (event.key === "Enter") finishTitleEditing();
                                 if (event.key === "Escape") {
                                     setTitleDraft(data.title || "");
@@ -379,12 +406,12 @@ export const CanvasNode = React.memo(function CanvasNode({
             {!referenceSelectionState && (definition?.hasSourceHandle ?? true) ? <ConnectionHandleDot side="right" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "source")} /> : null}
 
             {!isGroup && data.metadata?.generationSubmittedAt != null && (
-                <SubmissionTime value={data.metadata.generationSubmittedAt} scale={scale} color={theme.node.muted} />
+                <SubmissionTime value={data.metadata.generationSubmittedAt} scale={scale} color={theme.node.muted} loading={data.metadata?.status === "loading"} />
             )}
 
             {/* Counter-scale the panel so its on-screen size stays constant while the canvas zooms. */}
             {showPanel && !isGroup && renderPanel ? (
-                <div className="absolute left-1/2 top-full z-[70] w-[600px] pt-4" style={{ transform: `translateX(-50%) scale(${1 / scale})`, transformOrigin: "top center" }} data-node-panel={data.id}>
+                <div className="absolute left-1/2 top-full z-[70] w-[600px] pt-4" style={{ transform: `translateX(-50%) scale(${1 / (Number.isFinite(scale) && scale > 0 ? scale : 1)})`, transformOrigin: "top center" }} data-node-panel={data.id}>
                     {renderPanel(data)}
                 </div>
             ) : null}

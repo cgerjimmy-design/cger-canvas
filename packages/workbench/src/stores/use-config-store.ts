@@ -167,6 +167,28 @@ export function getModelConfigIssue(config: AiConfig, value: string, scripts: Ca
     return { message: ({ "modelRequired": "尚未选择模型，请关闭设置，在生成面板选择模型后重新发送。", "groupUnavailable": `模型「${name}」原来使用的渠道或分组已不存在，请在生成面板重新选择。`, "modelUnavailable": `当前分组无法确定模型「${name}」，请添加该模型，或在生成面板重新选择对应分组的模型。`, "baseUrlRequired": `渠道「${channel?.name}」未填写服务地址，请编辑该渠道并填写服务地址。`, "apiKeyRequired": `分组「${group?.name}」未填写密钥，请编辑该分组并填写 API Key。`, "scriptRequired": `模型「${name}」尚未选择调用方式，请在渠道设置中选择。`, "scriptUnavailable": `模型「${name}」所选调用方式已被删除或不可用，请在渠道设置中重新选择。`, "scriptCapabilityMismatch": `模型「${name}」所选调用方式与模型用途不匹配，请在渠道设置中重新选择。`, "scriptEmpty": `模型「${name}」所选调用方式没有内容，请重新选择或补全调用脚本。` } as Record<string, string>)[reason], channelId: channel?.id, groupId: group?.id };
 }
 
+const memoryConfigStorage = new Map<string, string>();
+const safeConfigStorage = {
+    getItem: (name: string) =>
+        typeof localStorage !== "undefined" && localStorage && typeof localStorage.getItem === "function"
+            ? localStorage.getItem(name)
+            : (memoryConfigStorage.get(name) ?? null),
+    setItem: (name: string, value: string) => {
+        if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.setItem === "function") {
+            localStorage.setItem(name, value);
+        } else {
+            memoryConfigStorage.set(name, value);
+        }
+    },
+    removeItem: (name: string) => {
+        if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.removeItem === "function") {
+            localStorage.removeItem(name);
+        } else {
+            memoryConfigStorage.delete(name);
+        }
+    },
+};
+
 export const useConfigStore = create<ConfigStore>()(persist(
     (set) => ({
         config: defaultConfig,
@@ -183,7 +205,7 @@ export const useConfigStore = create<ConfigStore>()(persist(
     }),
     {
         name: CONFIG_STORE_KEY,
-        storage: createJSONStorage(() => localStorage),
+        storage: createJSONStorage(() => safeConfigStorage),
         version: 3,
         partialize: (state) => ({ config: { ...state.config, channels: [], models: [], apiKey: "", baseUrl: "" } }),
         merge: (persisted, current) => ({ ...current, config: { ...defaultConfig, ...(persisted as Pick<ConfigStore, "config"> | undefined)?.config, channels: [], models: [] } }),

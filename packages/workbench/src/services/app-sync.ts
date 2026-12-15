@@ -196,7 +196,7 @@ function generations(kind: "image" | "video" | "audio", signal: AbortSignal): Do
 
 async function syncDomain<T extends { id: string }>(entry: SyncEntry, domain: Domain<T>, transport: SyncTransport, signal: AbortSignal, progress?: AppSyncProgress) {
     const wireId = entry.id.slice("builtin:".length);
-    const root = wireId;
+    const root = wireId.replace(/\\+/g, "/").replace(/^\/+|\/+$/g, "");
     const hasDeletions = domain.field === "projects";
     const conditionalRecords = domain.field === "works" || domain.field === "threads";
     const same = domain.same ?? ((a: T, b: T) => JSON.stringify(a) === JSON.stringify(b));

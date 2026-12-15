@@ -3,6 +3,17 @@ import {join, resolve, relative, sep} from "node:path";
 import {createHash} from "node:crypto";
 const cache=resolve(process.env.CGER_RUNTIME_DIR || "dist/runtime");
 const target=process.argv[2];
+const sleepBuf=new Int32Array(new SharedArrayBuffer(4));
+function renameSyncWithRetry(from,to){
+ const delays=[15,30,60,100,140,160];
+ for(let i=0;;i++){
+  try{renameSync(from,to);return;}
+  catch(err){
+   if(!["EPERM","EACCES","EBUSY"].includes(err?.code)||i>=delays.length)throw err;
+   try{Atomics.wait(sleepBuf,0,0,delays[i]);}catch{}
+  }
+ }
+}
 const sqlite={
  "win32-x64":"e75b8c024a85179d8e0e51203a8b8867916e9a51327ce3953db5f8483cc9a91e",
  "darwin-x64":"682f2d9850acd02e6209a2c1c5f7db19ec8c51ecc761b71a5501df56557c2f11",
@@ -55,7 +66,7 @@ if(target==="win"){
  const root=resolve("dist/native-win");
  if(existsSync(root))rmSync(root,{force:true,recursive:true});
  copy(join(cache,"electron"),root);
- renameSync(join(root,"electron.exe"),join(root,"CGER-Canvas.exe"));
+ renameSyncWithRetry(join(root,"electron.exe"),join(root,"CGER-Canvas.exe"));
  const app=join(root,"resources","app");
  rmSync(join(root,"resources","default_app.asar"),{force:true});
  copy("apps/web/windows",app);

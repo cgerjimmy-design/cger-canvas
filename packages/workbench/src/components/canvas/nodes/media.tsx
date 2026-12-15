@@ -9,6 +9,7 @@ import { CanvasNodeType } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
 import { MediaPlayer } from "@workbench/components/media-player";
 import { hasNodeMedia } from "@workbench/lib/media-source";
+import { hostActions } from "@workbench/lib/canvas/host-actions";
 import { readNodeResource } from "@workbench/lib/canvas/node-registry";
 
 export function MediaContent({ ctx }: CanvasNodeContentProps) {
@@ -23,19 +24,39 @@ export function MediaContent({ ctx }: CanvasNodeContentProps) {
             {progress?.label.startsWith("待核对") && node.metadata.webVideoTask?.id.startsWith("job_") && (
                 <span className="select-text break-all px-3 font-mono text-[11px]" onMouseDown={e => e.stopPropagation()}>{node.metadata.webVideoTask.id}</span>
             )}
-            {progress?.refresh !== undefined && (
+            {progress?.refresh !== undefined ? (
                 <button
                     type="button"
+                    data-canvas-no-zoom
                     className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10"
                     style={{ color: theme.node.text }}
                     title="只查询当前任务，不重新生成"
                     disabled={!progress.refresh}
                     onMouseDown={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
                     onClick={(event) => { event.stopPropagation(); progress.refresh?.(); }}
                 >
                     <RefreshCw className={progress.refresh ? "size-3.5" : "size-3.5 animate-spin"} />立即查询
                 </button>
-            )}
+            ) : Boolean(node.metadata.tasks?.length || node.metadata.webVideoTask) ? (
+                <button
+                    type="button"
+                    data-canvas-no-zoom
+                    className="inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs hover:bg-black/5 dark:hover:bg-white/10"
+                    style={{ borderColor: theme.toolbar.border, color: theme.node.text }}
+                    title="主动拉取原任务最新状态并同步回显，不会重新下单扣费"
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        void hostActions.canvasSyncTasks({ nodeId: node.id }).catch((err) => {
+                            if (!ctx.scope.signal.aborted) toast.error(getPluginErrorMessage(err), workbenchMessageOptions.error);
+                        });
+                    }}
+                >
+                    <RefreshCw className="size-3.5" />同步状态
+                </button>
+            ) : null}
         </div>
     );
     const paused = node.metadata?.webVideoTask?.paused && !hasNodeMedia(node);

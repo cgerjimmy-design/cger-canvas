@@ -5,7 +5,7 @@ import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-executi
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 
-type RequestOptions = { cgerQuery?: boolean; onResponse?: (data: unknown) => void; signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void };
+type RequestOptions = { cgerQuery?: boolean; statusQuery?: boolean; onResponse?: (data: unknown) => void; signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void };
 
 export type PluginHttpOptions = {
     headers?: Record<string, string>;
@@ -23,6 +23,7 @@ export type PluginPollOptions = { intervalMs?: number; timeoutMs?: number };
 
 export type ScriptArgs = {
     cgerQuery?: boolean;
+    statusQuery?: boolean;
     onResponse?: (data: unknown) => void;
     capability: ModelCapability;
     script: string;
@@ -62,7 +63,7 @@ function pluginHeaders(extra?: Record<string, string>, hasJsonBody = false): Rec
     return { ...headers, ...extra };
 }
 
-const secretName = /authorization|api-key|apikey|token|secret|^key$/i;
+const secretName = /authorization|api[-_]?key|access[-_]?key|token|secret|password|passwd|signature|credential|^key$/i;
 
 function kilobytes(bytes: number) {
     return `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -93,6 +94,7 @@ function traceValue(value: unknown): unknown {
 }
 
 function traceUrl(url: string) {
+    if (!URL.canParse(url)) return url.replace(/([?&](?:key|api_key|apikey|token|secret|password|signature)=)[^&\s]+/gi, "$1***");
     const parsed = new URL(url);
     for (const name of [...parsed.searchParams.keys()]) if (secretName.test(name)) parsed.searchParams.set(name, "***");
     return parsed.toString();
@@ -103,6 +105,7 @@ function traceHeaders(headers: unknown) {
 }
 
 // Speech endpoints use arraybuffer for sound, but may return a JSON error envelope instead.
+// JSON endpoints may receive HTML/text gateway errors (even with HTTP 200) when upstream proxies jitter.
 async function requestModel(request: AxiosRequestConfig) {
     const decode = (response: AxiosResponse) => {
         if (request.responseType !== "arraybuffer" || !/json|^text\/plain/i.test(String(response.headers?.["content-type"]))) return;
@@ -121,6 +124,22 @@ async function requestModel(request: AxiosRequestConfig) {
     decode(response);
     if (request.responseType === "arraybuffer" && (response.data?.error || response.data?.status === "failed" || response.data?.success === false)) {
         throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
+    }
+    const expectsJson = (request.responseType ?? "json") === "json";
+    if (expectsJson && response.status !== 204) {
+        if (typeof response.data === "string") {
+            const trimmed = response.data.trim();
+            if (!trimmed || trimmed.startsWith("<")) {
+                throw new ModelExecutionError("MODEL_BAD_GATEWAY");
+            }
+            try {
+                response.data = JSON.parse(trimmed);
+            } catch {
+                throw new ModelExecutionError("MODEL_BAD_GATEWAY");
+            }
+        } else if (response.data === null || response.data === undefined) {
+            throw new ModelExecutionError("MODEL_BAD_GATEWAY");
+        }
     }
     return response;
 }
@@ -145,14 +164,32 @@ function pluginUrl(config: ModelExecutionConfig, path: string, host: ScriptHost)
     return host.mapUrl(buildModelApiUrl(config.baseUrl, path.startsWith("/") ? path : `/${path}`));
 }
 
+function mapStatusQueryError(error: unknown, options?: RequestOptions): never {
+    options?.signal?.throwIfAborted();
+    if (error instanceof ModelExecutionError) throw error;
+    if (axios.isAxiosError(error) && error.response?.data?.status !== "failed" && error.response?.data?.error?.code !== "invalid_api_key") {
+        const status = error.response?.status;
+        if (status && [502, 520, 521, 522, 523].includes(status))
+            throw new ModelExecutionError(options?.cgerQuery ? "MODEL_BUSY" : "MODEL_BAD_GATEWAY");
+        if (status && [408, 504, 524].includes(status))
+            throw new ModelExecutionError(options?.cgerQuery ? "MODEL_BUSY" : "MODEL_TIMEOUT");
+        if (status && [429, 500, 503].includes(status))
+            throw new ModelExecutionError("MODEL_BUSY");
+        if (!status && ["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT", "ECONNRESET", "EPIPE", "ENOTFOUND", "EAI_AGAIN", "ERR_BAD_RESPONSE"].includes(error.code ?? ""))
+            throw new ModelExecutionError("MODEL_NETWORK");
+    }
+    throw error;
+}
+
 function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, options?: RequestOptions): PluginHttp {
     const run = async (method: "get" | "post", path: string, body: unknown, opts?: PluginHttpOptions) => {
         const isForm = typeof FormData !== "undefined" && body instanceof FormData;
         // Saved video scripts also pass through here. Never time out or replay a submission.
-        const check = options?.cgerQuery && method === "get";
+        const check = Boolean(options?.cgerQuery || options?.statusQuery) && method === "get";
+        const isBinaryDownload = opts?.responseType === "blob" || opts?.responseType === "arraybuffer";
         const response = await traceRequest({
             method,
-            timeout: check ? 20_000 : undefined,
+            timeout: check ? (isBinaryDownload ? 120_000 : 20_000) : undefined,
             url: pluginUrl(config, path, host),
             data: method === "post" ? body : undefined,
             params: opts?.params,
@@ -160,14 +197,8 @@ function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, option
             responseType: opts?.responseType === "blob" ? "arraybuffer" : opts?.responseType || "json",
             signal: options?.signal,
         }, options?.onUpstream).catch((error: unknown) => {
+            if (check) return mapStatusQueryError(error, options);
             options?.signal?.throwIfAborted();
-            if (check && axios.isAxiosError(error) && error.response?.data?.status !== "failed") {
-                const status = error.response?.status;
-                if (status && [408, 429, 500, 502, 503, 504].includes(status) && error.response?.data?.error?.code !== "invalid_api_key")
-                    throw new ModelExecutionError("MODEL_BUSY");
-                if (!status && ["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT", "ECONNRESET"].includes(error.code ?? ""))
-                    throw new ModelExecutionError("MODEL_NETWORK");
-            }
             throw error;
         });
         options?.onResponse?.(response.data);
@@ -184,8 +215,21 @@ function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, option
 /** Raw request with no automatic auth header — the script controls method, url, headers, body entirely. */
 function createPluginRequest(config: ModelExecutionConfig, host: ScriptHost, options?: RequestOptions) {
     return async (requestConfig: AxiosRequestConfig & { url: string }) => {
+        const method = (requestConfig.method || "get").toLowerCase();
+        const check = Boolean(options?.cgerQuery || options?.statusQuery) && method === "get";
+        const isBinaryDownload = requestConfig.responseType === "blob" || requestConfig.responseType === "arraybuffer";
         const url = /^https?:/i.test(requestConfig.url) ? requestConfig.url : config.baseUrl.replace(/\/+$/, "") + "/" + requestConfig.url.replace(/^\//, "");
-        const response = await traceRequest({ ...requestConfig, responseType: requestConfig.responseType === "blob" ? "arraybuffer" : requestConfig.responseType, url: host.mapUrl(url), signal: options?.signal }, options?.onUpstream);
+        const response = await traceRequest({
+            ...requestConfig,
+            timeout: requestConfig.timeout ?? (check ? (isBinaryDownload ? 120_000 : 20_000) : undefined),
+            responseType: requestConfig.responseType === "blob" ? "arraybuffer" : requestConfig.responseType,
+            url: host.mapUrl(url),
+            signal: options?.signal,
+        }, options?.onUpstream).catch((error: unknown) => {
+            if (check) return mapStatusQueryError(error, options);
+            options?.signal?.throwIfAborted();
+            throw error;
+        });
         options?.onResponse?.(response.data);
         if (response.data?.error) throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
         return requestConfig.responseType === "blob" && !(response.data instanceof Blob) ? new Blob([response.data], { type: response.headers["content-type"] as string }) : response.data;
@@ -206,7 +250,10 @@ async function streamModelEvents(config: ModelExecutionConfig, host: ScriptHost,
         throw error;
     }
     if (!response.ok) {
-        const data = response.headers.get("content-type")?.includes("json") ? await response.json() : undefined;
+        const contentType = response.headers.get("content-type") ?? "";
+        const data = contentType.includes("json")
+            ? await response.json().catch(() => undefined)
+            : (await response.text().catch(() => "")).slice(0, 2000) || undefined;
         onUpstream?.({ ...entry, status: response.status, response: traceValue(data) });
         throw new Error("Stream request failed", { cause: { status: response.status, data } });
     }
@@ -234,7 +281,7 @@ async function streamModelEvents(config: ModelExecutionConfig, host: ScriptHost,
         parser.feed(decoder.decode());
         parser.reset({ consume: true });
     } finally {
-        await reader.cancel();
+        await reader.cancel().catch(() => undefined);
         reader.releaseLock();
     }
 }
@@ -288,8 +335,8 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
         taskId: args.taskId,
         signal,
         utils: {
-            http: createPluginHttp(config, host, { signal, cgerQuery: args.cgerQuery, onUpstream: args.onUpstream, onResponse: args.onResponse }),
-            request: createPluginRequest(config, host, { signal, onUpstream: args.onUpstream, onResponse: args.onResponse }),
+            http: createPluginHttp(config, host, { signal, cgerQuery: args.cgerQuery, statusQuery: args.statusQuery, onUpstream: args.onUpstream, onResponse: args.onResponse }),
+            request: createPluginRequest(config, host, { signal, cgerQuery: args.cgerQuery, statusQuery: args.statusQuery, onUpstream: args.onUpstream, onResponse: args.onResponse }),
             stream: (options: ScriptStreamOptions, onEvent: (event: Record<string, unknown>) => void) => streamModelEvents(config, host, options, onEvent, { signal, onUpstream: args.onUpstream }),
             onDelta: args.onDelta,
             runTextAgent: host.runTextAgent,
@@ -314,6 +361,24 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
     });
 }
 
+const mediaFallbackUrls = new Map<string, string>();
+const MAX_MEDIA_FALLBACK_CACHE = 512;
+
+function rememberMediaFallback(primaryUrl: string, fallbackUrl: unknown) {
+    if (typeof fallbackUrl !== "string" || !fallbackUrl || fallbackUrl === primaryUrl) return;
+    if (mediaFallbackUrls.has(primaryUrl)) mediaFallbackUrls.delete(primaryUrl);
+    mediaFallbackUrls.set(primaryUrl, fallbackUrl);
+    if (mediaFallbackUrls.size > MAX_MEDIA_FALLBACK_CACHE) {
+        const oldest = mediaFallbackUrls.keys().next().value;
+        if (oldest !== undefined) mediaFallbackUrls.delete(oldest);
+    }
+}
+
+/** 读取图片脚本返回项附带的 VPS 兜底代理链接（不改变 normalizePluginImages 的 string[] 返回契约）。 */
+export function getMediaFallbackUrl(primaryUrl: string): string | undefined {
+    return mediaFallbackUrls.get(primaryUrl);
+}
+
 /** Normalize whatever an image script returns into the app's generated-image shape. */
 export function normalizePluginImages(result: unknown): string[] {
     const items = Array.isArray(result) ? result : [result];
@@ -323,7 +388,10 @@ export function normalizePluginImages(result: unknown): string[] {
             if (item && typeof item === "object") {
                 const record = item as Record<string, unknown>;
                 if (typeof record.dataUrl === "string") return record.dataUrl;
-                if (typeof record.url === "string") return record.url;
+                if (typeof record.url === "string") {
+                    rememberMediaFallback(record.url, record.fallback_url ?? record.fallbackUrl);
+                    return record.url;
+                }
                 if (typeof record.b64_json === "string") return `data:image/png;base64,${record.b64_json}`;
             }
             return "";

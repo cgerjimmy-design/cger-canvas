@@ -1,28 +1,136 @@
-import type { Express } from "express";
+import type { Express, Response } from "express";
+import type { WebSocket } from "ws";
 import { z } from "zod";
 import { createParser } from "eventsource-parser";
 import { fetchChannelModels } from "@infinite-canvas/model-runtime/channels";
 import { buildModelApiUrl } from "@infinite-canvas/model-runtime/script";
 import { channelsSchema, type ModelChannel } from "@infinite-canvas/shared/channels";
-import { taskSubmissionSchema, localModelRequestSchema, modelErrorMessages, ModelExecutionError } from "@infinite-canvas/shared/model-http";
+import { taskSubmissionSchema, localModelRequestSchema, modelErrorMessages, ModelExecutionError, type ModelTask } from "@infinite-canvas/shared/model-http";
 import { StorageError } from "@infinite-canvas/shared/storage-data";
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import { findChannelGroup, publicChannels, saveChannels } from "../models/channels.js";
 import { executeModel } from "../models/execute.js";
 import type { FsStorage } from "../storage/fs-storage.js";
-import { ModelTasks, modelErrorInfo } from "../models/tasks.js";
+import { matchesTaskProject, ModelTasks, modelErrorInfo } from "../models/tasks.js";
 
-import { appendFile } from "node:fs/promises";
+import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { requestSignal } from "./request-signal.js";
 
-/** 模型失败的完整诊断只写私有日志；页面只收到错误码与模型服务返回的错误说明。 */
-async function logModelFailure(storage: FsStorage, line: string) {
-    try { await appendFile(path.join(storage.directory, "private", "model-diagnostics.log"), `${new Date().toISOString()} ${line.slice(0, 1000)}\n`, "utf8"); }
-    catch { /* 诊断日志失败不影响请求 */ }
+function sanitizeDiagnosticLine(line: string) {
+    return line
+        .replace(/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [REDACTED]")
+        .replace(/\b(?:sk-|AIza|AKIA|eyJ)[A-Za-z0-9._-]+/g, "[REDACTED]")
+        .replace(/([?&](?:key|api_key|apikey|token|access_token|secret|password|X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|Signature|q-signature)=)[^&\s]+/gi, "$1[REDACTED]")
+        .replace(/[\r\n]+/g, " ")
+        .slice(0, 1000);
 }
 
-export function mountModels(app: Express, storage: FsStorage, tasks: ModelTasks) {
+/** 模型失败的完整诊断只写私有日志（自动脱敏密钥与签名参数）；页面只收到错误码与模型服务返回的错误说明。 */
+async function logModelFailure(storage: FsStorage, line: string) {
+    try {
+        const privateDir = path.join(storage.directory, "private");
+        await mkdir(privateDir, { recursive: true, mode: 0o700 });
+        await appendFile(path.join(privateDir, "model-diagnostics.log"), `${new Date().toISOString()} ${sanitizeDiagnosticLine(line)}\n`, { encoding: "utf8", mode: 0o600 });
+    } catch { /* 诊断日志失败不影响请求 */ }
+}
+
+const LONG_POLL_CYCLE_MS = 25_000;
+const SSE_HEARTBEAT_MS = 15_000;
+const taskStatusSchema = z.enum(["running", "completed", "failed", "interrupted", "cancelled", "paused"]);
+const batchTaskQuerySchema = z.object({
+    taskIds: z.array(z.string().min(1)).max(500).optional(),
+    projectId: z.string().min(1).optional(),
+    status: z.array(taskStatusSchema).optional(),
+}).strict();
+
+function openSseStream(res: Response, signal: AbortSignal, heartbeatMs = SSE_HEARTBEAT_MS) {
+    res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-store, no-transform",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+    });
+    res.flushHeaders();
+    res.socket?.setNoDelay(true);
+    res.socket?.setKeepAlive(true, 15_000);
+    const timer = setInterval(() => {
+        if (!signal.aborted && !res.writableEnded && !res.destroyed) {
+            res.write(": keepalive\n\n");
+        }
+    }, heartbeatMs);
+    timer.unref?.();
+    return () => clearInterval(timer);
+}
+
+/** 连接建立瞬间先订阅再拉快照推流，确保重连期间任何任务完成事件零丢失。 */
+export function watchModelTasks(socket: WebSocket, tasks: ModelTasks, projectId?: string) {
+    let initialized = false;
+    const buffered: ModelTask[] = [];
+    const send = (payload: unknown) => {
+        if (socket.readyState === socket.OPEN) {
+            try { socket.send(JSON.stringify(payload)); } catch { /* ignore */ }
+        }
+    };
+    const unsubscribe = tasks.subscribe((task) => {
+        if (!matchesTaskProject(task, projectId)) return;
+        if (!initialized) {
+            buffered.push(task);
+            return;
+        }
+        send({ type: "task", data: task });
+    });
+    socket.on("close", unsubscribe);
+    socket.on("error", unsubscribe);
+
+    void tasks.list({ projectId }).then((initial) => {
+        if (socket.readyState !== socket.OPEN) return;
+        const revisions = new Map(initial.map((item) => [item.taskId, item.revision]));
+        send({ type: "snapshot", data: { tasks: initial, serverTime: Date.now() } });
+        initialized = true;
+        for (const item of buffered.splice(0)) {
+            if (revisions.get(item.taskId) === item.revision) continue;
+            revisions.set(item.taskId, item.revision);
+            send({ type: "task", data: item });
+        }
+    }).catch(() => {
+        unsubscribe();
+        try { socket.close(1011); } catch { /* ignore */ }
+    });
+}
+
+export type MountModelsOptions = {
+    longPollCycleMs?: number;
+    sseHeartbeatMs?: number;
+};
+
+export function mountModels(app: Express, storage: FsStorage, tasks: ModelTasks, options?: MountModelsOptions) {
+    const longPollCycleMs = options?.longPollCycleMs ?? LONG_POLL_CYCLE_MS;
+    const sseHeartbeatMs = options?.sseHeartbeatMs ?? SSE_HEARTBEAT_MS;
+    app.get("/api/models/tasks", async (req, res) => {
+        const idsParam = typeof req.query.ids === "string" && req.query.ids.trim()
+            ? req.query.ids.split(",").map((id) => id.trim()).filter(Boolean)
+            : undefined;
+        const projectId = typeof req.query.projectId === "string" && req.query.projectId.trim() ? req.query.projectId.trim() : undefined;
+        const statusRaw = typeof req.query.status === "string" && req.query.status.trim()
+            ? req.query.status.split(",").map((s) => s.trim()).filter(Boolean)
+            : undefined;
+        let statuses: ModelTask["status"][] | undefined;
+        if (statusRaw) {
+            const parsed = z.array(taskStatusSchema).safeParse(statusRaw);
+            if (!parsed.success) return void res.status(400).json({ error: { code: "MODEL_CONFIG_MISSING" } });
+            statuses = parsed.data;
+        }
+        res.json({ tasks: await tasks.list({ taskIds: idsParam, projectId, statuses }), serverTime: Date.now() });
+    });
+    app.post("/api/models/tasks/query", async (req, res) => {
+        const input = batchTaskQuerySchema.safeParse(req.body ?? {});
+        if (!input.success) return void res.status(400).json({ error: { code: "MODEL_CONFIG_MISSING" } });
+        res.json({
+            tasks: await tasks.list({ taskIds: input.data.taskIds, projectId: input.data.projectId, statuses: input.data.status }),
+            serverTime: Date.now(),
+        });
+    });
     app.post("/api/models/task", async (req, res) => {
         const input = taskSubmissionSchema.safeParse(req.body);
         if (!input.success) return void res.status(400).json({ error: { code: "MODEL_CONFIG_MISSING" } });
@@ -33,12 +141,39 @@ export function mountModels(app: Express, storage: FsStorage, tasks: ModelTasks)
         }
     });
     app.post("/api/models/task/changes", async (req, res) => {
-        const input = z.array(z.object({ taskId: z.string(), revision: z.string() })).nonempty().safeParse(req.body);
+        const input = z.array(z.object({
+            taskId: z.string(),
+            revision: z.string(),
+            target: taskSubmissionSchema.shape.target,
+        })).nonempty().safeParse(req.body);
         if (!input.success) return void res.status(400).json({ error: { code: "MODEL_CONFIG_MISSING" } });
         const controller = new AbortController();
         const signal = AbortSignal.any([requestSignal(res), controller.signal]);
         try {
-            res.json(await Promise.race(input.data.map(({ taskId, revision }) => tasks.read(taskId, revision, signal))));
+            // 最多挂起 25 秒即优雅返回当前快照供客户端刷新轮询；单个缺失任务单独返回 MODEL_TASK_MISSING 快照，绝不拖垮同批其余在途任务
+            const changed = await Promise.race(input.data.map(async ({ taskId, revision, target }, index): Promise<ModelTask> => {
+                try {
+                    return await tasks.read(taskId, revision, signal, index === 0 ? longPollCycleMs : undefined);
+                } catch (error) {
+                    if (!signal.aborted && error instanceof ModelExecutionError && error.code === "MODEL_TASK_MISSING") {
+                        const now = Date.now();
+                        return {
+                            taskId,
+                            action: "video",
+                            status: "failed",
+                            code: "MODEL_TASK_MISSING",
+                            message: modelErrorMessages.MODEL_TASK_MISSING,
+                            revision: `${revision}:missing`,
+                            createdAt: now,
+                            updatedAt: now,
+                            model: "",
+                            ...(target ? { target } : {}),
+                        };
+                    }
+                    throw error;
+                }
+            }));
+            res.json(changed);
         } catch (error) {
             if (!signal.aborted) res.status(503).json({ error: modelErrorInfo(error) });
         } finally {
@@ -47,7 +182,8 @@ export function mountModels(app: Express, storage: FsStorage, tasks: ModelTasks)
     });
     app.get("/api/models/task/:taskId", async (req, res) => {
         const signal = requestSignal(res);
-        try { res.json(await tasks.read(req.params.taskId, typeof req.query.after === "string" ? req.query.after : undefined, signal)); }
+        const after = typeof req.query.after === "string" ? req.query.after : undefined;
+        try { res.json(await tasks.read(req.params.taskId, after, signal, after !== undefined ? longPollCycleMs : undefined)); }
         catch (error) {
             if (signal.aborted) return;
             const info = modelErrorInfo(error);
@@ -89,9 +225,8 @@ export function mountModels(app: Express, storage: FsStorage, tasks: ModelTasks)
         const input = localModelRequestSchema.safeParse(req.body);
         if (!input.success || input.data.action === "video" || input.data.action === "video-query") return void res.status(400).json({ error: { code: "MODEL_CONFIG_MISSING" } });
         const signal = requestSignal(res);
-        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
-        res.flushHeaders();
-        const send = (event: unknown) => { if (!signal.aborted) res.write(`data: ${JSON.stringify(event)}\n\n`); };
+        const stopHeartbeat = openSseStream(res, signal, sseHeartbeatMs);
+        const send = (event: unknown) => { if (!signal.aborted && !res.writableEnded) res.write(`data: ${JSON.stringify(event)}\n\n`); };
         const upstream: ModelCallUpstream[] = [];
         const sendUpstream = () => { if (upstream.length) send({ type: "upstream", upstream }); };
         try {
@@ -101,12 +236,13 @@ export function mountModels(app: Express, storage: FsStorage, tasks: ModelTasks)
         } catch (error) {
             if (!signal.aborted) {
                 sendUpstream();
-                const detail = error instanceof Error ? error.message : String(error);
+                const detail = sanitizeDiagnosticLine(error instanceof Error ? error.message : String(error));
                 console.error("[models] execute failed", input.data.action, input.data.call.model, detail);
                 await logModelFailure(storage, `${input.data.action} ${input.data.call.model} ${detail}`);
                 send({ type: "error", ...modelErrorInfo(error) });
             }
         } finally {
+            stopHeartbeat();
             res.end();
         }
     });
@@ -133,8 +269,7 @@ export function mountModels(app: Express, storage: FsStorage, tasks: ModelTasks)
                 const data = await response.json();
                 return void res.json(data);
             }
-            res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
-            res.flushHeaders();
+            const stopHeartbeat = openSseStream(res, signal, sseHeartbeatMs);
             const parser = createParser({ onEvent: (event) => {
                 if (event.data === "[DONE]") { res.write("data: [DONE]\n\n"); return; }
                 const data = JSON.parse(event.data);
@@ -150,11 +285,15 @@ export function mountModels(app: Express, storage: FsStorage, tasks: ModelTasks)
                 }
                 parser.feed(decoder.decode());
                 parser.reset({ consume: true });
-            } finally { await reader.cancel(); reader.releaseLock(); }
+            } finally {
+                stopHeartbeat();
+                await reader.cancel().catch(() => undefined);
+                reader.releaseLock();
+            }
             res.end();
         } catch (error) {
             if (signal.aborted) return;
-            const detail = error instanceof Error ? `${error.message} ${String((error.cause as { code?: string } | undefined)?.code ?? "")}` : String(error);
+            const detail = sanitizeDiagnosticLine(error instanceof Error ? `${error.message} ${String((error.cause as { code?: string } | undefined)?.code ?? "")}` : String(error));
             console.error("[models] agent failed", protocol, model, detail);
             await logModelFailure(storage, `agent ${protocol} ${model} ${detail}`);
             modelErrorInfo(error);

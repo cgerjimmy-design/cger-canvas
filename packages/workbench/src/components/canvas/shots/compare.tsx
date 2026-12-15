@@ -15,8 +15,8 @@ type Props = {
     version: (id: string) => void;
     picked: string[];
 };
-function useSource(item: Media) {
-    const [source, setSource] = useState<{ id: string; url?: string; failed?: boolean }>();
+function useSource(item: Media, attempt: number) {
+    const [source, setSource] = useState<{ id: string; attempt: number; url?: string; failed?: boolean }>();
     const id = item.storageKey || item.url || "";
     useEffect(() => {
         let local = "";
@@ -26,22 +26,23 @@ function useSource(item: Media) {
             .then((blob) => {
                 if (controller.signal.aborted) return;
                 local = URL.createObjectURL(blob);
-                setSource({ id, url: local });
+                setSource({ id, attempt, url: local });
             })
             .catch(() => {
-                if (!controller.signal.aborted) setSource({ id, failed: true });
+                if (!controller.signal.aborted) setSource({ id, attempt, failed: true });
             });
         return () => {
             controller.abort();
             if (local) URL.revokeObjectURL(local);
         };
-    }, [id, item.kind, item.storageKey, item.url]);
-    return source?.id === id ? source : undefined;
+    }, [attempt, id, item.kind, item.storageKey, item.url]);
+    return source?.id === id && source.attempt === attempt ? source : undefined;
 }
 
 function Viewer({ pair }: { pair: Pair }) {
-    const a = useSource(pair[0]),
-        b = useSource(pair[1]);
+    const [attempt, setAttempt] = useState(0);
+    const a = useSource(pair[0], attempt),
+        b = useSource(pair[1], attempt);
     const isVideo = pair[0].kind === "video";
     const [split, setSplit] = useState(!isVideo);
     const [percent, slide] = useState(50);
@@ -105,10 +106,30 @@ function Viewer({ pair }: { pair: Pair }) {
         raf = requestAnimationFrame(sync);
         return () => cancelAnimationFrame(raf);
     }, [playing, length]);
+    useEffect(
+        () => () => {
+            for (const el of [left.current, right.current]) {
+                if (!el) continue;
+                el.pause();
+                el.removeAttribute("src");
+                el.load();
+            }
+        },
+        [],
+    );
     if (problem || a?.failed || b?.failed)
         return (
             <div role="alert" className="sb-empty">
-                {problem || "无法读取原素材，请检查本地文件或远程链接。"}
+                <p>{problem || "无法读取原素材，请检查本地文件或远程链接。"}</p>
+                <button
+                    type="button"
+                    onClick={() => {
+                        fail("");
+                        setAttempt((n) => n + 1);
+                    }}
+                >
+                    重新加载
+                </button>
             </div>
         );
     if (!a?.url || !b?.url) return <div className="sb-empty">正在载入两份原素材…</div>;

@@ -8,6 +8,7 @@ import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
 import { TooltipProvider } from "@infinite-canvas/plugin-sdk/ui/tooltip";
 import { getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
 import { hostActions } from "@workbench/lib/canvas/host-actions";
+import { isEditableEventTarget, isImeComposing } from "@workbench/lib/keyboard-event";
 import type { ImageNodeEditorProps } from "@workbench/components/canvas/use-image-node-edits";
 import { useImageEditorViewport } from "@workbench/components/canvas/use-image-editor-viewport";
 import { ImageEditorAction } from "./image-editor-action";
@@ -128,8 +129,7 @@ export function CanvasNodeSplitDialog({ nodeId, scope, dataUrl, image, loadingPr
     useEffect(() => {
         if (!open) return;
         const handleKeyDown = (event: KeyboardEvent) => {
-            const target = event.target instanceof Element ? event.target : null;
-            if (target?.closest("input,textarea,[contenteditable='true']")) return;
+            if (isImeComposing(event) || isEditableEventTarget(event)) return;
             const key = event.key.toLowerCase();
             const isUndo = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && key === "z";
             const isRedo = (event.metaKey || event.ctrlKey) && !event.altKey && ((event.shiftKey && key === "z") || (!event.shiftKey && key === "y"));

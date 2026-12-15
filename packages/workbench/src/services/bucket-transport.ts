@@ -8,8 +8,9 @@ export const viewerAddress = viewerOrigin + "/cger-canvas/";
 const vendor = /^[a-z0-9-]+\.(?:cos\.[a-z0-9-]+\.myqcloud\.com|oss-[a-z0-9-]+\.aliyuncs\.com)$/;
 
 export function directBucket(url: string) {
-    const target = new URL(url, location.href);
-    return desktopBucket && vendor.test(target.hostname) && target.protocol === "https:" && !target.port && !target.hash;
+    if (!desktopBucket) return false;
+    const target = new URL(url, typeof location !== "undefined" ? location.href : "https://localhost");
+    return vendor.test(target.hostname) && target.protocol === "https:" && !target.port && !target.hash;
 }
 
 export async function probeViewer(origin: string, signal: AbortSignal) {

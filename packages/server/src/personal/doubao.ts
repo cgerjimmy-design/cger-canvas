@@ -1,16 +1,18 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { renameSyncWithWin32Retry } from "../utils/win32.js";
 import { atomic, channel, directory } from "./install.js";
 
 // Do not use the client-supplied MCP name as an identity or share the queue with other MCP hosts.
 export function isDoubao() {
     try {
         if (process.platform === "win32") {
-            const ps = join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+            const systemRoot = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
+            const ps = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
             // Require a trusted, signed Doubao process in the connector's ancestry. No command lines or messages.
             const verify = [
                 "$ErrorActionPreference='Stop'",
@@ -104,7 +106,7 @@ export function connectDoubao(sampling: boolean) {
                     if (task.instance !== instance || name !== "ask-" + task.id || task.expires <= Date.now() || !alive(task.pid))
                         continue;
                     signal.throwIfAborted();
-                    renameSync(input, pending(task.id));
+                    renameSyncWithWin32Retry(input, pending(task.id));
                     current = { id: task.id, pid: task.pid };
                     return { id: task.id, text: task.text };
                 }

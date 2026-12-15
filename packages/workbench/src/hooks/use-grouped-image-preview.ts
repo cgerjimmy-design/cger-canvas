@@ -12,7 +12,7 @@ export type GroupedPreviewSource = {
     read?: (signal: AbortSignal) => Promise<Blob>;
 };
 
-type GroupedPreviewItem = { id: string; alt: string; src?: string };
+type GroupedPreviewItem = { id: string; alt: string; src?: string; failed?: boolean; onRetry?: () => void };
 
 type GroupedPreview = {
     id: string;
@@ -68,6 +68,11 @@ export function useGroupedImagePreview() {
             loading = request;
             const signals = [controller.signal, request.signal, ...(source.signal ? [source.signal] : [])];
             const signal = AbortSignal.any(signals);
+            setPreview((value) =>
+                value?.id === id
+                    ? { ...value, items: value.items.map((item, index) => (index === order ? { ...item, failed: false } : item)) }
+                    : value,
+            );
             try {
                 const blob = source.read ? await source.read(signal) : await readImageBlob(source.storageKey, source.url, { signal });
                 signal.throwIfAborted();
@@ -79,12 +84,17 @@ export function useGroupedImagePreview() {
                 cache.set(order, url);
                 urls.push(url);
                 setPreview((value) => value?.id === id
-                    ? { ...value, items: value.items.map((item, index) => index === order ? { ...item, src: url } : item) }
+                    ? { ...value, items: value.items.map((item, index) => index === order ? { ...item, src: url, failed: false } : item) }
                     : value);
             } catch (error) {
-                if (signal.aborted) return;
+                if (signal.aborted || current.current?.id !== id) return;
                 console.error("[create] preview image", error);
-                toast.error("这张图片暂时无法读取，请稍后重试。", workbenchMessageOptions.error);
+                setPreview((value) =>
+                    value?.id === id
+                        ? { ...value, items: value.items.map((item, index) => (index === order ? { ...item, failed: true, onRetry: () => void load(order) } : item)) }
+                        : value,
+                );
+                toast.error("这张图片暂时无法读取，可点击重新加载。", workbenchMessageOptions.error);
             }
         };
 
@@ -96,7 +106,7 @@ export function useGroupedImagePreview() {
 
         setPreview({
             id,
-            items: sources.map((source, order) => ({ id: source.id, alt: source.alt || `图片 ${order + 1}` })),
+            items: sources.map((source, order) => ({ id: source.id, alt: source.alt || `图片 ${order + 1}`, onRetry: () => void load(order) })),
             index: startIndex,
             close,
             select,

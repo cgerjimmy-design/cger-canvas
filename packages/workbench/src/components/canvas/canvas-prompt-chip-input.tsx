@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent } from "react";
-import { activeQuery, bindMentions, compact } from "@workbench/lib/canvas/linked-media";
+import { activeQuery, bindMentions, filterResourceMentionCandidates } from "@workbench/lib/canvas/linked-media";
 import { formatConfigReference, parseComposerTokens } from "@infinite-canvas/shared/canvas/config-references";
 import { createPortal } from "react-dom";
 import { ImagePreview } from "@workbench/components/ui/image-preview-group";
@@ -32,11 +32,30 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
     const composingRef = useRef(false);
+    const blurTimerRef = useRef<number | null>(null);
+    const rafSetRef = useRef(new Set<number>());
     // Track the last value emitted to the parent. An identical focused value is this component's own echo,
     // so skip rebuilding to preserve the caret and IME. Rebuild external changes even while focused.
     const lastEmittedRef = useRef(value);
     const [mention, setMention] = useState<MentionState | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
+
+    const scheduleFrame = useCallback((fn: () => void) => {
+        const id = requestAnimationFrame(() => {
+            rafSetRef.current.delete(id);
+            fn();
+        });
+        rafSetRef.current.add(id);
+    }, []);
+
+    useEffect(
+        () => () => {
+            if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+            for (const id of rafSetRef.current) cancelAnimationFrame(id);
+            rafSetRef.current.clear();
+        },
+        [],
+    );
     const { preview: imagePreview, openImage } = useImagePreview();
     const previewRevision = useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const currentReferences = useRef(references);
@@ -56,19 +75,14 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
     const lastLinks = useRef(linkState);
     const candidates = useMemo(() => {
         if (!mention) return [];
-        const query = compact(mention.query).toLowerCase();
-        if (!query) return activeReferences;
-        return activeReferences.filter((item) => compact(`${item.label} ${item.title} ${item.kind} ${item.text || ""}`).toLowerCase().includes(query));
+        return filterResourceMentionCandidates(activeReferences, mention.query);
     }, [mention, activeReferences]);
 
-    // Rebuild the DOM from value when unfocused, or when a focused value is an external change rather than an emitted echo.
-    useEffect(() => {
+    const rebuildEditorDom = useCallback((nextTokens: ReturnType<typeof parseComposerTokens>) => {
         const editor = editorRef.current;
         if (!editor) return;
-        if (editor.contains(document.activeElement) && value === lastEmittedRef.current && lastLinks.current === linkState) return;
-        lastLinks.current = linkState;
         editor.textContent = "";
-        tokens.forEach((token) => {
+        nextTokens.forEach((token) => {
             if (token.type === "text") {
                 editor.append(document.createTextNode(token.value));
                 return;
@@ -84,20 +98,36 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                 editor.append(missing);
             }
         });
-        lastEmittedRef.current = value;
-    }, [tokens, activeReferences, linkState, theme, value, openReferenceImage, previewRevision]);
+    }, [activeReferences, openReferenceImage, theme]);
 
-    const emit = (next: string) => {
-        next = bindMentions(next, activeReferences);
-        lastEmittedRef.current = next;
-        onChange(next);
+    // Rebuild the DOM from value when unfocused, or when a focused value is an external change rather than an emitted echo.
+    useEffect(() => {
+        const editor = editorRef.current;
+        if (!editor || composingRef.current) return;
+        if (editor.contains(document.activeElement) && value === lastEmittedRef.current && lastLinks.current === linkState) return;
+        lastLinks.current = linkState;
+        rebuildEditorDom(tokens);
+        lastEmittedRef.current = value;
+    }, [tokens, linkState, value, previewRevision, rebuildEditorDom]);
+
+    const emit = (rawNext: string, immediate = false) => {
+        const bound = bindMentions(rawNext, activeReferences, { preserveTrailingPartialNumber: !immediate });
+        lastEmittedRef.current = bound;
+        onChange(bound);
+        // 粘贴或输入完成把纯文本 @图 1 / @音频 1 / @视频 1 自动转成了 @[node:...] 芯片时，立即同步刷新 DOM 芯片并将光标置于末尾
+        if (bound !== rawNext && editorRef.current) {
+            const hadFocus = editorRef.current.contains(document.activeElement) || document.activeElement === editorRef.current;
+            rebuildEditorDom(parseComposerTokens(bound));
+            if (hadFocus) placeCaretAtEnd(editorRef.current);
+        }
     };
 
-    const syncFromEditor = () => {
+    const syncFromEditor = (immediate = false) => {
         const editor = editorRef.current;
         if (!editor) return;
-        emit(serializeEditor(editor));
-        syncMention();
+        emit(serializeEditor(editor), immediate);
+        if (immediate) closeMention();
+        else syncMention();
     };
 
     const syncMention = () => {
@@ -136,7 +166,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
             placeCaretAtEnd(editor);
         }
         closeMention();
-        emit(serializeEditor(editor));
+        emit(serializeEditor(editor), true);
     };
 
     const showPlaceholder = !value.trim();
@@ -162,7 +192,9 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                     if (!plain) return;
                     event.preventDefault();
                     event.stopPropagation();
-                    document.execCommand("insertText", false, plain);
+                    document.execCommand("insertText", false, normalizePastedPromptText(plain));
+                    // 粘贴包含 @图 1 / @视频 1 / @音频 1（含 Windows \r\n 多行文本）的剧本提示词时，立即完成全量引用芯片转换！
+                    syncFromEditor(true);
                 }}
                 onInput={() => {
                     if (!composingRef.current) syncFromEditor();
@@ -176,7 +208,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                 }}
                 onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
                     event.stopPropagation();
-                    if (isImeComposing(event)) return;
+                    if (composingRef.current || isImeComposing(event)) return;
                     if (mention && candidates.length) {
                         if (event.key === "ArrowDown") {
                             event.preventDefault();
@@ -201,17 +233,34 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                     }
                     if ((event.key === "Backspace" || event.key === "Delete") && deleteAdjacentReference(event.key)) {
                         event.preventDefault();
-                        requestAnimationFrame(syncFromEditor);
+                        scheduleFrame(syncFromEditor);
                         return;
                     }
                     if (isPlainEnterKey(event) && onSubmit) {
                         event.preventDefault();
+                        syncFromEditor(true);
                         onSubmit();
                         return;
                     }
-                    requestAnimationFrame(syncMention);
+                    scheduleFrame(syncMention);
                 }}
-                onBlur={() => window.setTimeout(closeMention, 120)}
+                onBlur={() => {
+                    composingRef.current = false;
+                    if (editorRef.current) {
+                        const raw = serializeEditor(editorRef.current);
+                        const bound = bindMentions(raw, activeReferences, { preserveTrailingPartialNumber: false });
+                        if (bound !== lastEmittedRef.current) {
+                            lastEmittedRef.current = bound;
+                            onChange(bound);
+                            rebuildEditorDom(parseComposerTokens(bound));
+                        }
+                    }
+                    if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+                    blurTimerRef.current = window.setTimeout(() => {
+                        blurTimerRef.current = null;
+                        closeMention();
+                    }, 120);
+                }}
             />
             {mention && candidates.length ? (
                 <MentionMenu container={editorRef.current?.closest<HTMLElement>('[role="dialog"]') ?? document.body} rect={mention.rect} references={candidates} activeIndex={Math.min(activeIndex, candidates.length - 1)} theme={theme} onSelect={insertReference} />
@@ -350,20 +399,78 @@ function createReferenceChip(reference: CanvasResourceReference, theme: (typeof 
     return wrapper;
 }
 
-function serializeEditor(editor: HTMLElement) {
-    return serializeNodes(editor.childNodes).replace(/﻿/g, "");
+export function normalizePastedPromptText(raw: string): string {
+    return raw.replace(/\r\n?/g, "\n").replace(/\uFEFF/g, "");
 }
 
-function serializeNodes(nodes: NodeListOf<ChildNode>) {
+type DomNodeLike = {
+    nodeType: number;
+    textContent?: string | null;
+    nodeName?: string;
+    tagName?: string;
+    dataset?: { refLabel?: string };
+    childNodes?: ArrayLike<DomNodeLike>;
+};
+
+const BLOCK_LINE_TAGS = new Set(["DIV", "P", "LI", "BLOCKQUOTE", "PRE", "H1", "H2", "H3", "H4", "H5", "H6"]);
+
+export function serializePromptEditorDom(editor: { childNodes: ArrayLike<DomNodeLike> }): string {
+    return serializeNodesLike(editor.childNodes).replace(/\uFEFF/g, "");
+}
+
+function serializeEditor(editor: HTMLElement) {
+    return serializePromptEditorDom(editor as unknown as { childNodes: ArrayLike<DomNodeLike> });
+}
+
+function serializeNodesLike(nodes: ArrayLike<DomNodeLike>) {
     let result = "";
-    nodes.forEach((node) => {
-        if (node.nodeType === Node.TEXT_NODE) result += node.textContent || "";
-        if (!(node instanceof HTMLElement)) return;
-        const label = node.dataset.refLabel;
-        if (label) result += label;
-        else if (node.tagName === "BR") result += "\n";
-        else result += serializeNodes(node.childNodes);
-    });
+    let prevWasBr = false;
+    let hasEmittedNode = false;
+    for (let idx = 0; idx < nodes.length; idx++) {
+        const node = nodes[idx];
+        if (!node) continue;
+        if (node.nodeType === 3) {
+            const text = (node.textContent || "").replace(/\r\n?/g, "\n");
+            if (text.length > 0) {
+                result += text;
+                prevWasBr = text.endsWith("\n");
+                hasEmittedNode = true;
+            }
+            continue;
+        }
+        if (node.nodeType !== 1) continue;
+        const tag = (node.tagName || node.nodeName || "").toUpperCase();
+        const label = node.dataset?.refLabel;
+        if (label) {
+            result += label;
+            prevWasBr = false;
+            hasEmittedNode = true;
+            continue;
+        }
+        if (tag === "BR") {
+            result += "\n";
+            prevWasBr = true;
+            hasEmittedNode = true;
+            continue;
+        }
+        const children = node.childNodes ?? [];
+        const isBlock = BLOCK_LINE_TAGS.has(tag);
+        if (isBlock && hasEmittedNode && !prevWasBr) {
+            result += "\n";
+        }
+        // Chromium 在 contentEditable 空行块内会插入单个占位 <br>，该换行已由块级前导 \n 表达，避免空行翻倍
+        const isEmptyBlockPlaceholder =
+            isBlock &&
+            children.length === 1 &&
+            ((children[0]?.tagName || children[0]?.nodeName || "").toUpperCase() === "BR");
+        if (!isEmptyBlockPlaceholder && children.length > 0) {
+            result += serializeNodesLike(children);
+        }
+        if (isBlock) {
+            prevWasBr = false;
+            hasEmittedNode = true;
+        }
+    }
     return result;
 }
 

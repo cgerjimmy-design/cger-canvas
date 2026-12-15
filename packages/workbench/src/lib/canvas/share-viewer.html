@@ -21,6 +21,7 @@ main{display:grid;min-height:0;grid-template-columns:minmax(0,1fr) clamp(300px,2
 .listen{display:grid;justify-items:center;gap:8px;font-size:13px}.symbol{height:42px;display:flex;align-items:center;justify-content:center}.symbol.video{width:42px;border-radius:50%;background:#9bc4f51f}.symbol.video:after{content:"";border:9px solid transparent;border-left:14px solid var(--accent);margin-left:13px}.symbol.audio{gap:4px}.symbol.audio i{width:3px;background:#9edcc3;border-radius:3px}
 #tools{position:absolute;bottom:16px;left:16px;display:flex;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:3px;box-shadow:0 4px 20px #0002}#tools output{text-align:center;width:56px;font-size:12px}#tools button{padding:6px 10px}
 aside{min-height:0;overflow:auto;border-left:1px solid var(--line);background:var(--panel);padding:22px 20px 40px;overscroll-behavior:contain}h2{font-size:21px;margin:7px 0 12px;line-height:1.35;overflow-wrap:anywhere}h3{font-size:13px;color:var(--muted);font-weight:500;margin:22px 0 8px}p{margin:6px 0}.eyebrow{color:var(--accent);font-size:12px;font-weight:630;letter-spacing:.045em}.note{font-size:13px;color:var(--muted)}
+.search{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:7px 11px;color:var(--fg);margin:4px 0 8px}
 .entry{display:flex;width:100%;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding:12px 6px;border-radius:0;text-align:left}.entry span:nth-child(2){flex:1;text-overflow:ellipsis;overflow:hidden}.entry small{color:var(--muted)}.media{width:100%;margin:10px 0;background:var(--bg);border-radius:9px;min-height:64px;display:grid;place-items:center;overflow:hidden}.media img,.media video{display:block;max-width:100%;max-height:44vh;object-fit:contain}.media img{cursor:zoom-in}.media audio{width:100%}.note.error{color:#ffa38b;padding:10px}.textblock{padding:12px 14px;border-radius:10px;background:var(--soft);font-size:14px;line-height:1.75}
 footer{gap:14px;border:0;border-top:1px solid var(--line)}footer input{accent-color:var(--accent);min-width:40px;flex:1;cursor:pointer}#count{min-width:64px;font-size:13px;text-align:center;font-variant-numeric:tabular-nums}#next{background:var(--accent);color:#11253f;font-weight:650}#status{position:fixed;inset:0;display:grid;place-items:center;background:var(--bg);z-index:10}#status section{max-width:min(86vw,430px);padding:30px;border:1px solid var(--line);border-radius:18px;background:var(--panel)}[hidden]{display:none!important}dialog{margin:auto;background:var(--panel);border:1px solid var(--line);border-radius:15px;color:var(--fg);padding:10px;max-width:98vw}dialog::backdrop{background:#000c}dialog img{display:block;max-width:94vw;max-height:78vh;object-fit:contain}
 @media(max-width:740px){body{grid-template-rows:48px minmax(0,1fr) 58px}header,footer{padding:0 10px;gap:5px}.brand,#meta{display:none}header .pill{margin-left:auto}h1{font-size:15px}main{grid-template-columns:100%;grid-template-rows:minmax(0,55fr) minmax(0,45fr)}aside{border:0;border-top:1px solid var(--line);padding:14px 16px 30px}#tools{bottom:8px;left:8px}footer button{padding:6px}#count{min-width:43px}.media img,.media video{max-height:30vh}}
@@ -42,16 +43,23 @@ footer{gap:14px;border:0;border-top:1px solid var(--line)}footer input{accent-co
 <!--CGER_DATA-->
 <script>
 "use strict";
-const $=id=>document.getElementById(id), make=(tag,cls="",text="")=>{const el=document.createElement(tag);el.className=cls;el.textContent=text;return el};
+const $=id=>document.getElementById(id), make=(tag,cls="",text="")=>{const el=document.createElement(tag);if(cls)el.className=cls;if(text)el.textContent=text;return el};
+const num=(v,d=0)=>typeof v==="number"&&Number.isFinite(v)?v:d;
+const ALLOWED_MIME=/^(image\/(png|jpeg|webp|gif|avif|bmp|heic)|audio\/(mpeg|wav|ogg|aac|flac|webm|mp4|x-m4a|x-wav|opus)|video\/(mp4|webm|quicktime|ogg|x-m4v))$/;
 const bytes=s=>Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")),v=>v.charCodeAt(0));
 const fail=(title,msg,retry=false)=>{$("status").hidden=false;$("headline").textContent=title;$("help").textContent=msg;$("retry").hidden=!retry};
 $("retry").onclick=()=>location.reload();
-const embedded=$("snapshot"), cache=new Map();
+const embedded=$("snapshot"), cache=new Map(), ownedUrls=new Set();
 let key;
+window.addEventListener("pagehide",()=>{for(const u of ownedUrls)URL.revokeObjectURL(u);ownedUrls.clear()});
 if(!embedded)window.addEventListener("hashchange",()=>location.reload());
-async function decrypt(address,tag){
+function checkHttpsUrl(address){
     const url=new URL(address);
-    if(url.protocol!=="https:"||url.username||url.password||!url.hostname.includes(".")||/(^|\.)(localhost|local|internal|lan|test)$|^\d+\./.test(url.hostname))throw Error();
+    if(url.protocol!=="https:"||url.username||url.password||!url.hostname.includes(".")||/(^|\.)(localhost|local|internal|lan|test)$|^\d+\.|^\[/.test(url.hostname))throw Error();
+    return url;
+}
+async function decrypt(address,tag){
+    const url=checkHttpsUrl(address);
     const r=await fetch(url,{credentials:"omit",mode:"cors",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
     if(!r.ok)throw Error();
     const data=new Uint8Array(await r.arrayBuffer());
@@ -67,22 +75,33 @@ async function openPage(){
 }
 function render(data){
     const {items,steps,edges,assets}=data;
-    if(data.version!==1||!steps.length||!Array.isArray(items))throw Error();
+    if(data.version!==1||!Array.isArray(steps)||!steps.length||!Array.isArray(items)||!Array.isArray(assets))throw Error();
     $("name").textContent=data.title||"画布分享";document.title=$("name").textContent+" · CGER";
     $("meta").textContent=steps.length+" 个步骤  ·  "+edges.length+" 条连线";
     const names={image:"图片",video:"视频",audio:"音频",text:"文本",group:"分组",other:"扩展节点"};
-    const title=i=>items[i].title||names[items[i].kind]||"节点";
+    const title=i=>items[i]?.title||names[items[i]?.kind]||"节点";
     const number=new Map(steps.map((n,i)=>[n,i+1])), tag=i=>String(number.get(i)||0).padStart(2,"0");
     const stage=$("stage"),world=$("world"),detail=$("detail"),cards=[],paths=[];
-    let x=0,y=0,k=1,step=0;
+    let x=0,y=0,k=1,step=0,filterText="";
     async function load(index){
-        const a=assets[index],parts=[];
-        if(!/^(image|video|audio)\/[a-zA-Z0-9.-]+$/.test(a.type))throw Error();
-        for(const [i,c] of a.chunks.entries())parts.push(embedded?bytes($(c).textContent):await decrypt(c,index+":"+i));
-        return URL.createObjectURL(new Blob(parts,{type:a.type}));
+        const a=assets[index];
+        if(!a||!ALLOWED_MIME.test(a.type))throw Error();
+        if(a.remoteUrl&&(!Array.isArray(a.chunks)||!a.chunks.length))return checkHttpsUrl(a.remoteUrl).href;
+        const parts=[];
+        for(const [i,c] of a.chunks.entries()){
+            if(embedded){
+                if(!/^asset-\d+-\d+$/.test(c)||!$(c))throw Error();
+                parts.push(bytes($(c).textContent));
+            }else parts.push(await decrypt(c,index+":"+i));
+        }
+        const blobUrl=URL.createObjectURL(new Blob(parts,{type:a.type}));
+        ownedUrls.add(blobUrl);
+        return blobUrl;
     }
     function media(el,i,small=false){
-        const type=assets[i].type.split("/")[0],label=names[type];
+        const asset=assets[i];
+        if(!asset||!ALLOWED_MIME.test(asset.type)){el.replaceChildren(make("p","note error","素材格式不支持预览。"));return}
+        const type=asset.type.split("/")[0],label=names[type];
         if(small&&type!=="image"){
             const mark=make("div","symbol "+type);
             if(type==="audio")for(const v of [9,16,23,14,32,24,14,19,8]){const bar=make("i");bar.style.height=v+"px";mark.append(bar)}
@@ -98,7 +117,11 @@ function render(data){
                     view.alt="画布图片";
                     if(!small)view.onclick=()=>{$("large").src=url;$("enlarge").showModal()};
                 }else{view.controls=true;view.playsInline=true;view.preload="metadata"}
-                view.onerror=()=>el.replaceChildren(make("p","note error","浏览器无法解码此素材，请换用支持该格式的浏览器。"));
+                view.onerror=()=>{
+                    cache.delete(i);
+                    el.replaceChildren(make("p","note error","素材暂时无法加载或解码。"));
+                    if(!small){const retry=make("button","","重新加载");retry.onclick=begin;el.append(retry)}
+                };
                 view.src=url;el.replaceChildren(view);
             }catch{
                 cache.delete(i);
@@ -111,22 +134,37 @@ function render(data){
             obs.observe(el);
         }else begin();
     }
-    const transform=()=>{world.style.transform="translate("+x+"px,"+y+"px) scale("+k+")";$("zoom").textContent=Math.round(k*100)+"%"};
+    const transform=()=>{
+        if(!Number.isFinite(k)||k<=0)k=1;
+        if(!Number.isFinite(x))x=0;
+        if(!Number.isFinite(y))y=0;
+        world.style.transform="translate("+x+"px,"+y+"px) scale("+k+")";
+        $("zoom").textContent=Math.round(k*100)+"%";
+    };
     function frame(ids,limit){
-        let l=Infinity,t=Infinity,r=-Infinity,b=-Infinity;
-        for(const i of ids){const n=items[i];l=Math.min(l,n.x);t=Math.min(t,n.y);r=Math.max(r,n.x+n.w);b=Math.max(b,n.y+n.h)}
-        k=Math.min(limit,Math.max(1,stage.clientWidth-60)/Math.max(1,r-l),Math.max(1,stage.clientHeight-95)/Math.max(1,b-t));
-        x=(stage.clientWidth-(r+l)*k)/2;y=(stage.clientHeight-(b+t)*k)/2-16;transform();
+        let l=Infinity,t=Infinity,r=-Infinity,b=-Infinity,count=0;
+        for(const i of ids){
+            const n=items[i];if(!n)continue;
+            const nx=num(n.x,0),ny=num(n.y,0),nw=Math.max(1,num(n.w,240)),nh=Math.max(1,num(n.h,180));
+            l=Math.min(l,nx);t=Math.min(t,ny);r=Math.max(r,nx+nw);b=Math.max(b,ny+nh);count++;
+        }
+        const sw=Math.max(64,stage.clientWidth||800),sh=Math.max(96,stage.clientHeight||600);
+        if(!count||!Number.isFinite(l)){k=1;x=sw/2;y=sh/2;transform();return}
+        const rawK=Math.min(limit,Math.max(1,sw-60)/Math.max(1,r-l),Math.max(1,sh-95)/Math.max(1,b-t));
+        k=Math.max(.02,Math.min(6,Number.isFinite(rawK)&&rawK>0?rawK:1));
+        x=(sw-(r+l)*k)/2;y=(sh-(b+t)*k)/2-16;transform();
     }
     const fit=()=>frame(items.keys(),1.35);
-    const zoom=(factor,a=stage.clientWidth/2,b=stage.clientHeight/2)=>{
-        const next=Math.max(Math.min(k,.01),Math.min(6,k*factor));
-        x=a-(a-x)*next/k;y=b-(b-y)*next/k;k=next;transform()
+    const zoom=(factor,a=(stage.clientWidth||800)/2,b=(stage.clientHeight||600)/2)=>{
+        if(!Number.isFinite(factor)||factor<=0)return;
+        const prevK=Number.isFinite(k)&&k>0?k:1;
+        const next=Math.max(.02,Math.min(6,prevK*factor));
+        x=a-(a-x)*next/prevK;y=b-(b-y)*next/prevK;k=next;transform();
     };
-    const entry=i=>{
+    const entry=(i,container=detail)=>{
         const btn=make("button","entry");
         btn.append(make("span","num",tag(i)),make("span","",title(i)),make("small","",names[items[i].kind]));
-        btn.onclick=()=>show(number.get(i));detail.append(btn)
+        btn.onclick=()=>show(number.get(i));container.append(btn);
     };
     function show(pos,center=true){
         if(pos<0||pos>steps.length)return;
@@ -134,10 +172,11 @@ function render(data){
         const selected=steps[pos-1], current=items[selected];
         $("slider").value=pos;$("count").textContent=pos+" / "+steps.length;
         $("prev").disabled=!pos;$("next").disabled=pos===steps.length;$("next").textContent=pos?"下一步":"看步骤";
-        detail.querySelectorAll("video,audio").forEach(n=>n.pause());detail.replaceChildren();detail.scrollTop=0;
+        detail.querySelectorAll("video,audio").forEach(n=>{n.pause();n.removeAttribute("src");n.load()});
+        detail.replaceChildren();detail.scrollTop=0;
         const upstream=[],downstream=[];
         edges.forEach(([a,b],i)=>{
-            paths[i].classList.toggle("hot",selected===a||selected===b);
+            if(paths[i])paths[i].classList.toggle("hot",selected===a||selected===b);
             if(b===selected){if(number.has(a))upstream.push(a);else items.forEach((n,j)=>{if(n.group===a&&number.has(j))upstream.push(j)})}
             if(a===selected&&number.has(b))downstream.push(b)
         });
@@ -146,36 +185,57 @@ function render(data){
         if(!pos){
             detail.append(make("span","eyebrow","创作路径  /  "+steps.length+" 步"),make("h2","","制作过程"),
                 make("p","note",data.cycle?"画布存在循环连线。以下按依赖关系和画布顺序展示，不代表实际时间。":"根据当前节点和连线整理，可逐步查看素材与结果。"));
-            detail.append(make("h3","","步骤目录"));steps.forEach(entry);if(center)fit();return;
+            detail.append(make("h3","","步骤目录"));
+            const listBox=make("div");
+            const renderList=()=>{
+                listBox.replaceChildren();
+                const q=filterText.trim().toLowerCase();
+                const matched=steps.filter(idx=>!q||[title(idx),items[idx]?.text,items[idx]?.prompt,names[items[idx]?.kind]].filter(Boolean).join(" ").toLowerCase().includes(q));
+                if(!matched.length)listBox.append(make("p","note","没有匹配的步骤"));
+                else matched.forEach(idx=>entry(idx,listBox));
+            };
+            if(steps.length>=4){
+                const search=make("input","search");
+                search.type="search";search.placeholder="搜索步骤、节点或提示词";search.value=filterText;
+                search.oninput=()=>{filterText=search.value;renderList()};
+                detail.append(search);
+            }
+            renderList();
+            detail.append(listBox);
+            if(center)fit();return;
         }
+        if(!current)return;
         if(center)frame([selected],1.6);
         detail.append(make("span","eyebrow","第 "+tag(selected)+" 步   /   "+names[current.kind]),make("h2","",title(selected)));
         const addAsset=i=>{const el=make("div","media");detail.append(el);media(el,i)};
-        current.output.forEach(addAsset);
+        (current.output||[]).forEach(addAsset);
         if(current.text)detail.append(make("div","textblock copy",current.text));
-        if(!current.text&&!current.output.length)detail.append(make("p","note",current.kind==="text"?"没有公开的正文":"此节点没有可展示的输出"));
-        if(upstream.length){detail.append(make("h3","","来自这些节点"));[...new Set(upstream)].forEach(entry)}
-        if(current.refs.length){detail.append(make("h3","","参考素材"));current.refs.forEach(addAsset)}
+        if(!current.text&&!(current.output&&current.output.length))detail.append(make("p","note",current.kind==="text"?"没有公开的正文":"此节点没有可展示的输出"));
+        if(upstream.length){detail.append(make("h3","","来自这些节点"));[...new Set(upstream)].forEach(i=>entry(i))}
+        if(current.refs&&current.refs.length){detail.append(make("h3","","参考素材"));current.refs.forEach(addAsset)}
         if(current.prompt)detail.append(make("h3","","提示词"),make("div","textblock copy",current.prompt));
-        if(current.params.length){detail.append(make("h3","","生成参数"));for(const [key,val]of current.params)detail.append(make("p","copy",key+"  ·  "+val))}
-        if(downstream.length){detail.append(make("h3","","用于后续步骤"));downstream.forEach(entry)}
+        if(current.params&&current.params.length){detail.append(make("h3","","生成参数"));for(const [kName,val]of current.params)detail.append(make("p","copy",kName+"  ·  "+val))}
+        if(downstream.length){detail.append(make("h3","","用于后续步骤"));downstream.forEach(i=>entry(i))}
     }
     items.forEach((n,i)=>{
         const group=n.kind==="group",el=make("div",group?"group":"card");
-        for(const [prop,v]of Object.entries({left:n.x,top:n.y,width:n.w,height:n.h}))el.style[prop]=v+"px";
+        const nx=num(n.x,0),ny=num(n.y,0),nw=Math.max(1,num(n.w,240)),nh=Math.max(1,num(n.h,180));
+        for(const [prop,v]of Object.entries({left:nx,top:ny,width:nw,height:nh}))el.style[prop]=v+"px";
         if(group){el.textContent=title(i);world.prepend(el);return}
         el.setAttribute("role","button");el.setAttribute("aria-label",tag(i)+" "+title(i));el.tabIndex=0;
         const heading=make("div","title");heading.append(make("span","num",tag(i)),document.createTextNode(title(i)));
         const body=make("div","surface");el.append(heading,body);
-        if(n.output.length)media(body,n.output[0],true);
+        if(n.output&&n.output.length)media(body,n.output[0],true);
         else if(n.text)body.append(make("div","copy",n.text));
         else body.textContent=names[n.kind];
         el.onclick=()=>{if(!moved)show(number.get(i),false)};
+        el.ondblclick=e=>{e.stopPropagation();show(number.get(i),true)};
         el.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();show(number.get(i))}};
         cards[i]=el;world.append(el)
     });
     for(const [a,b]of edges){
-        const f=items[a],t=items[b],x1=f.x+f.w,y1=f.y+f.h/2,x2=t.x,y2=t.y+t.h/2,dist=Math.max(45,Math.abs(x2-x1)*.48);
+        const f=items[a],t=items[b];if(!f||!t)continue;
+        const x1=num(f.x)+Math.max(1,num(f.w,240)),y1=num(f.y)+Math.max(1,num(f.h,180))/2,x2=num(t.x),y2=num(t.y)+Math.max(1,num(t.h,180))/2,dist=Math.max(45,Math.abs(x2-x1)*.48);
         const path=document.createElementNS("http://www.w3.org/2000/svg","path");
         path.setAttribute("class","link");path.setAttribute("d","M"+x1+" "+y1+"C"+(x1+dist)+" "+y1+" "+(x2-dist)+" "+y2+" "+x2+" "+y2+"m-11 -6l10 6 -10 6");
         $("wires").append(path);paths.push(path)
@@ -185,22 +245,65 @@ function render(data){
     $("fit").onclick=fit;$("plus").onclick=()=>zoom(1.25);$("minus").onclick=()=>zoom(.8);
     $("close").onclick=()=>$("enlarge").close();
     document.onkeydown=e=>{
-        if($("enlarge").open||e.target.tagName==="INPUT")return;
-        if(e.key==="ArrowLeft")show(step-1);if(e.key==="ArrowRight")show(step+1)
+        if(e.isComposing||e.keyCode===229||$("enlarge").open)return;
+        const tag=e.target&&e.target.tagName;
+        if(tag==="INPUT"||tag==="TEXTAREA"||tag==="SELECT")return;
+        if(e.key==="ArrowLeft")show(step-1);
+        else if(e.key==="ArrowRight")show(step+1);
+        else if(e.key==="0"||e.key==="f"||e.key==="F")fit();
+        else if(e.key==="+"||e.key==="=")zoom(1.25);
+        else if(e.key==="-")zoom(.8);
+        else if(e.key==="Escape"&&step)show(0);
     };
-    let drag,moved=false;
+    let drag=null,pinch=null,moved=false;
+    const pointers=new Map();
+    stage.ondblclick=e=>{if(!e.target.closest(".card,#tools"))fit()};
+    stage.onmousedown=stage.onauxclick=e=>{if(e.button===1&&!e.target.closest("#tools"))e.preventDefault()};
     stage.onpointerdown=e=>{
-        if(e.target.closest("#tools")||e.button!==0)return;
-        drag={a:e.clientX,b:e.clientY,x,y,id:e.pointerId};moved=false
+        if(e.target.closest("#tools")||(e.pointerType==="mouse"&&e.button!==0&&e.button!==1))return;
+        if(e.button===1)e.preventDefault();
+        pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+        if(pointers.size===2){
+            const [p1,p2]=[...pointers.values()];
+            pinch={dist:Math.max(1,Math.hypot(p2.x-p1.x,p2.y-p1.y)),k};
+            drag=null;moved=true;
+            try{stage.setPointerCapture(e.pointerId)}catch{}
+        }else if(pointers.size===1){
+            drag={a:e.clientX,b:e.clientY,x,y,id:e.pointerId};moved=false;
+        }
     };
     stage.onpointermove=e=>{
+        if(pointers.has(e.pointerId))pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+        if(pointers.size===2&&pinch){
+            const [p1,p2]=[...pointers.values()];
+            const dist=Math.max(1,Math.hypot(p2.x-p1.x,p2.y-p1.y));
+            const rect=stage.getBoundingClientRect();
+            const cx=(p1.x+p2.x)/2-rect.left,cy=(p1.y+p2.y)/2-rect.top;
+            zoom((pinch.k*(dist/pinch.dist))/k,cx,cy);
+            return;
+        }
         if(!drag||drag.id!==e.pointerId)return;
         const dx=e.clientX-drag.a,dy=e.clientY-drag.b;
-        if(Math.hypot(dx,dy)>4&&!moved){moved=true;stage.setPointerCapture(e.pointerId)}
+        if(Math.hypot(dx,dy)>4&&!moved){moved=true;try{stage.setPointerCapture(e.pointerId)}catch{}}
         if(moved){x=drag.x+dx;y=drag.y+dy;transform()}
     };
-    stage.onpointerup=stage.onpointercancel=()=>{drag=null};
-    stage.onwheel=e=>{e.preventDefault();const rect=stage.getBoundingClientRect();zoom(Math.exp(-e.deltaY*.0015),e.clientX-rect.left,e.clientY-rect.top)};
+    const endPointer=e=>{
+        pointers.delete(e.pointerId);
+        if(pointers.size<2)pinch=null;
+        if(drag&&drag.id===e.pointerId)drag=null;
+    };
+    stage.onpointerup=stage.onpointercancel=endPointer;
+    stage.onwheel=e=>{
+        e.preventDefault();
+        const mult=e.deltaMode===1?32:e.deltaMode===2?320:1;
+        const dx=num(e.deltaX)*mult,dy=num(e.deltaY)*mult;
+        if(e.shiftKey&&!e.ctrlKey&&!e.metaKey){x-=dx||dy;y-=dx?dy:0;transform();return}
+        const rect=stage.getBoundingClientRect();
+        const finePinch=(e.ctrlKey||e.metaKey)&&e.deltaMode===0&&Math.abs(dy)<50;
+        const sens=finePinch?.008:.0013;
+        const clamped=finePinch?Math.max(-80,Math.min(80,-dy)):Math.max(-180,Math.min(180,-dy));
+        zoom(Math.exp(clamped*sens),e.clientX-rect.left,e.clientY-rect.top);
+    };
     // An inline preview can mount before its dialog has a measurable viewport.
     const layout=()=>{if(stage.clientWidth>60&&stage.clientHeight>95){if(step)frame([steps[step-1]],1.6);else fit()}};
     if("ResizeObserver" in window)new ResizeObserver(layout).observe(stage);

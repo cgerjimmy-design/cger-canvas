@@ -97,7 +97,9 @@ export function createBrowserModels(): ModelAdapter {
             } catch (error) {
                 options?.signal?.throwIfAborted();
                 // 查单暂时失联时保留原单，避免把生成记成失败或反复请求余额。
-                if (!options?.followVideo || !isTransientVideoQueryError(call.scriptId, error)) throw error;
+                const transient = isTransientVideoQueryError(call.scriptId, error) ||
+                    (error instanceof ModelExecutionError && ["MODEL_NETWORK", "MODEL_TIMEOUT", "MODEL_BAD_GATEWAY", "MODEL_BUSY", "MODEL_LIMITED"].includes(error.code));
+                if (!options?.followVideo || !transient) throw error;
                 return { status: "pending", interrupted: true };
             }
         },

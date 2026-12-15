@@ -1,17 +1,31 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
-import { Play, X } from "lucide-react";
+import { AlertCircle, Play, RefreshCw, X } from "lucide-react";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 import { readMediaBlob } from "@workbench/services/file-storage";
 import { getImagePreviewRevision, loadImagePreview, previewUrlFor, subscribeImagePreviews } from "@workbench/services/image-storage";
 import { network } from "@workbench/services/network/runtime";
+import { findPersistedAssetStorageKey } from "@workbench/stores/use-asset-store";
 
 type Source = { kind: "video" | "audio"; storageKey?: string; url?: string; signal?: AbortSignal };
 type CanvasSource = { projectId: string; nodeId: string; contributionId: string };
 type VideoPlayback = CanvasSource & { storageKey?: string; url?: string; src: string; signal: AbortSignal };
 const videoPlaybacks = new WeakMap<HTMLVideoElement, VideoPlayback>();
+
+function releaseMediaElement(element: HTMLMediaElement | null) {
+    if (!element) return;
+    try {
+        element.pause();
+        if (element.hasAttribute("src")) {
+            element.removeAttribute("src");
+            element.load();
+        }
+    } catch {
+        /* ignore detached media cleanup errors */
+    }
+}
 
 export function readVideoPlayhead(element: HTMLVideoElement | null, projectId: string, nodeId: string, resource: { storageKey?: string; url?: string; contributionId: string }): number {
     const playback = element && videoPlaybacks.get(element);
@@ -26,55 +40,106 @@ export function MediaPlayer({ source, read, canvas, className }: { source: Sourc
     const { kind, storageKey, url, signal: parentSignal } = source;
     const video = useRef<HTMLVideoElement>(null);
     const audio = useRef<HTMLAudioElement>(null);
-    const current = useRef<((notify?: boolean) => void) | null>(null);
-    const [phase, setPhase] = useState<"idle" | "loading" | "ready">("idle");
+    const posterVideo = useRef<HTMLVideoElement>(null);
+    const current = useRef<((nextPhase?: "idle" | "error" | false) => void) | null>(null);
+    const [phase, setPhase] = useState<"idle" | "loading" | "ready" | "error">("idle");
+    const [posterFailed, setPosterFailed] = useState(false);
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const poster = kind === "video" ? previewUrlFor(storageKey) : undefined;
     // 浏览器无法下载保存的外链视频没有封面图，直接让视频元素加载开头画面作为封面。
-    const remotePoster = kind === "video" && !storageKey && url ? network.url(url) : undefined;
-    useEffect(() => { if (kind === "video") void loadImagePreview(storageKey); }, [kind, storageKey]);
+    const remotePoster = kind === "video" && !storageKey && url && !posterFailed ? network.url(url) : undefined;
+    useEffect(() => {
+        setPosterFailed(false);
+        if (kind === "video") void loadImagePreview(storageKey);
+    }, [kind, storageKey, url]);
     useLayoutEffect(() => {
         setPhase("idle");
-        return () => current.current?.(false);
+        return () => {
+            current.current?.(false);
+            releaseMediaElement(posterVideo.current);
+            releaseMediaElement(video.current);
+            releaseMediaElement(audio.current);
+        };
     }, [kind, storageKey, url, parentSignal, canvas?.projectId, canvas?.nodeId, canvas?.contributionId]);
+
+    useEffect(() => {
+        if (phase === "ready") releaseMediaElement(posterVideo.current);
+    }, [phase]);
 
     const start = async () => {
         const videoElement = kind === "video" ? video.current : null;
         const element = videoElement ?? audio.current;
         if (!element || parentSignal?.aborted) return;
-        current.current?.();
+        current.current?.("idle");
         const controller = new AbortController();
         const signal = parentSignal ? AbortSignal.any([parentSignal, controller.signal]) : controller.signal;
         let ownedUrl: string | undefined;
-        const close = (notify = true) => {
+        const close = (nextPhase: "idle" | "error" | false = "idle") => {
             if (current.current !== close) return;
             current.current = null;
             signal.removeEventListener("abort", cancel);
             element.removeEventListener("error", onMediaError);
             controller.abort();
             if (videoElement && videoPlaybacks.get(videoElement)?.signal === signal) videoPlaybacks.delete(videoElement);
-            element.pause();
-            element.removeAttribute("src");
-            element.load();
-            if (ownedUrl) URL.revokeObjectURL(ownedUrl);
-            if (notify) setPhase("idle");
+            releaseMediaElement(element);
+            if (ownedUrl) {
+                URL.revokeObjectURL(ownedUrl);
+                ownedUrl = undefined;
+            }
+            if (nextPhase !== false) setPhase(nextPhase);
         };
-        const cancel = () => close();
+        const cancel = () => close("idle");
         const fail = (error: unknown) => {
             if (signal.aborted || current.current !== close) return;
             console.error("[media] playback", error);
-            close();
-            toast.error(kind === "video" ? "视频暂时无法播放，请重试。" : "音频暂时无法播放，请重试。", workbenchMessageOptions.error);
+            close("error");
+            toast.error(kind === "video" ? "视频暂时无法播放，请点击重试。" : "音频暂时无法播放，请点击重试。", workbenchMessageOptions.error);
         };
-        const onMediaError = () => { if (element.error) fail(element.error); };
+        let autoRetried = false;
+        const onMediaError = () => {
+            if (!element.error || signal.aborted || current.current !== close) return;
+            if (!autoRetried) {
+                autoRetried = true;
+                // 首次瞬时加载失败或 1 小时远端临时签名链过期时，优先无感回退本地已持久化的 asset storageKey 并做短延迟自愈重试
+                void (async () => {
+                    try {
+                        await new Promise<void>((resolve, reject) => {
+                            const timer = setTimeout(resolve, 300);
+                            signal.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+                        });
+                        if (signal.aborted || current.current !== close) return;
+                        const persistedKey = storageKey ?? findPersistedAssetStorageKey(kind, { url, nodeId: canvas?.nodeId });
+                        const blob = read
+                            ? await read(persistedKey, url, signal)
+                            : await readMediaBlob(persistedKey, url, { signal, nodeId: canvas?.nodeId, kind });
+                        signal.throwIfAborted();
+                        if (current.current !== close) return;
+                        if (ownedUrl) URL.revokeObjectURL(ownedUrl);
+                        const nextSrc = (ownedUrl = URL.createObjectURL(blob));
+                        element.setAttribute("src", nextSrc);
+                        if (videoElement && canvas) videoPlaybacks.set(videoElement, { ...canvas, storageKey, url, src: nextSrc, signal });
+                        setPhase("ready");
+                        await element.play().catch((err) => {
+                            if (err instanceof DOMException && (err.name === "NotAllowedError" || err.name === "AbortError")) return;
+                            throw err;
+                        });
+                    } catch (retryErr) {
+                        fail(retryErr);
+                    }
+                })();
+                return;
+            }
+            fail(element.error);
+        };
         current.current = close;
         signal.addEventListener("abort", cancel, { once: true });
         element.addEventListener("error", onMediaError);
         setPhase("loading");
         try {
             let src: string;
-            if (storageKey) {
-                const blob = read ? await read(storageKey, url, signal) : await readMediaBlob(storageKey, url, { signal });
+            const resolvedStorageKey = storageKey ?? findPersistedAssetStorageKey(kind, { url, nodeId: canvas?.nodeId });
+            if (resolvedStorageKey) {
+                const blob = read ? await read(resolvedStorageKey, url, signal) : await readMediaBlob(resolvedStorageKey, url, { signal, nodeId: canvas?.nodeId, kind });
                 signal.throwIfAborted();
                 src = ownedUrl = URL.createObjectURL(blob);
             } else {
@@ -92,17 +157,37 @@ export function MediaPlayer({ source, read, canvas, className }: { source: Sourc
         } catch (error) { fail(error); }
     };
 
+    const posterStyle = poster ? { backgroundImage: `url(${JSON.stringify(poster)})` } : undefined;
+
     return <>
         {kind === "video" ? <video ref={video} controls playsInline preload="none" poster={poster} className={cn(className, phase !== "ready" && "hidden")} data-canvas-video={canvas?.nodeId} data-canvas-no-zoom /> : <audio ref={audio} controls preload="none" className={cn(className, phase !== "ready" && "hidden")} data-canvas-no-zoom />}
-        {phase !== "ready" ? <button type="button" data-canvas-no-zoom className={cn(className, "relative flex min-h-9 items-center justify-center bg-transparent bg-contain bg-center bg-no-repeat text-sm hover:opacity-75")} style={poster ? { backgroundImage: `url("${poster}")` } : undefined} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => {
+        {phase !== "ready" ? <button type="button" data-canvas-no-zoom className={cn(className, "relative flex min-h-9 items-center justify-center bg-transparent bg-contain bg-center bg-no-repeat text-sm hover:opacity-85")} style={posterStyle} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => {
             event.stopPropagation();
-            if (phase === "loading") current.current?.();
+            if (phase === "loading") current.current?.("idle");
             else void start();
         }}>
-            {remotePoster ? <video src={remotePoster} muted playsInline preload="metadata" onLoadedMetadata={(event) => { event.currentTarget.currentTime = Math.min(0.1, event.currentTarget.duration / 2); }} onError={(event) => console.error("[media] poster", event.currentTarget.error)} className="pointer-events-none absolute inset-0 size-full object-contain" /> : null}
-            <span className={cn("relative flex items-center gap-2", (poster || remotePoster) && "rounded-full bg-black/55 px-3 py-1.5 text-white")}>
-                {phase === "loading" ? <><X className="size-4" />取消加载</> : <><Play className="size-4" />{kind === "video" ? "播放视频" : "播放音频"}</>}
-            </span>
+            {remotePoster ? <video ref={posterVideo} src={remotePoster} muted playsInline preload="metadata" onLoadedMetadata={(event) => {
+                const dur = event.currentTarget.duration;
+                if (Number.isFinite(dur) && dur > 0) event.currentTarget.currentTime = Math.min(0.1, dur / 2);
+            }} onError={(event) => {
+                console.error("[media] poster", event.currentTarget.error);
+                setPosterFailed(true);
+            }} className="pointer-events-none absolute inset-0 size-full object-contain" /> : null}
+            {phase === "error" ? (
+                <span className={cn("relative flex flex-col items-center gap-1.5 rounded-xl px-3 py-2 text-xs", (poster || remotePoster) ? "bg-black/70 text-white" : "bg-destructive/10 text-destructive")}>
+                    <span className="inline-flex items-center gap-1.5 font-medium">
+                        <AlertCircle className="size-3.5 shrink-0" />
+                        {kind === "video" ? "视频加载失败" : "音频加载失败"}
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full border border-current/25 px-2.5 py-0.5 text-[11px]">
+                        <RefreshCw className="size-3" />点击重试
+                    </span>
+                </span>
+            ) : (
+                <span className={cn("relative flex items-center gap-2", (poster || remotePoster) && "rounded-full bg-black/55 px-3 py-1.5 text-white")}>
+                    {phase === "loading" ? <><X className="size-4" />取消加载</> : <><Play className="size-4" />{kind === "video" ? "播放视频" : "播放音频"}</>}
+                </span>
+            )}
         </button> : null}
     </>;
 }

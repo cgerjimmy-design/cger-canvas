@@ -1,7 +1,8 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { renameSyncWithWin32Retry } from "../utils/win32.js";
 
 export const home = homedir();
 export const channel = join(home, "CGER-Canvas-MCP");
@@ -15,8 +16,18 @@ export function directory(path: string) {
 }
 export function atomic(file: string, value: string) {
     const temp = file + "." + randomUUID() + ".tmp";
-    writeFileSync(temp, value, { mode: 0o600, flag: "wx" });
-    renameSync(temp, file);
+    let fd: number | undefined;
+    try {
+        fd = openSync(temp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+        writeFileSync(fd, value, "utf8");
+        fsyncSync(fd);
+        closeSync(fd);
+        fd = undefined;
+        renameSyncWithWin32Retry(temp, file);
+    } finally {
+        if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore */ } }
+        rmSync(temp, { force: true });
+    }
 }
 
 export function install(client: string, source: string) {
@@ -24,15 +35,16 @@ export function install(client: string, source: string) {
         process.execPath;
     const appdata =
         process.platform === "win32"
-            ? process.env.APPDATA || join(home, "AppData/Roaming")
-            : join(home, "Library/Application Support");
+            ? process.env.APPDATA || join(home, "AppData", "Roaming")
+            : join(home, "Library", "Application Support");
     const codexHome = process.env.CODEX_HOME || join(home, ".codex");
-    if (client === "codex" && !isAbsolute(codexHome)) throw Error("CODEX_HOME 必须是绝对路径，未写入配置。");
+    const validWin32Absolute = process.platform !== "win32" || /^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/.test(codexHome);
+    if (client === "codex" && (!isAbsolute(codexHome) || !validWin32Absolute)) throw Error("CODEX_HOME 必须是绝对路径，未写入配置。");
     const configs = new Map([
         ["codex", join(codexHome, "config.toml")],
-        ["claude", join(appdata, "Claude/claude_desktop_config.json")],
-        ["antigravity", join(home, ".gemini/config/mcp_config.json")],
-        ["minimax", join(home, ".minimax/mcp.json")],
+        ["claude", join(appdata, "Claude", "claude_desktop_config.json")],
+        ["antigravity", join(home, ".gemini", "config", "mcp_config.json")],
+        ["minimax", join(home, ".minimax", "mcp.json")],
     ]);
     directory(channel);
     directory(join(channel, "inbox"));
@@ -59,8 +71,9 @@ export function install(client: string, source: string) {
     }
     const file = configs.get(client);
     if (!file) throw Error("不支持此客户端");
-    mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
-    if (client === "minimax" && !lstatSync(join(file, "..")).isDirectory()) throw Error("MiniMax 配置目录异常，未写入。");
+    const parentDir = dirname(file);
+    mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+    if (client === "minimax" && !lstatSync(parentDir).isDirectory()) throw Error("MiniMax 配置目录异常，未写入。");
     const present = existsSync(file);
     if (present && !lstatSync(file).isFile()) throw Error("配置路径异常，未写入");
     const before = present ? readFileSync(file, "utf8") : "";

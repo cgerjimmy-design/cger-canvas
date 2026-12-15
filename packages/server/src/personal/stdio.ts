@@ -10,6 +10,7 @@ import { join, extname } from "node:path";
 import { existsSync, readFileSync, lstatSync, rmSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { catalog, parsePersonal, mediaTypes } from "../../../shared/src/canvas/tools/personal.js";
+import { isUnsafeCrossPlatformFilename } from "../utils/win32.js";
 import { atomic, channel, directory, install } from "./install.js";
 
 const read = (file: string, max: number) => {
@@ -33,7 +34,7 @@ async function invoke(name: string, args: Record<string, unknown>, signal: Abort
     if (name === "canvas_media_upload") {
         const filename = String(args.filename);
         const mime = mediaTypes.get(extname(filename).slice(1).toLowerCase());
-        if (!mime || /[\/\\:\x00-\x1f]/.test(filename) || filename.startsWith(".") || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])\./i.test(filename))
+        if (!mime || filename.startsWith(".") || isUnsafeCrossPlatformFilename(filename))
             throw Error("仅接受 inbox 内的常规媒体文件名");
         const st = lstatSync(join(inbox, filename));
         if (!st.isFile() || st.nlink !== 1 || !st.size) throw Error("仅接受 inbox 中非空的常规文件");

@@ -9,6 +9,7 @@ function Film({ media, time, playing }: { media: Media; time: number; playing: b
     const ref = useRef<HTMLVideoElement>(null);
     const [error, warn] = useState("");
     const [src, url] = useState("");
+    const [attempt, setAttempt] = useState(0);
     useEffect(() => {
         const job = new AbortController();
         let local = "";
@@ -21,13 +22,18 @@ function Film({ media, time, playing }: { media: Media; time: number; playing: b
                 url(local);
             })
             .catch(() => {
-                if (!job.signal.aborted) warn("视频读取失败，可切回分镜图。");
+                if (!job.signal.aborted) warn("视频读取失败，可重试或切回分镜图。");
             });
         return () => {
             job.abort();
+            if (ref.current) {
+                ref.current.pause();
+                ref.current.removeAttribute("src");
+                ref.current.load();
+            }
             if (local) URL.revokeObjectURL(local);
         };
-    }, [media.storageKey, media.url]);
+    }, [attempt, media.storageKey, media.url]);
     useEffect(() => {
         const v = ref.current;
         if (!v || !src) return;
@@ -42,7 +48,10 @@ function Film({ media, time, playing }: { media: Media; time: number; playing: b
         return () => v.removeEventListener("loadedmetadata", sync);
     }, [time, playing, src]);
     return error ? (
-        <span role="alert">{error}</span>
+        <span role="alert" className="inline-flex flex-col items-center gap-2">
+            <span>{error}</span>
+            <button type="button" onClick={() => setAttempt((n) => n + 1)}>重试加载</button>
+        </span>
     ) : src ? (
         <video ref={ref} aria-label="预演视频" playsInline muted src={src} onError={() => warn("无法解码，请切回分镜图。")} />
     ) : (

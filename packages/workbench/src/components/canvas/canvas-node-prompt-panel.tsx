@@ -31,6 +31,8 @@ import { canvasApply, canvasFocusNode, nodeGenerate, nodeStop } from "@infinite-
 import { hostActions } from "@workbench/lib/canvas/host-actions";
 import { getPluginErrorMessage, PluginError } from "@infinite-canvas/shared/plugins";
 import { buildNodeMentionReferences } from "@workbench/lib/canvas/canvas-resource-references";
+import { bindMentions } from "@workbench/lib/canvas/linked-media";
+import { buildReorderNodeReferencesOps } from "@workbench/lib/canvas/media-sort-link";
 import { applyNodeConfigPatch } from "@workbench/lib/canvas/canvas-node-factory";
 import { isNodeGenerationStopped } from "@workbench/lib/canvas/confirm-node-stop";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
@@ -83,12 +85,38 @@ export function CanvasNodePromptPanel({ ctx, generation, mode, onImageSettingsOp
         const ids = ctx.getConnections().filter((edge) => edge.fromNodeId === fromNodeId && edge.toNodeId === toNodeId).map((edge) => edge.id);
         void ctx.commands.execute(canvasApply, { ops: [{ type: "delete_connections", ids }] }, { scope: ctx.scope }).catch(report);
     };
+    const onSortReferences = (targetId: string) => {
+        const snapshot = ctx.getSnapshot();
+        const reordered = buildReorderNodeReferencesOps(snapshot, targetId);
+        if (!reordered.changed) {
+            toast.info("当前参考素材已按文件名顺序排列", workbenchMessageOptions.info);
+            return;
+        }
+        void ctx.commands.execute(canvasApply, { ops: reordered.ops }, { scope: ctx.scope })
+            .then(() => {
+                if (reordered.boundPrompt !== undefined) setPrompt(reordered.boundPrompt);
+                toast.success("已按文件名自然排序重排参考编号", workbenchMessageOptions.success);
+            })
+            .catch(report);
+    };
 
     // A profile insertion or its undo can change this draft without switching nodes.
     useEffect(() => {
         setPrompt(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [node.id, node.metadata?.composerContent]);
+
+    // 先写好含 @图 1 / @视频 1 / @音频 1 的提示词草稿，后续连入新素材时自动将对应序号转换为真实资源引用芯片！
+    const mentionSignature = mentionReferences.map((r) => `${r.nodeId}:${r.label}`).join(";");
+    useEffect(() => {
+        if (!prompt || !mentionReferences.length || ctx.scope.signal.aborted) return;
+        const bound = bindMentions(prompt, mentionReferences);
+        if (bound !== prompt) {
+            setPrompt(bound);
+            onConfigChange(node.id, { composerContent: bound });
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [mentionSignature, node.id]);
 
     const updatePrompt = (value: string) => {
         setPrompt(value);
@@ -133,7 +161,7 @@ export function CanvasNodePromptPanel({ ctx, generation, mode, onImageSettingsOp
             )}
             <div className="composer-head">
                 <div>
-            <CanvasNodeReferenceBar references={mentionReferences} nodeId={node.id} scope={ctx.scope} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} />
+            <CanvasNodeReferenceBar references={mentionReferences} nodeId={node.id} scope={ctx.scope} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} onSortReferences={onSortReferences} />
                 </div>
                     <Tooltip><TooltipTrigger asChild>
                         <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 rounded-full" style={{ color: theme.node.text }} onClick={openExpandedEditor} aria-label="放大编辑"><Maximize2 className="size-3.5" /></Button>
@@ -212,7 +240,7 @@ export function CanvasNodePromptPanel({ ctx, generation, mode, onImageSettingsOp
             </div>}
             <CanvasDialog title="编辑提示词" open={expanded} width={760} onClose={() => setExpanded(false)}>
                 <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>
-                    <CanvasNodeReferenceBar references={mentionReferences} nodeId={node.id} scope={ctx.scope} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} />
+                    <CanvasNodeReferenceBar references={mentionReferences} nodeId={node.id} scope={ctx.scope} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} onSortReferences={onSortReferences} />
                     <CanvasPromptChipInput
                         value={prompt}
                         references={mentionReferences}

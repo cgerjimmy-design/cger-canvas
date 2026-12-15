@@ -2,13 +2,25 @@ import { PluginError, pluginErrorMessages, type PluginAdapter, type PluginErrorC
 
 export function createHttpPlugins(): PluginAdapter {
     const request = async <T>(route: string, init?: RequestInit): Promise<T> => {
-        const response = await fetch(`/api/plugins${route}`, init);
+        const timeout = AbortSignal.timeout(60_000);
+        const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+        let response: Response;
+        try {
+            response = await fetch(`/api/plugins${route}`, { ...init, signal });
+        } catch (error) {
+            init?.signal?.throwIfAborted();
+            throw new PluginError("PLUGIN_DOWNLOAD_FAILED", { cause: error });
+        }
         if (!response.ok) {
-            const result = await response.json();
-            const code: PluginErrorCode = Object.hasOwn(pluginErrorMessages, result.code) ? result.code : "PLUGIN_OPERATION_FAILED";
+            const result = await response.json().catch(() => null);
+            const code: PluginErrorCode = result && typeof result.code === "string" && Object.hasOwn(pluginErrorMessages, result.code)
+                ? result.code
+                : "PLUGIN_OPERATION_FAILED";
             throw new PluginError(code);
         }
-        return response.json();
+        return response.json().catch((error) => {
+            throw new PluginError("PLUGIN_OPERATION_FAILED", { cause: error });
+        });
     };
     const json = (method: string, body: unknown, signal?: AbortSignal): RequestInit => ({ method, headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal });
     const binary = (body: Uint8Array, signal?: AbortSignal): RequestInit => ({ method: "POST", headers: { "content-type": "application/octet-stream" }, body: new Uint8Array(body), signal });

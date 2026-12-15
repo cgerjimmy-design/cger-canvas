@@ -21,6 +21,15 @@ SetCompressorDictSize 64
 
 Section
   SetShellVarContext current
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/STAGE" $R1
+  IfErrors 0 stage_ready
+  IfFileExists "$INSTDIR\desktop\CGER-Canvas.exe" 0 stage_ready
+    nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /IM CGER-Canvas.exe /T /F'
+    Pop $R2
+    Sleep 300
+  stage_ready:
   SetOutPath "$INSTDIR"
   File "..\..\dist\release\CGER-Canvas.html"
   File "Canvas.ico"
@@ -60,6 +69,11 @@ SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
+  IfFileExists "$INSTDIR\desktop\CGER-Canvas.exe" 0 uninstall_files
+    nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /IM CGER-Canvas.exe /T /F'
+    Pop $R2
+    Sleep 300
+  uninstall_files:
   Delete "$DESKTOP\${APP}.lnk"
   Delete "$SMPROGRAMS\${APP}.lnk"
   Delete "$SMPROGRAMS\CGER 网页版（原画布数据）.lnk"

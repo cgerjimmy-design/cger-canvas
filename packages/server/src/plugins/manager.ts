@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { unpackTar } from "modern-tar";
@@ -8,6 +8,7 @@ import { createPluginPackage, fetchPluginIndex, fetchPluginTarball, pluginArchiv
 import type { FsStorage } from "../storage/fs-storage.js";
 import { readDiskJson } from "../storage/records.js";
 import { logger } from "../utils/logger.js";
+import { isPathInsideRoot, renameWithWin32Retry } from "../utils/win32.js";
 
 type Install = { registry: string; uploaded?: boolean; installedAt: string };
 type ManagerState = { config: PluginRegistryConfig; installs: Record<string, Install>; enabled: Record<string, boolean> };
@@ -91,7 +92,7 @@ export class PluginManager implements PluginAdapter {
         for (const name of await readdir(this.root).catch(() => [])) {
             const file = path.join(this.root, name);
             if (name.startsWith(".install-")) await rm(file, { recursive: true, force: true });
-            else if (name.startsWith(".backup-")) await rename(file, path.join(this.root, name.slice(".backup-".length))).catch(() => rm(file, { recursive: true, force: true }));
+            else if (name.startsWith(".backup-")) await renameWithWin32Retry(file, path.join(this.root, name.slice(".backup-".length))).catch(() => rm(file, { recursive: true, force: true }));
         }
     }
 
@@ -134,9 +135,9 @@ export class PluginManager implements PluginAdapter {
             signal.throwIfAborted();
             const target = path.join(this.root, id), backup = path.join(this.root, `.backup-${id}`);
             await rm(backup, { recursive: true, force: true });
-            const replaced = await rename(target, backup).then(() => true, (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return false; throw error; });
-            try { await rename(staging, target); }
-            catch (error) { if (replaced) await rename(backup, target); throw error; }
+            const replaced = await renameWithWin32Retry(target, backup).then(() => true, (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return false; throw error; });
+            try { await renameWithWin32Retry(staging, target); }
+            catch (error) { if (replaced) await renameWithWin32Retry(backup, target); throw error; }
             if (replaced) await rm(backup, { recursive: true, force: true });
             this.recoveryAllowed.add(id);
             await this.mutate((latest) => ({ ...latest, installs: { ...latest.installs, [id]: { registry, uploaded, installedAt: new Date().toISOString() } }, enabled: { ...latest.enabled, [id]: latest.enabled[id] ?? true } }));
@@ -195,8 +196,7 @@ export class PluginManager implements PluginAdapter {
     private async entry(record: InstalledPlugin, file: string) {
         const root = await realpath(path.join(this.root, record.package.infiniteCanvas.id));
         const target = await realpath(path.join(root, file));
-        const relative = path.relative(root, target);
-        if (relative.startsWith("..") || path.isAbsolute(relative)) throw new PluginError("PLUGIN_INVALID");
+        if (!isPathInsideRoot(root, target)) throw new PluginError("PLUGIN_INVALID");
         return target;
     }
 

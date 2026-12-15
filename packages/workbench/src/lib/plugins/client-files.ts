@@ -36,15 +36,25 @@ function workerReady(base: URL, signal: AbortSignal) {
     });
 }
 
+function resolveMountedPath(requestUrl: string, base: string): string | null {
+    try {
+        const target = new URL(requestUrl);
+        const root = new URL(base);
+        if (target.origin !== root.origin || !target.pathname.startsWith(root.pathname)) return null;
+        return target.pathname.slice(root.pathname.length).split("/").map(decodeURIComponent).join("/");
+    } catch {
+        return null;
+    }
+}
+
 function serve(event: MessageEvent) {
     if (event.source !== navigator.serviceWorker.controller || event.data?.type !== "plugin-module" || typeof event.data.url !== "string") return;
     const port = event.ports[0];
     if (!port) return;
     const reply = async () => {
         for (const [base, { record, scope }] of mounts) {
-            if (!event.data.url.startsWith(base)) continue;
-            const path = decodeURIComponent(event.data.url.slice(base.length));
-            if (!record.clientFiles!.files.includes(path)) return null;
+            const path = resolveMountedPath(event.data.url, base);
+            if (!path || !record.clientFiles!.files.includes(path)) continue;
             return scope.track(async () => {
                 const file = await plugins.clientFile!(record, path);
                 scope.assertActive();
@@ -85,9 +95,11 @@ export async function openClientFiles(record: InstalledPlugin, scope: PluginScop
         link.rel = "stylesheet";
         link.dataset.canvasPlugin = record.package.infiniteCanvas.id;
         link.href = base + filePath(path);
-        link.onload = () => resolve();
-        link.onerror = () => reject(new PluginError("PLUGIN_LOAD_FAILED"));
-        scope.signal.addEventListener("abort", () => { link.remove(); reject(scope.signal.reason); }, { once: true });
+        const cleanup = () => { link.onload = null; link.onerror = null; link.remove(); };
+        link.onload = () => { link.onload = null; link.onerror = null; resolve(); };
+        link.onerror = () => { cleanup(); reject(new PluginError("PLUGIN_LOAD_FAILED")); };
+        scope.add(cleanup);
+        scope.signal.addEventListener("abort", () => { cleanup(); reject(scope.signal.reason); }, { once: true });
         document.head.appendChild(link);
     }));
     await Promise.all(styles);

@@ -1,6 +1,6 @@
 import { shareEvent } from "@workbench/lib/canvas/share";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
-import { BookOpen, Bot, Keyboard, Settings2, Share2 } from "lucide-react";
+import { BookOpen, Bot, Cloud, Keyboard, Settings2, Share2 } from "lucide-react";
 import { applicationActions } from "@infinite-canvas/plugin-sdk/builtin";
 import { AnimatedThemeToggler } from "@workbench/components/ui/animated-theme-toggler";
 import { DOCS_URL } from "@workbench/constant/env";
@@ -8,8 +8,10 @@ import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { hostActions } from "@workbench/lib/canvas/host-actions";
 import { builtinPlugin } from "@workbench/lib/plugins/registry";
 import { useConfigStore } from "@workbench/stores/use-config-store";
+import { useCloudSyncStore } from "@workbench/services/cloud-canvas-sync";
 import { useAgentStore } from "@workbench/stores/use-agent-store";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
+import { CloudStatusDot } from "./config-cloud-sync";
 import { ContactAuthor } from "./contact-author";
 import { GitHubLink } from "./github-link";
 import { VersionReleaseModal } from "./version-release-modal";
@@ -45,6 +47,15 @@ export function registerBuiltinApplicationActions() {
                     ...items,
                     ...(canvasScope ? [
                         { id: "builtin:shortcuts", type: "action" as const, title: "快捷键", icon: <Keyboard className="size-4" />, run: () => hostActions.canvasOpenShortcuts(undefined, ctx.signal) },
+                        { id: "builtin:cloud-sync", type: "content" as const, title: "云同步与历史版本", content: (
+                            <button type="button" style={style} className="relative inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium hover:bg-muted"
+                                aria-label="云同步与历史版本" title="云同步、历史版本回滚与云分享" onClick={() => {
+                                    if (!ctx.scope.signal.aborted) useCloudSyncStore.getState().openDialog("sync");
+                                }}>
+                                <span className="relative inline-flex"><Cloud className="size-4" /><span className="absolute -right-0.5 -top-0.5"><CloudStatusDot /></span></span>
+                                <span className="hidden md:inline">云同步</span>
+                            </button>
+                        ) },
                         { id: "builtin:share", type: "content" as const, title: "分享画布", content: (
                             <button type="button" style={style} className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium hover:bg-muted"
                                 aria-label="分享画布" title="分享画布" onClick={() => {

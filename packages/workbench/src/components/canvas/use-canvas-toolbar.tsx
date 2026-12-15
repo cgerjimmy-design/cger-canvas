@@ -1,10 +1,11 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
-import { Hand, LocateFixed, MousePointer2, Palette, Puzzle, Redo2, Trash2, Undo2, Upload } from "lucide-react";
+import { Hand, LayoutGrid, LocateFixed, MousePointer2, Palette, Puzzle, Redo2, Trash2, Undo2, Upload } from "lucide-react";
 import type { PluginMenu, PluginMenuItem } from "@infinite-canvas/plugin-sdk";
-import { canvasDeleteNodes, canvasFocusNode, canvasRedo, canvasUndo, commands, menus, panels } from "@infinite-canvas/plugin-sdk/builtin";
+import { canvasApply, canvasDeleteNodes, canvasFocusNode, canvasRedo, canvasUndo, commands, menus, panels } from "@infinite-canvas/plugin-sdk/builtin";
 import { PluginError } from "@infinite-canvas/shared/plugins";
+import { autoArrangeCanvasNodes, resolveMovableUnits } from "@workbench/lib/canvas/canvas-layout";
 import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
 import type { CanvasViewController } from "@workbench/lib/canvas/canvas-view";
 import { getNodePluginId, listNodeDefinitions } from "@workbench/lib/canvas/node-registry";
@@ -45,9 +46,24 @@ export function registerCanvasToolbar(session: CanvasSession, view: CanvasViewCo
                 { id: "builtin:tool", type: "action", title: tool === "select" ? "选择" : "移动", active: true, icon: tool === "select" ? <MousePointer2 /> : <Hand />, run: () => view.setTool(view.getSnapshot().tool === "select" ? "pan" : "select") },
                 { id: "builtin:undo", type: "action", title: "撤销", disabled: !snapshot.canUndo, icon: <Undo2 />, run: () => ctx.commands.execute(canvasUndo, undefined, options).catch((error) => failed(error, "暂时无法撤销，请重试。")) },
                 { id: "builtin:redo", type: "action", title: "重做", disabled: !snapshot.canRedo, icon: <Redo2 />, run: () => ctx.commands.execute(canvasRedo, undefined, options).catch((error) => failed(error, "暂时无法重做，请重试。")) },
-                { id: "builtin:focus", type: "action", title: "居中聚焦", disabled: !snapshot.selection.nodeIds.length, icon: <LocateFixed />, run: () => {
-                    const nodeId = canvas.getSelectedIds()[0];
+                { id: "builtin:focus", type: "action", title: snapshot.selection.nodeIds.length > 1 ? "适应选中节点" : "居中聚焦", disabled: !snapshot.selection.nodeIds.length, icon: <LocateFixed />, run: () => {
+                    const selected = canvas.getSelectedIds();
+                    if (selected.length > 1) {
+                        try { view.fitView(canvas, selected); }
+                        catch (error) { failed(error, "暂时无法定位节点，请重试。"); }
+                        return;
+                    }
+                    const nodeId = selected[0];
                     if (nodeId) return ctx.commands.execute(canvasFocusNode, { nodeId }, options).catch((error) => failed(error, "暂时无法定位节点，请重试。"));
+                } },
+                { id: "builtin:auto-arrange", type: "action", title: snapshot.selection.nodeIds.length >= 2 ? "整理选中排版" : "一键整理排版", disabled: resolveMovableUnits(snapshot.nodes).length < 2, icon: <LayoutGrid />, run: () => {
+                    const latest = canvas.getSnapshot();
+                    const selected = new Set(latest.selection.nodeIds);
+                    const patches = autoArrangeCanvasNodes(latest.nodes, latest.connections, selected.size >= 2 ? selected : undefined);
+                    if (!patches.length) return;
+                    return ctx.commands.execute(canvasApply, { ops: [{ type: "move_nodes", items: patches }] }, options).then(() => {
+                        view.fitView(canvas, selected.size >= 2 ? [...selected] : undefined);
+                    }).catch((error) => failed(error, "暂时无法整理画布排版，请重试。"));
                 } },
                 { id: "builtin:upload", type: "action", title: "上传资产", icon: <Upload />, run: () => hostActions.canvasOpenMediaPicker({ position: view.getCenter() }).catch((error) => failed(error, "暂时无法选择媒体文件，请重试。")) },
                 { id: "builtin:create:separator", type: "separator" },

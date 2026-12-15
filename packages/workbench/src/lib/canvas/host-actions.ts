@@ -35,6 +35,7 @@ export type HostActionMap = {
     canvasOpenMediaPicker: [Media, void];
     canvasOpenShortcuts: [void, void];
     canvasOpenClearConfirmation: [void, void];
+    canvasSyncTasks: [{ nodeId?: string; silent?: boolean } | void, { synced: number; active: number }];
 };
 type Runs = { [K in keyof HostActionMap]?: (input: HostActionMap[K][0], context: CommandContext) => HostActionMap[K][1] | Promise<HostActionMap[K][1]> };
 type Run = (input: never, context: CommandContext) => unknown;

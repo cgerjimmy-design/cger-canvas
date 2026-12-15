@@ -6,6 +6,9 @@
   "exports": {
     "./*": "./src/*.ts"
   },
+  "scripts": {
+    "test": "node --import tsx --test src/runtime.test.ts"
+  },
   "dependencies": {
     "@infinite-canvas/shared": "workspace:*",
     "ali-oss": "6.23.0",

@@ -9,7 +9,7 @@ const us = (s: number) => Math.round(s * 1000000);
 const folder = "com.lveditor.draft";
 const settings = localforage.createInstance({ name: "cger-editor", storeName: "export" });
 type Mac = { postMessage(body: object): Promise<string> };
-const host = window as unknown as {
+const host = (typeof window !== "undefined" ? window : {}) as unknown as {
     webkit?: { messageHandlers?: { canvasDraft?: Mac } };
     showDirectoryPicker?: (args: object) => Promise<FileSystemDirectoryHandle>;
 };
@@ -137,8 +137,26 @@ export function makeDraft(pieces: Piece[], root: string, name: string, windows: 
     return { file, content, meta, files: [...files.values()] };
 }
 
+export function normalizeJianyingDraftRoot(entered: string, expectedFolder = folder): string {
+    const unquoted = entered.trim().replace(/^["']+|["']+$/g, "").trim();
+    const isUnc = /^\\\\[^\\/]+\\[^\\/]+/.test(unquoted) || /^\/\/[^\\/]+\/[^\\/]+/.test(unquoted);
+    const slashNormalized = unquoted.replaceAll("\\", "/").replace(/\/+$/, "");
+    const root = isUnc ? "//" + slashNormalized.replace(/^\/+/, "") : slashNormalized.replace(/\/{2,}/g, "/");
+    const validPrefix = /^(?:[A-Za-z]:\/|\/\/[^/]+\/[^/]+\/|\/)/.test(root);
+    const isWindowsLike = /^(?:[A-Za-z]:\/|\/\/)/.test(root);
+    const suffix = "/" + expectedFolder;
+    const matchesFolder = isWindowsLike
+        ? root.toLowerCase().endsWith(suffix.toLowerCase())
+        : root.endsWith(suffix);
+    const segments = root.split("/").filter(Boolean);
+    if (!validPrefix || !matchesFolder || segments.includes("..")) {
+        throw Error("请输入所选草稿目录的完整路径。");
+    }
+    return isWindowsLike ? root.slice(0, root.length - suffix.length) + suffix : root;
+}
+
 async function browserFolder(change: boolean) {
-    if (!host.showDirectoryPicker) throw Error("请用桌面版 Chrome、Edge 或 CGER Mac 应用送剪映。");
+    if (!host.showDirectoryPicker) throw Error("请用桌面版 Chrome、Edge 或 CGER 桌面应用送剪映。");
     if (!change && recent) {
         const handle = recent.dir as FileSystemDirectoryHandle & { requestPermission: (o: object) => Promise<string> };
         try {
@@ -148,19 +166,13 @@ async function browserFolder(change: boolean) {
         }
     }
     const dir = await host.showDirectoryPicker({ mode: "readwrite", id: "cger-jianying" });
-    if (dir.name !== folder) throw Error("请在剪映设置中查看草稿目录，选择其中的 com.lveditor.draft 文件夹。");
+    if (dir.name.toLowerCase() !== folder.toLowerCase()) throw Error("请在剪映设置中查看草稿目录，选择其中的 com.lveditor.draft 文件夹。");
     const entered = window.prompt(
         "浏览器无法读取文件夹的完整路径。请粘贴刚才所选 com.lveditor.draft 文件夹的绝对路径，供剪映定位素材。",
         recent?.root || "",
     );
     if (!entered) throw new DOMException("已取消", "AbortError");
-    const root = entered
-        .trim()
-        .replace(/^["']|["']$/g, "")
-        .replaceAll("\\", "/")
-        .replace(/\/+$/, "");
-    if (!/^(?:[A-Za-z]:\/|\/)/.test(root) || !root.endsWith("/" + folder) || root.split("/").includes(".."))
-        throw Error("请输入所选草稿目录的完整路径。");
+    const root = normalizeJianyingDraftRoot(entered);
     recent = { dir, root };
     await settings.setItem("target", recent).catch(() => {});
     return recent;
@@ -173,7 +185,7 @@ export async function sendToJianying(pieces: Piece[], change: boolean, signal: A
     const root = mac ? await mac.postMessage({ action: "begin", name, change }) : dest!.root;
     if (!root) throw new DOMException("已取消", "AbortError");
     try {
-        const { files, meta, content, file } = makeDraft(pieces, root, name, /^[a-z]:\//i.test(root));
+        const { files, meta, content, file } = makeDraft(pieces, root, name, /^(?:[a-z]:\/|\/\/)/i.test(root));
         let project: FileSystemDirectoryHandle | undefined;
         if (dest) {
             const existing = await dest.dir.getDirectoryHandle(name).catch((e) => {

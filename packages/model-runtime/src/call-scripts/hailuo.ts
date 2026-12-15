@@ -13,7 +13,11 @@ export const hailuoScripts = [createVideoProtocolScript(
         url: root + "/query/video_generation?task_id=" + encodeURIComponent(taskId),
         headers,
     });
-    if (state.base_resp?.status_code !== 0) {
+    const code = state?.base_resp?.status_code;
+    if ([1000, 1001, 1002, 2049].includes(code)) {
+        throw new Error("MODEL_BUSY");
+    }
+    if (code !== 0) {
         return { status: "failed" };
     }
     if (state.status === "Success") {
@@ -23,7 +27,11 @@ export const hailuoScripts = [createVideoProtocolScript(
             headers,
             params: { file_id: state.file_id },
         });
-        if (file.base_resp.status_code !== 0) {
+        const fileCode = file?.base_resp?.status_code;
+        if ([1000, 1001, 1002, 2049].includes(fileCode)) {
+            throw new Error("MODEL_BUSY");
+        }
+        if (fileCode !== 0) {
             return { status: "failed" };
         }
         return {

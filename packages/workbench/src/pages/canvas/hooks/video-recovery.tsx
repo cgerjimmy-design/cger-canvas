@@ -5,6 +5,7 @@ import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import type { CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
 import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
 import { missingOrder } from "@workbench/lib/canvas/canvas-generation-helpers";
+import { subscribeRuntimeWake } from "@workbench/lib/local-socket";
 import { cgerBase, isCgerUrl } from "@workbench/lib/model-utils";
 import { storage } from "@workbench/services/storage/runtime";
 import { videoChannelFingerprint } from "@workbench/services/api/video";
@@ -16,9 +17,13 @@ import { toast } from "sonner";
 type Row = { id: string; created: number; model: string; state: string; seconds?: number; resolution?: string };
 type Choice = { title: string; rows: Row[]; pick: (row: Row) => Promise<void> };
 type Proof = { run: string; model: string; fingerprint: string };
+type AutoAttempt = { run: string; count: number; lastAt: number };
+
 const key = (session: CanvasSession, node: string) => "cger:video-order:" + JSON.stringify([session.projectId, node]);
 const video = builtinCallScripts.find(s => s.id === "cger-video")!;
 const states: Record<string, string> = { completed: "已完成", processing: "生成中", checking: "查询中", queued: "排队中", submitting: "提交中", failed: "已失败", uncertain: "待核对" };
+const MAX_AUTO_RECOVERY_ATTEMPTS = 6;
+
 // Write the receipt before POST. Only the original device, project, node and channel can resume automatically.
 export async function reserveOrder(session: CanvasSession, node: string, config: AiConfig, run: string, fingerprint: string) {
     const call = resolveModelRequestConfig(config, config.model || config.videoModel);
@@ -36,14 +41,16 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
     const [choice, setChoice] = useState<Choice | null>(null);
     const [busy, setBusy] = useState(false);
     const active = useRef(new Set<string>());
+    const autoAttempts = useRef(new Map<string, AutoAttempt>());
+
     const find = useCallback(async (node: CanvasNodeData, automatic = false) => {
-        if (active.current.has(node.id)) return;
+        if (active.current.has(node.id)) return false;
         active.current.add(node.id);
         try {
             await Promise.all([callScriptsReady, channelWrites.flush()]);
             const proof = await storage.preferences.getItem<Proof>(key(session, node.id));
             const exact = !!proof && proof.run === node.metadata?.cgerRecoveryId;
-            if (automatic && !exact) return;
+            if (automatic && !exact) return false;
             const config = useConfigStore.getState().config;
             const selected = exact ? proof.model : node.metadata?.model;
             if (!selected) throw new Error("请先选定原来的 CGER 视频模型和 Key。");
@@ -62,6 +69,7 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
                     current.metadata?.cgerRecoveryId !== node.metadata?.cgerRecoveryId || current.metadata?.status !== "error")
                     throw new ModelExecutionError("MODEL_TASK_CONFLICT");
                 await recover(current, model, run, id, fingerprint, video.source, submittedAt);
+                return true;
             };
             if (automatic) return await bind("receipt:" + run, node.metadata?.generationSubmittedAt);
             const timeout = AbortSignal.timeout(20_000);
@@ -75,14 +83,52 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
             if (!Array.isArray(list)) throw new Error("暂时无法读取生成记录，请稍后再试。");
             const rows = list.filter((r: Row) => r.model === call.model && /^job_[0-9a-f]{32}$/.test(r.id));
             session.signal.throwIfAborted();
-            setChoice({ title: call.model, rows, pick: row => bind(row.id, Number.isFinite(row.created) && row.created > 0 ? row.created * 1000 : undefined) });
+            setChoice({ title: call.model, rows, pick: async row => { await bind(row.id, Number.isFinite(row.created) && row.created > 0 ? row.created * 1000 : undefined); } });
+            return true;
         } catch (error) {
-            if (!session.signal.aborted) toast.error(error instanceof Error ? error.message : "找回失败，未重新生成。");
+            if (!automatic && !session.signal.aborted) toast.error(error instanceof Error ? error.message : "找回失败，未重新生成。");
+            return false;
         } finally { active.current.delete(node.id); }
     }, [recover, session]);
+
+    const recoverAllMissing = useCallback(async (force = false, targetNodeId?: string): Promise<number> => {
+        if (session.signal.aborted) return 0;
+        const now = Date.now();
+        let started = 0;
+        for (const node of session.getSnapshot().nodes) {
+            if (targetNodeId && node.id !== targetNodeId) continue;
+            const recoveryId = typeof node.metadata?.cgerRecoveryId === "string" ? node.metadata.cgerRecoveryId : "";
+            if (!missingOrder(node) || !recoveryId || active.current.has(node.id)) continue;
+            const record = autoAttempts.current.get(node.id);
+            if (!force && record && record.run === recoveryId) {
+                if (record.count >= MAX_AUTO_RECOVERY_ATTEMPTS) continue;
+                const cooldownMs = Math.min(60_000, 5_000 * 2 ** Math.max(0, record.count - 1));
+                if (now - record.lastAt < cooldownMs) continue;
+            }
+            const nextCount = record && record.run === recoveryId ? (force ? 1 : record.count + 1) : 1;
+            autoAttempts.current.set(node.id, { run: recoveryId, count: nextCount, lastAt: now });
+            started += 1;
+            void find(node, true);
+        }
+        return started;
+    }, [find, session]);
+
+    // 不仅在进入画布时自动找回，在开着画布期间若提交遭遇闪断产生 cgerRecoveryId 或网络恢复唤醒时，
+    // 也自动凭本机预存回执（receipt:<run>）无感衔接查原单（0 重发新单、0 二次扣费），免关画布！
     useEffect(() => {
-        for (const node of session.getSnapshot().nodes) if (missingOrder(node) && node.metadata?.cgerRecoveryId) void find(node, true);
-    }, [session, find]);
+        void recoverAllMissing(false);
+        const unsubscribeSession = session.subscribe(() => {
+            void recoverAllMissing(false);
+        });
+        const unsubscribeWake = subscribeRuntimeWake((reason) => {
+            void recoverAllMissing(reason === "manual-sync" || reason === "online");
+        });
+        return () => {
+            unsubscribeSession();
+            unsubscribeWake();
+        };
+    }, [recoverAllMissing, session]);
+
     const dialog = choice && <CanvasDialog open title="找回原单" width={540} onClose={() => setChoice(null)}>
         <p className="mb-3 text-sm">当前 Key · {choice.title} · 近 48 小时</p>
         <p className="mb-3 text-xs text-muted-foreground">按本地时间和任务号核对。选中后只查原任务，结果会回到当前节点，不会重复扣费。</p>
@@ -98,5 +144,5 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
             </div>)}
         </div>
     </CanvasDialog>;
-    return { find, dialog };
+    return { find, recoverAllMissing, dialog };
 }

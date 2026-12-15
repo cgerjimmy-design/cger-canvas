@@ -5,7 +5,7 @@ import { nodeOpenPanel } from "@infinite-canvas/plugin-sdk/builtin";
 import { CanvasNodeType, type Position } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { formatConfigReference, parseComposerTokens } from "@infinite-canvas/shared/canvas/config-references";
 import { PluginError } from "@infinite-canvas/shared/plugins";
-import { executeCommand } from "@workbench/lib/plugins/commands";
+import { canExecuteCommand, executeCommand } from "@workbench/lib/plugins/commands";
 import { bindHostActions } from "./host-actions";
 import type { CanvasSession } from "./canvas-session";
 import { cloneNodeForCopy } from "./node-copy";
@@ -21,9 +21,15 @@ export function registerCanvasClipboard(session: CanvasSession, onAvailable?: (a
     };
     function copyFragment(nodeIds: string[], context: CommandContext): CanvasClipboardFragment {
         const snapshot = getCanvas(context).getSnapshot();
-        const selected = new Set(nodeIds);
+        const requested = new Set(nodeIds);
+        const byId = new Map(snapshot.nodes.map((node) => [node.id, node]));
+        if (!requested.size || [...requested].some((id) => !byId.has(id))) throw new PluginError("PLUGIN_NOT_FOUND");
+        const selected = new Set(requested);
+        // Include member nodes when copying a Group so the group and its contents stay intact.
+        for (const node of snapshot.nodes) {
+            if (node.metadata?.groupId && requested.has(node.metadata.groupId)) selected.add(node.id);
+        }
         const nodes = snapshot.nodes.filter((node) => selected.has(node.id));
-        if (!selected.size || nodes.length !== selected.size) throw new PluginError("PLUGIN_NOT_FOUND");
         return structuredClone({
             projectId: session.projectId,
             nodes: nodes.map(cloneNodeForCopy),
@@ -45,8 +51,22 @@ export function registerCanvasClipboard(session: CanvasSession, onAvailable?: (a
             right: Math.max(rect.right, node.position.x + node.width),
             bottom: Math.max(rect.bottom, node.position.y + node.height),
         }), { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity });
-        const dx = position.x - (bounds.left + bounds.right) / 2;
-        const dy = position.y - (bounds.top + bounds.bottom) / 2;
+        const baseDx = position.x - (bounds.left + bounds.right) / 2;
+        const baseDy = position.y - (bounds.top + bounds.bottom) / 2;
+        const existingNodes = getCanvas(context).getSnapshot().nodes;
+        let step = 0;
+        while (
+            step < 24 &&
+            fragment.nodes.some((source) => {
+                const candidateX = source.position.x + baseDx + step * 32;
+                const candidateY = source.position.y + baseDy + step * 32;
+                return existingNodes.some((existing) => Math.abs(existing.position.x - candidateX) < 12 && Math.abs(existing.position.y - candidateY) < 12);
+            })
+        ) {
+            step += 1;
+        }
+        const dx = baseDx + step * 32;
+        const dy = baseDy + step * 32;
         const ids = new Map(fragment.nodes.map((node) => [node.id, nanoid()]));
         const nodes = fragment.nodes.map((source) => {
             const node = cloneNodeForCopy(source);
@@ -83,9 +103,11 @@ export function registerCanvasClipboard(session: CanvasSession, onAvailable?: (a
         ], { selection: { nodeIds: nodes.map((node) => node.id), connectionId: null } });
         await session.flush();
         const latest = getCanvas(context).getSnapshot();
+        const openPanelOptions = { scope: context.scope, signal: context.signal, session };
         if (nodes[0].type !== CanvasNodeType.Group && latest.nodes.some((node) => node.id === nodes[0].id) &&
-            (!fromPage || latest.selection.nodeIds.includes(nodes[0].id))) {
-            await executeCommand(nodeOpenPanel, { nodeId: nodes[0].id }, { scope: context.scope, signal: context.signal, session });
+            (!fromPage || latest.selection.nodeIds.includes(nodes[0].id)) &&
+            canExecuteCommand(nodeOpenPanel, { nodeId: nodes[0].id }, openPanelOptions)) {
+            await executeCommand(nodeOpenPanel, { nodeId: nodes[0].id }, openPanelOptions);
         }
         getCanvas(context);
         return result;

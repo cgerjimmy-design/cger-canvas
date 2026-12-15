@@ -39,6 +39,31 @@ export function assetCoverUrl(asset: Asset) {
     return asset.kind === "image" ? asset.coverUrl || previewUrlFor(asset.data.storageKey) : asset.coverUrl;
 }
 
+/**
+ * 当画布节点仅持有已过期的 1 小时远端临时签名 URL 或本地刚写入的引用时，
+ * 自动从已持久化的资产库（useAssetStore）回查同源本地 storageKey，实现无感自愈回显。
+ */
+export function findPersistedAssetStorageKey(
+    kind: "image" | "video" | "audio",
+    criteria: { storageKey?: string; url?: string; nodeId?: string },
+): string | undefined {
+    const { storageKey, url, nodeId } = criteria;
+    if (!storageKey && !url && !nodeId) return undefined;
+    const list = useAssetStore.getState().assets;
+    for (const asset of list) {
+        if (asset.kind !== kind || !asset.data.storageKey) continue;
+        if (storageKey && asset.data.storageKey === storageKey) return asset.data.storageKey;
+        if (url) {
+            const assetUrl = asset.kind === "image" ? asset.data.dataUrl : asset.data.url;
+            if (assetUrl && assetUrl === url) return asset.data.storageKey;
+        }
+        if (nodeId && (asset.metadata as { nodeId?: unknown } | undefined)?.nodeId === nodeId) {
+            return asset.data.storageKey;
+        }
+    }
+    return undefined;
+}
+
 let lastLocalAssets: Asset[] = [];
 let lastLocalFolders: AssetFolder[] = [];
 let fullReplacement: { assets: Asset[]; folders: AssetFolder[] } | undefined;

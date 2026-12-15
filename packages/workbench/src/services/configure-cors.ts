@@ -1,6 +1,7 @@
 import { bucketOrigin, signCors } from "@infinite-canvas/model-runtime/bucket-cors";
 import type { ObjectStorageConfig } from "@infinite-canvas/shared/object-storage";
-import { probeViewer, bucketFetch, desktopBucket, viewerOrigin } from "./bucket-transport";
+import { probeViewer, bucketFetch, desktopBucket, directBucket, viewerOrigin } from "./bucket-transport";
+import { network } from "@workbench/services/network/runtime";
 
 type Config = ObjectStorageConfig;
 const children = (node: Element, tag: string) => Array.from(node.children).filter(child => child.localName === tag);
@@ -10,7 +11,8 @@ const rejected = "无法完整识别原有规则，已停止修改。请在云�
 const cloud = (c: Config) => c.provider === "oss" ? "阿里云 OSS" : "腾讯云 COS";
 export const permissions = (c: Config) => c.provider === "oss"
     ? ["oss:GetBucketCors", "oss:PutBucketCors"] : ["cos:GetBucketCORS", "cos:PutBucketCORS"];
-const editor = !desktopBucket && location.protocol === "https:" && location.origin !== viewerOrigin ? location.origin : "";
+const loc = typeof location !== "undefined" ? location : undefined;
+const editor = !desktopBucket && loc?.protocol === "https:" && loc.origin !== viewerOrigin ? loc.origin : "";
 export const editorOrigin = editor;
 function parse(xml: string) {
     if (/<!(?:DOCTYPE|ENTITY)/i.test(xml)) throw new StorageIssue(rejected);
@@ -67,7 +69,16 @@ function ruleSignature(rule: Element) {
 async function request(config: Config, signal: AbortSignal, xml?: string) {
     signal.throwIfAborted();
     const signed = await signCors(config, xml);
-    const response = await bucketFetch(signed.url, { ...signed, signal, credentials: "omit", cache:"no-store", redirect:"error", referrerPolicy:"no-referrer" });
+    const targetUrl = directBucket(signed.url) ? signed.url : network.url(signed.url, "sync");
+    const viaProxy = targetUrl !== signed.url && network.kind === "server";
+    const response = await bucketFetch(targetUrl, {
+        ...signed,
+        signal,
+        credentials: viaProxy ? "same-origin" : "omit",
+        cache: "no-store",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+    });
     const body = await response.text();
     if (response.ok) return body;
     const code = body.trim().startsWith("<") ? values(parse(body), "Code")[0] : "";

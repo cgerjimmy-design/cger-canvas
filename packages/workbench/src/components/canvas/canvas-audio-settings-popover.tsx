@@ -6,6 +6,7 @@ import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { AudioSettingsPanel } from "@workbench/components/audio-settings-panel";
 import { audioFormatLabel, audioSpeedLabel, audioVoiceLabel } from "@workbench/lib/audio-generation";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
+import { isImeComposing } from "@workbench/lib/keyboard-event";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import type { AiConfig } from "@workbench/stores/use-config-store";
 
@@ -36,7 +37,7 @@ export function CanvasAudioSettingsPopover({ config, onConfigChange, buttonClass
         };
 
         const escape = (event: KeyboardEvent) => {
-            if (event.key !== "Escape" || event.isComposing) return;
+            if (event.key !== "Escape" || isImeComposing(event)) return;
             event.preventDefault();
             event.stopPropagation();
             setOpen(false);

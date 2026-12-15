@@ -9,7 +9,8 @@ export async function createZip(files: ZipFile[]) {
     const results = await Promise.allSettled(
         files.map(async (file) => {
             const data = new Uint8Array(await new Blob([file.data]).arrayBuffer());
-            return [file.name, data] as const;
+            const posixName = file.name.replace(/\\+/g, "/").replace(/^\/+/, "");
+            return [posixName, data] as const;
         }),
     );
     const entries = results.map((result) => {
@@ -21,5 +22,5 @@ export async function createZip(files: ZipFile[]) {
 
 export async function readZip(file: Blob) {
     const entries = unzipSync(new Uint8Array(await file.arrayBuffer()));
-    return new Map(Object.entries(entries).map(([name, data]) => [name, new Blob([data])]));
+    return new Map(Object.entries(entries).map(([name, data]) => [name.replace(/\\+/g, "/").replace(/^\/+/, ""), new Blob([data])]));
 }

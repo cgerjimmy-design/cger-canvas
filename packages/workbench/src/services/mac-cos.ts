@@ -5,10 +5,11 @@ const bridge = host.webkit?.messageHandlers?.canvasCOS;
 export const macBucketHost = bridge && host.canvasCOSHost;
 export const macPrefix = host.canvasCOSPrefix || "CGER";
 const preference = "cger-canvas:use-own-bucket";
-export const useMacBucket = () => Boolean(macBucketHost && localStorage.getItem(preference) !== "yes");
+const hasLocalStorage = () => typeof localStorage !== "undefined" && Boolean(localStorage) && typeof localStorage.getItem === "function";
+export const useMacBucket = () => Boolean(macBucketHost && (!hasLocalStorage() || localStorage.getItem(preference) !== "yes"));
 
 export function chooseMacBucket(enabled: boolean) {
-    if (macBucketHost) localStorage.setItem(preference, enabled ? "no" : "yes");
+    if (macBucketHost && hasLocalStorage()) localStorage.setItem(preference, enabled ? "no" : "yes");
 }
 
 export const chunkBase64 = (chunk: Blob) => new Promise<string>((resolve, reject) => {

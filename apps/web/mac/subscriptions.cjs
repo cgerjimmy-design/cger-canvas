@@ -4,7 +4,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { spawn, execFileSync } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const home = os.homedir();
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "cger-work-"));
@@ -16,17 +16,44 @@ if (windows) {
     for (const key of ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "SystemRoot", "COMSPEC", "ProgramFiles", "USERNAME"]) {
         if (process.env[key]) env[key] = process.env[key];
     }
+    env.SystemRoot = env.SystemRoot || process.env.WINDIR || "C:\\Windows";
+    env.LOCALAPPDATA = env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    env.APPDATA = env.APPDATA || path.join(home, "AppData", "Roaming");
+    env.ProgramFiles = env.ProgramFiles || "C:\\Program Files";
 }
 env.PATH = windows ? [path.dirname(process.execPath), path.join(env.SystemRoot, "System32"), env.SystemRoot].join(";")
     : [path.dirname(process.execPath), home + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
+const TRANSIENT_FS_LOCK_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
+function renameSyncWithRetry(from, to, attempts = 6) {
+    let delayMs = 15;
+    for (let i = 0; ; i++) {
+        try {
+            fs.renameSync(from, to);
+            return;
+        } catch (err) {
+            if (!err || !TRANSIENT_FS_LOCK_CODES.has(err.code) || i + 1 >= attempts) throw err;
+            try { Atomics.wait(sleepBuffer, 0, 0, delayMs); } catch {}
+            delayMs = Math.min(160, delayMs * 2);
+        }
+    }
+}
 const tasks = new Set();
 function stop(p) {
     if (p && p.exitCode === null && !p.signalCode) {
         try {
-            if (windows) p.kill();
-            else process.kill(-p.pid, "SIGTERM");
+            if (windows && p.pid) {
+                execFileSync(path.join(env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"), ["/PID", String(p.pid), "/T", "/F"], {
+                    windowsHide: true,
+                    stdio: "ignore",
+                });
+            } else if (windows) {
+                p.kill();
+            } else {
+                process.kill(-p.pid, "SIGTERM");
+            }
         } catch {
-            p.kill();
+            try { p.kill(); } catch {}
         }
     }
 }
@@ -175,7 +202,7 @@ async function codexCatalog() {
     });
 
     try {
-        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.5" } });
+        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.6" } });
         send({ method: "initialized", params: {} });
         const { account } = await rpc("account/read", { refreshToken: false });
         if (!account) refuse("未登录 Codex。请在官方桌面版用 ChatGPT 登录。" + (windows ? "使用 WSL 时还需在 Windows 端登录。" : ""));
@@ -289,7 +316,8 @@ async function codexRun(req, model) {
             .find((x) => x.type === "thread.started");
         if (/^[a-f0-9-]{36}$/i.test(start?.thread_id || "")) {
             const dir = path.join(env.CODEX_HOME || path.join(home, ".codex"), "generated_images", start.thread_id);
-            if (fs.existsSync(dir) && fs.realpathSync(dir) === dir) {
+            const realDir = fs.existsSync(dir) ? (fs.realpathSync.native || fs.realpathSync)(dir) : "";
+            if (realDir && path.relative(realDir, dir) === "") {
                 for (const name of fs.readdirSync(dir)) {
                     const file = path.join(dir, name);
                     if (!name.toLowerCase().endsWith(".png") || !fs.lstatSync(file).isFile()) continue;
@@ -391,7 +419,7 @@ async function miniCatalog() {
     const call = (id, method, params) => proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
     proc.once("error", () => lines.close());
     try {
-        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.5" } });
+        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.6" } });
         for await (const line of lines) {
             if (!line.startsWith("{")) continue;
             const res = JSON.parse(line);
@@ -479,7 +507,7 @@ async function doubaoRun(req, model, catalog) {
     try {
         const expires = Date.now() + 40000; // existing MCP acknowledgement window; no generation deadline
         fs.writeFileSync(temp, JSON.stringify({ id, instance, pid: process.pid, expires, text: req.text }), { mode: 0o600, flag: "wx" });
-        fs.renameSync(temp, ask);
+        renameSyncWithRetry(temp, ask);
         while (!privateFile(answer)) {
             if (connected() !== instance) refuse("豆包连接已断开，请在豆包核对该任务。未自动重发。");
             if (Date.now() >= expires && privateFile(ask)) refuse("豆包未接单，请在专用对话重新启动接单。未自动重发。");

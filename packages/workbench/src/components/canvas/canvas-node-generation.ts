@@ -1,6 +1,6 @@
 import type { AiTextMessage } from "@infinite-canvas/shared/model-execution";
 
-import { resolveMentions } from "@workbench/lib/canvas/linked-media";
+import { bindMentions, mentionLabel, resolveMentions } from "@workbench/lib/canvas/linked-media";
 import { imageReferenceLabel } from "@workbench/lib/image-reference-prompt";
 import type { ReferenceImage } from "@workbench/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
@@ -47,9 +47,22 @@ function usesComposerSelection(inputs: NodeGenerationInput[], tokens: ReturnType
     return tokens.some((token) => token.type === "reference" && inputs.some(i => i.nodeId === token.nodeId && (i.type === "group" || i.type === "text")));
 }
 
+function bindPromptWithInputs(inputs: NodeGenerationInput[], prompt: string): string {
+    const resourceInputs = flattenGenerationInputs(inputs);
+    const counts = { image: 0, video: 0, audio: 0, text: 0 };
+    return bindMentions(
+        prompt,
+        resourceInputs.map((item) => ({
+            nodeId: item.nodeId,
+            kind: item.type,
+            label: mentionLabel(item.type, ++counts[item.type]),
+        })),
+    );
+}
+
 // A text or group token switches generation to the explicitly selected inputs.
 export function hasQuotedVideo(inputs: NodeGenerationInput[], prompt: string) {
-    const tokens = parseComposerTokens(prompt);
+    const tokens = parseComposerTokens(bindPromptWithInputs(inputs, prompt));
     const selected = usesComposerSelection(inputs, tokens)
         ? inputs.filter(input => tokens.some(t => t.type === "reference" && t.nodeId === input.nodeId))
         : inputs;
@@ -58,13 +71,14 @@ export function hasQuotedVideo(inputs: NodeGenerationInput[], prompt: string) {
 
 export function buildNodeGenerationContext(nodeId: string, nodes: readonly ReadonlyCanvasNode[], connections: readonly ReadonlyCanvasConnection[], prompt: string, binding?: ScopeBinding): NodeGenerationContext {
     const inputs = buildNodeGenerationInputs(nodeId, nodes, connections, "execute", binding);
-    const tokens = parseComposerTokens(prompt);
+    const boundPrompt = bindPromptWithInputs(inputs, prompt);
+    const tokens = parseComposerTokens(boundPrompt);
     if (usesComposerSelection(inputs, tokens)) {
         return buildComposerGenerationContext(inputs, tokens);
     }
 
     const resourceInputs = flattenGenerationInputs(inputs);
-    prompt = resolveMentions(prompt, resourceInputs);
+    prompt = resolveMentions(boundPrompt, resourceInputs);
     let textIndex = 0;
     const upstreamText = resourceInputs.flatMap((input) => (input.text ? [textBlock(generationLabel("text", textIndex++), input.text)] : [])).join("\n\n");
     const referenceImages = resourceInputs.map((input) => input.image).filter((image): image is ReferenceImage => Boolean(image));

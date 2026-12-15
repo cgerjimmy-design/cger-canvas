@@ -3,8 +3,7 @@ import { toast } from "sonner";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Puzzle } from "lucide-react";
 import { getPluginErrorMessage, selectPluginVersion, type PluginIndex } from "@infinite-canvas/shared/plugins";
-import { APP_VERSION } from "@workbench/constant/env";
-import { installPlugin } from "@workbench/lib/plugins/manager";
+import { installPlugin, resolvePluginHostVersion } from "@workbench/lib/plugins/manager";
 import { plugins as adapter } from "@workbench/services/plugins/runtime";
 import { usePluginStore } from "@workbench/stores/use-plugin-store";
 
@@ -31,7 +30,7 @@ export function PluginMarket() {
         {!index && !error ? <p className="py-6 text-center text-sm opacity-60">正在加载…</p> : null}
         <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,320px),1fr))] gap-4">
             {index?.plugins.map((entry) => {
-                const latest = selectPluginVersion(entry, "latest", APP_VERSION);
+                const latest = selectPluginVersion(entry, "latest", resolvePluginHostVersion());
                 const current = installed.find((record) => record.package.name === entry.name)?.package.version;
                 return <article key={entry.name} className="flex min-w-0 flex-col gap-3 rounded-xl border border-current/10 p-5">
                     <div className="flex items-center gap-3">

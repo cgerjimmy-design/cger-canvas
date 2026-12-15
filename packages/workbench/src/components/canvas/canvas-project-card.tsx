@@ -8,6 +8,7 @@ import { useCanvasStore, type CanvasProject } from "@workbench/stores/canvas/use
 import { useCanvasUiStore } from "@workbench/stores/canvas/use-canvas-ui-store";
 import { useProjectExport } from "@workbench/hooks/use-project-export";
 import { useCanvasProjectActions } from "@workbench/hooks/use-canvas-project-actions";
+import { isImeComposing } from "@workbench/lib/keyboard-event";
 
 export function CanvasProjectCard({ project }: { project: CanvasProject }) {
     const exportProjects = useProjectExport();
@@ -77,7 +78,18 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
                     aria-label={`选择 ${project.title}`}
                 />
                 {editing ? (
-                    <Input aria-label="画布名称" value={editingTitle} onClick={(event) => event.stopPropagation()} onChange={(event) => changeTitle(event.target.value)} onKeyDown={(event) => event.key === "Enter" && !event.nativeEvent.isComposing && saveTitle()} autoFocus />
+                    <Input
+                        aria-label="画布名称"
+                        value={editingTitle}
+                        onClick={(event) => event.stopPropagation()}
+                        onChange={(event) => changeTitle(event.target.value)}
+                        onKeyDown={(event) => {
+                            if (isImeComposing(event)) return;
+                            if (event.key === "Enter") void saveTitle();
+                            if (event.key === "Escape") cancelTitleEditing();
+                        }}
+                        autoFocus
+                    />
                 ) : (
                     <button
                         type="button"

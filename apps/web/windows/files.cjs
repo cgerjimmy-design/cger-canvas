@@ -36,11 +36,29 @@ function prepare(root) {
     }
     for (const item of layout) within(root, item.split("/"), true);
 }
+const TRANSIENT_FS_LOCK_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
+function syncSleep(ms) {
+    try { Atomics.wait(sleepBuffer, 0, 0, ms); } catch {}
+}
+function renameSyncWithRetry(from, to, attempts = 6, renameFn = fs.renameSync, sleepFn = syncSleep) {
+    let delayMs = 15;
+    for (let i = 0; ; i++) {
+        try {
+            renameFn(from, to);
+            return;
+        } catch (err) {
+            if (!err || !TRANSIENT_FS_LOCK_CODES.has(err.code) || i + 1 >= attempts) throw err;
+            sleepFn(delayMs);
+            delayMs = Math.min(160, delayMs * 2);
+        }
+    }
+}
 function write(file, text) {
     const tmp = path.join(check(path.dirname(file)), "." + randomUUID());
     try {
         fs.writeFileSync(tmp, text, {flag:"wx", mode:0o600});
-        fs.renameSync(tmp, file);
+        renameSyncWithRetry(tmp, file);
     } finally { fs.rmSync(tmp, {force:true}); }
 }
 function fileInfo(file) {
@@ -135,7 +153,9 @@ function createFiles(data, pick, reveal) {
         if (!base && op === "folderList") return {entries:[]};
         ensure(base);
         if (op === "folderPrepare") {prepare(base);return true;}
-        if (req.expectedRoot !== undefined) ensure(req.expectedRoot === base);
+        if (req.expectedRoot !== undefined) {
+            ensure(req.expectedRoot === base || (process.platform === "win32" && path.win32.relative(req.expectedRoot, base) === ""));
+        }
         const dir = within(base, parts);
         if (op === "folderReveal") return reveal(dir);
         if (op === "folderList") {
@@ -187,4 +207,4 @@ function createFiles(data, pick, reveal) {
         if (nonce) try {link({op:"disconnect",instance:nonce});} catch {}
     }};
 }
-module.exports={createFiles,prepare,layout};
+module.exports={createFiles,prepare,layout,renameSyncWithRetry};

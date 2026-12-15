@@ -4,12 +4,13 @@ import { desktopBucket, viewerOrigin, bucketFetch } from "@workbench/services/bu
 import { chooseMacBucket, macBucketHost, macPrefix, macUpload, useMacBucket } from "@workbench/services/mac-cos";
 import { useState } from "react";
 import { create } from "zustand";
-import { CirclePlay, ExternalLink } from "lucide-react";
+import { CirclePlay, Cloud, ExternalLink } from "lucide-react";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
 import { ossEndpoint, storagePaths, uploadPublicMedia } from "@infinite-canvas/model-runtime/object-storage";
 import { modelErrorMessages, type ModelErrorCode } from "@infinite-canvas/shared/model-http";
-import { network } from "@workbench/services/network/runtime";
+import { mapBucketUrl } from "@workbench/services/object-storage";
+import { useConfigStore } from "@workbench/stores/use-config-store";
 import { useWorkspaceConfigStore, workspaceConfigWrites, selectObjectStorage } from "@workbench/stores/use-workspace-config-store";
 import { SettingsNetworkSwitch, SettingsPasswordInput } from "./settings-network-controls";
 import "./config-network.css";
@@ -213,9 +214,14 @@ export function ConfigObjectStorage({ signal }: { signal: AbortSignal }) {
             if (!current()) return;
             const text = "canvas-check-" + crypto.randomUUID();
             const blob = new Blob([text], { type: "text/plain" });
-            const url = await uploadPublicMedia(blob, storage, async () => blob, network.url, signal, bucketFetch);
+            const url = await uploadPublicMedia(blob, storage, async () => blob, mapBucketUrl, signal, bucketFetch);
             uploaded = true;
-            const read = await bucketFetch(network.url(url), { cache: "no-store", credentials: "omit", signal });
+            const mappedRead = mapBucketUrl(url);
+            const read = await bucketFetch(mappedRead, {
+                cache: "no-store",
+                credentials: mappedRead !== url ? "same-origin" : "omit",
+                signal,
+            });
             if (!read.ok || await read.text() !== text) throw new Error();
             if (!current()) return;
             recordTest(storage, true);
@@ -334,6 +340,9 @@ export function ConfigObjectStorage({ signal }: { signal: AbortSignal }) {
             <Button type="button" variant="outline" disabled={!!checking || !ready} onClick={check}>{checking === "own" ? "正在测试…" : "测试上传和回读"}</Button>
             <ConnectionLight config={storage} testing={checking === "own"} label="自填存储桶" />
             {native && <Button type="button" variant="outline" disabled={!!checking || !ready} onClick={() => switchBucket(false)}>启用我的存储桶</Button>}
+            <Button type="button" variant="ghost" size="sm" onClick={() => useConfigStore.getState().openConfigDialog(false, "builtin:cloud-sync")}>
+                <Cloud aria-hidden className="size-4" />画布云同步与历史版本
+            </Button>
             <span className="text-xs text-muted-foreground">将写入一个随机命名的 .txt 小文件，保留在桶内。</span>
         </div>
         {result && <p role="status" className="text-sm">{result}</p>}

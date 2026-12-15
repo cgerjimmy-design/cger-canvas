@@ -14,8 +14,8 @@ import { buildAngleLabel, buildAnglePrompt, buildGenerationConfig, isGenerationC
 import { buildImageGenerationMetadata, imageMetadata } from "@workbench/lib/canvas/canvas-node-factory";
 import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
 import { readNodeResource } from "@workbench/lib/canvas/node-registry";
-import { executeCommand } from "@workbench/lib/plugins/commands";
-import { pluginRegistry } from "@workbench/lib/plugins/registry";
+import { canExecuteCommand, executeCommand } from "@workbench/lib/plugins/commands";
+import { pluginRegistry, workspaceBinding } from "@workbench/lib/plugins/registry";
 import { imageReferenceLabel } from "@workbench/lib/image-reference-prompt";
 import { requestEdit } from "@workbench/services/api/image";
 import { useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
@@ -39,12 +39,13 @@ type MaskInput = { nodeId: string } & ImageMaskEditParams;
 
 export function createImageEditCommands(generation: ImageEditGeneration) {
     const { session } = generation;
-    const source = (nodeId: string, context: CommandContext) => {
+    const projectScope = () => Object.freeze({ ...workspaceBinding, kind: "project" as const, projectId: session.projectId, signal: session.signal });
+    const sourceBeforeCreate = (nodeId: string, context: CommandContext) => {
         context.signal.throwIfAborted();
         if (session.signal.aborted || context.canvas?.projectId !== session.projectId) throw new PluginError("PLUGIN_PROJECT_CHANGED");
         const node = context.canvas.getNodes().find((item) => item.id === nodeId);
         if (!node) throw new PluginError("PLUGIN_NOT_FOUND");
-        const resource = readNodeResource(node, "execute", context.scope);
+        const resource = readNodeResource(node, "execute", projectScope());
         if (resource?.kind !== "image" || !(resource.storageKey || resource.url)) throw new PluginError("PLUGIN_NOT_FOUND");
         resource.signal.throwIfAborted();
         return { node, resource };
@@ -53,7 +54,7 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
         const { nodeId } = input;
         const mask = "maskDataUrl" in input ? input : undefined;
         const generate = mask ? mask.generate : true;
-        const { node, resource } = source(nodeId, context);
+        const { node, resource } = sourceBeforeCreate(nodeId, context);
         const config = generate ? { ...buildGenerationConfig(generation.getConfig(), node, "image"), count: "1", ...(mask ? { size: node.metadata?.size || "auto" } : {}) } : undefined;
         if (config && !useConfigStore.getState().isAiConfigReady(config, config.model)) {
             const settings = useConfigStore.getState();
@@ -64,34 +65,61 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
         const metadata = (resource.storageKey ? resource.storageKey === node.metadata?.storageKey : resource.url === node.metadata?.content) ? node.metadata : undefined;
         const references = [{ id: node.id, name: `${node.title || node.id}.png`, type: metadata?.mimeType || "image/png", dataUrl: resource.url, storageKey: resource.storageKey }];
         const prompt = mask ? `参考${imageReferenceLabel(0)}为原图，${imageReferenceLabel(1)}是在原图上用蓝色半透明标注出的待修改区域。请只修改蓝色标注覆盖的区域，其余区域与原图保持完全一致，输出与原图相同尺寸的完整图片，并且结果中不要保留任何蓝色标注。修改要求：${mask.prompt}` : buildAnglePrompt((input as AngleInput).params);
+        const composerContent = mask ? mask.prompt : prompt;
         const childId = nanoid();
         const size = mask ? { width: node.width, height: node.height } : NODE_DEFAULT_SIZE[CanvasNodeType.Image];
         const controller = new AbortController();
         const { signal } = controller;
-        const parent = AbortSignal.any([context.signal, session.signal, resource.signal]);
-        parent.throwIfAborted();
-        const cancel = () => controller.abort(parent.reason);
-        parent.addEventListener("abort", cancel, { once: true, signal });
+        // 一旦子节点已创建上画布（created=true），后台任务生命周期仅归属 session.signal + resource.signal，
+        // 关闭多角度/遮罩弹窗（context.signal abort）或其他无关节点 Undo/Redo 绝不能误杀在途生成！
+        const sessionBoundParent = AbortSignal.any([session.signal, resource.signal]);
+        sessionBoundParent.throwIfAborted();
+        const cancelFromSession = () => controller.abort(sessionBoundParent.reason);
+        sessionBoundParent.addEventListener("abort", cancelFromSession, { once: true, signal });
         let created = false;
         let started = false;
         let canceled = false;
         let targetLost = false;
         let resultAccepted = false;
+        const cancelBeforeCreate = () => {
+            if (!created) controller.abort(context.signal.reason);
+        };
+        context.signal.addEventListener("abort", cancelBeforeCreate, { once: true, signal });
         const revision = session.getSnapshot().revision;
         const checkNodes = () => {
             if (signal.aborted) return;
             try {
-                const current = source(nodeId, context);
-                targetLost = created && session.getSnapshot().nodes.find((item) => item.id === childId)?.type !== CanvasNodeType.Image;
-                if (targetLost || current.node.type !== node.type || current.resource.contributionId !== resource.contributionId || current.resource.storageKey !== resource.storageKey || current.resource.url !== resource.url) controller.abort(new PluginError("PLUGIN_NOT_FOUND"));
-            } catch (error) { controller.abort(error); }
+                if (session.signal.aborted) {
+                    controller.abort(new PluginError("PLUGIN_PROJECT_CHANGED"));
+                    return;
+                }
+                if (!created) {
+                    const current = sourceBeforeCreate(nodeId, context);
+                    if (current.node.type !== node.type || current.resource.contributionId !== resource.contributionId || current.resource.storageKey !== resource.storageKey || current.resource.url !== resource.url) {
+                        controller.abort(new PluginError("PLUGIN_NOT_FOUND"));
+                    }
+                    return;
+                }
+                const targetChild = session.getSnapshot().nodes.find((item) => item.id === childId);
+                targetLost = targetChild?.type !== CanvasNodeType.Image;
+                if (targetLost) controller.abort(new PluginError("PLUGIN_NOT_FOUND"));
+            } catch (error) {
+                controller.abort(error);
+            }
         };
         const unsubscribe = session.subscribe(checkNodes);
         const unsubscribeRegistry = pluginRegistry.subscribeAll(checkNodes);
         const unsubscribeHistory = session.on("document.committed", (event) => {
             if (event.revision <= revision) return;
-            if (event.operation !== "transact" || event.removedNodeIds?.includes(childId)) targetLost = true;
-            if (targetLost || event.removedNodeIds?.includes(nodeId)) controller.abort(new PluginError("PLUGIN_INACTIVE"));
+            if (!created) {
+                if (event.removedNodeIds?.includes(nodeId)) controller.abort(new PluginError("PLUGIN_INACTIVE"));
+                return;
+            }
+            const childStillExists = session.getSnapshot().nodes.find((item) => item.id === childId)?.type === CanvasNodeType.Image;
+            if (!childStillExists || event.removedNodeIds?.includes(childId)) {
+                targetLost = true;
+                controller.abort(new PluginError("PLUGIN_INACTIVE"));
+            }
         });
         try {
             let generationMetadata: ReturnType<typeof buildImageGenerationMetadata> | undefined;
@@ -106,10 +134,20 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
                     references.push({ id: maskId, name: "mask.png", type: image.mimeType || "image/png", dataUrl: image.url, storageKey: image.storageKey });
                 }
                 generationMetadata = config ? buildImageGenerationMetadata("edit", config, 1, references) : undefined;
-                nodes.push({ id: childId, type: CanvasNodeType.Image, title: mask ? mask.prompt.slice(0, 32) || "局部编辑结果" : buildAngleLabel((input as AngleInput).params), position: { x: node.position.x + node.width + 96, y: node.position.y }, width: size.width, height: size.height, metadata: generate ? { prompt, generationSubmittedAt: Date.now(), status: "loading", ...generationMetadata } : { prompt } });
+                nodes.push({
+                    id: childId,
+                    type: CanvasNodeType.Image,
+                    title: mask ? mask.prompt.slice(0, 32) || "局部编辑结果" : buildAngleLabel((input as AngleInput).params),
+                    position: { x: node.position.x + node.width + 96, y: node.position.y },
+                    width: size.width,
+                    height: size.height,
+                    metadata: generate
+                        ? { prompt, composerContent, generationSubmittedAt: Date.now(), status: "loading", ...generationMetadata }
+                        : { prompt, composerContent },
+                });
                 signal.throwIfAborted();
                 if (generate) {
-                    generation.startGenerationRequest(childId, node.id, childId, controller, context.signal);
+                    generation.startGenerationRequest(childId, node.id, childId, controller, session.signal);
                     started = true;
                     generation.setRunningNodeId(childId);
                 }
@@ -118,10 +156,14 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
                     ...references.map((reference) => ({ type: "connect_nodes" as const, connection: { id: nanoid(), fromNodeId: reference.id, toNodeId: childId } })),
                 ], { selection: { nodeIds: [childId], connectionId: null } });
                 created = true;
+                context.signal.removeEventListener("abort", cancelBeforeCreate);
             }
             checkNodes();
             signal.throwIfAborted();
-            await executeCommand(nodeOpenPanel, { nodeId: childId }, { scope: context.scope, signal, session });
+            const openScope = projectScope();
+            if (canExecuteCommand(nodeOpenPanel, { nodeId: childId }, { scope: openScope, signal, session })) {
+                await executeCommand(nodeOpenPanel, { nodeId: childId }, { scope: openScope, signal, session }).catch(() => undefined);
+            }
             if (config) {
                 const options = generation.task.options(childId, node.id, signal);
                 const image = (await requestEdit(config, prompt, references, options))[0];
@@ -130,7 +172,7 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
                     checkNodes();
                     signal.throwIfAborted();
                     const imageSize = fitNodeSize(uploaded.width, uploaded.height, size.width, size.height);
-                    return nodes.map((item) => item.id === childId && item.type === CanvasNodeType.Image ? { ...item, ...imageSize, metadata: { ...item.metadata, ...imageMetadata(uploaded), prompt, ...generationMetadata } } : item);
+                    return nodes.map((item) => item.id === childId && item.type === CanvasNodeType.Image ? { ...item, ...imageSize, metadata: { ...item.metadata, ...imageMetadata(uploaded), prompt, composerContent, ...generationMetadata } } : item);
                 }, () => { resultAccepted = true; });
                 if (!applied) throw new PluginError("PLUGIN_NOT_FOUND");
                 signal.throwIfAborted();
@@ -147,7 +189,8 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
             unsubscribe();
             unsubscribeRegistry();
             unsubscribeHistory();
-            parent.removeEventListener("abort", cancel);
+            sessionBoundParent.removeEventListener("abort", cancelFromSession);
+            context.signal.removeEventListener("abort", cancelBeforeCreate);
             const current = started && generation.finishGenerationRequest(childId, controller);
             if (current) {
                 generation.setRunningNodeId((value) => value === childId ? null : value);
@@ -157,7 +200,7 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
                 }
             }
         }
-        return context.canvas!.getSnapshot();
+        return session.getSnapshot();
     };
     return { nodeGenerateImageAngle: run, nodeEditImageMask: run };
 }

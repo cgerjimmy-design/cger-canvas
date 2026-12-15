@@ -80,10 +80,11 @@ export default function CanvasPage() {
                     <div className="flex flex-wrap items-center gap-2">
                         {location.protocol === "file:" && <>
                             <CanvasBalance />
-                            {location.protocol === "file:" && <Button variant="outline" onClick={() => useConfigStore.getState().openConfigDialog(false, "builtin:external-agent")}><Cable className="size-4" />MCP</Button>}
+                            <Button variant="outline" onClick={() => useConfigStore.getState().openConfigDialog(false, "builtin:external-agent")}><Cable className="size-4" />MCP</Button>
                             <Button variant="outline" onClick={() => useConfigStore.getState().openConfigDialog(false, "builtin:channels")}><KeyRound className="size-4" />API Key</Button>
-                            <Button variant="outline" onClick={() => useConfigStore.getState().openConfigDialog(false, "builtin:object-storage")}><Cloud className="size-4" />对象存储</Button>
                         </>}
+                        <Button variant="outline" onClick={() => useConfigStore.getState().openConfigDialog(false, "builtin:object-storage")}><Cloud className="size-4" />对象存储</Button>
+                        <Button variant="outline" onClick={() => useConfigStore.getState().openConfigDialog(false, "builtin:cloud-sync")}>云同步</Button>
                         {selectedIds.length ? (
                             <>
                                 <Button variant="outline" disabled={!hydrated} onClick={() => void exportProjects(projects.filter((project) => selectedIds.includes(project.id)), `无限画布-${selectedIds.length}`)}>
@@ -142,7 +143,16 @@ export default function CanvasPage() {
                         </Button>
                     </section>
                 )}
-                {location.protocol === "file:" && <p className="text-center text-xs text-muted-foreground">{useMacBucket() ? "画布和密钥保存在本机。请定期导出画布备份，勿分享含密钥的配置备份。" : "画布和密钥保存在此浏览器中。请定期导出画布备份。分发时只发送原版 HTML，勿分享含密钥的配置备份。"}</p>}
+                {location.protocol === "file:" && (
+                    <p className="text-center text-xs text-muted-foreground">
+                        {useMacBucket()
+                            ? "画布和密钥保存在本机。请定期导出画布备份，勿分享含密钥的配置备份。"
+                            : "画布和密钥保存在此浏览器中。请定期导出画布备份。分发时只发送原版 HTML，勿分享含密钥的配置备份。"}
+                        {typeof navigator !== "undefined" && /Win/i.test(navigator.platform || navigator.userAgent)
+                            ? " Windows 用户绑定项目文件夹时建议选择 D 盘等非系统盘，避免视频占满 C 盘。"
+                            : ""}
+                    </p>
+                )}
             </div>
 
             <input ref={inputRef} type="file" accept="application/zip,.zip" className="hidden" onChange={(event) => void importCanvas(event.target.files?.[0])} />

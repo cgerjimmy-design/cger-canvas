@@ -3,7 +3,7 @@ import COS from "cos-js-sdk-v5";
 import OSS from "ali-oss";
 import { md5 } from "js-md5";
 import type { ObjectStorageConfig } from "@infinite-canvas/shared/object-storage";
-import { ossEndpoint } from "./object-storage";
+import { ossEndpoint } from "./object-storage.js";
 
 // Management requests never use a user-provided host, public CDN, or third-party proxy.
 export function bucketOrigin(config: ObjectStorageConfig) {

@@ -92,7 +92,8 @@ export async function executeCanvasAgentOps(session: CanvasSession, title: strin
         await executeCommand(canvasApply, { ops: prepared.documentOps, selection: { nodeIds: prepared.snapshot.selectedNodeIds, connectionId: null }, viewport: prepared.snapshot.viewport }, { scope, session, signal, source: { kind: "agent" } });
         await session.flush();
         signal.throwIfAborted();
-        for (const operation of prepared.generations) void executeCommand(nodeGenerate, operation, { scope, session, signal, source: { kind: "agent" } }).catch((error) => console.error("[canvas] generation command", error));
+        // 已落盘的异步生成生命周期只归属项目会话（session.signal），绝不绑定单次工具事务短命 controller.signal
+        for (const operation of prepared.generations) void executeCommand(nodeGenerate, operation, { scope, session, source: { kind: "agent" } }).catch((error) => console.error("[canvas] generation command", error));
         const current = session.getSnapshot();
         return { projectId: session.projectId, title, nodes: current.nodes, connections: current.connections, selectedNodeIds: current.selection.nodeIds, viewport: current.viewport };
     } finally { unsubscribe(); }

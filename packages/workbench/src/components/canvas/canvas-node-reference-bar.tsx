@@ -1,4 +1,4 @@
-import { FileText, Image as ImageIcon, Music2, Plus, Puzzle, Video, X } from "lucide-react";
+import { ArrowUpDown, FileText, Image as ImageIcon, Music2, Plus, Puzzle, Video, X } from "lucide-react";
 import { HoverCard } from "radix-ui";
 import { toast } from "sonner";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
@@ -17,7 +17,7 @@ import { PluginError, getPluginErrorMessage } from "@infinite-canvas/shared/plug
 import { executeCommand } from "@workbench/lib/plugins/commands";
 import type { ScopeBinding } from "@infinite-canvas/plugin-sdk/runtime";
 
-export function CanvasNodeReferenceBar({ references: labels, nodeId, scope, nodes, connectedNodes, onDisconnect, onStartSelection }: { references: CanvasResourceReference[]; nodeId: string; scope: ScopeBinding; nodes: readonly ReadonlyCanvasNode[]; connectedNodes: readonly ReadonlyCanvasNode[]; onDisconnect?: (fromNodeId: string, toNodeId: string) => void; onStartSelection?: (nodeId: string) => void }) {
+export function CanvasNodeReferenceBar({ references: labels, nodeId, scope, nodes, connectedNodes, onDisconnect, onStartSelection, onSortReferences }: { references: CanvasResourceReference[]; nodeId: string; scope: ScopeBinding; nodes: readonly ReadonlyCanvasNode[]; connectedNodes: readonly ReadonlyCanvasNode[]; onDisconnect?: (fromNodeId: string, toNodeId: string) => void; onStartSelection?: (nodeId: string) => void; onSortReferences?: (nodeId: string) => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     useNodeRegistryVersion((state) => state.version);
     const references = connectedNodes.flatMap((sourceNode) => (sourceNode.type === CanvasNodeType.Group ? getGroupResourceNodes(sourceNode.id, nodes, "render", scope) : [sourceNode]).map((node) => ({ node, sourceNodeId: sourceNode.id })));
@@ -28,7 +28,20 @@ export function CanvasNodeReferenceBar({ references: labels, nodeId, scope, node
     );
     return (
         <div className="mb-2">
-            <div className="mb-1.5 text-[11px] font-medium" style={{ color: theme.node.muted }}>参考内容{labels.length ? " · 输入 @ 引用" : ""}</div>
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium" style={{ color: theme.node.muted }}>
+                <span>参考内容{labels.length ? " · 输入 @ 引用（支持 @图 1 / @音频 1 / @视频 1）" : ""}</span>
+                {connectedNodes.length >= 2 && onSortReferences ? (
+                    <button
+                        type="button"
+                        className="inline-flex h-5 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] font-medium transition hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: theme.node.text }}
+                        title="按文件名自然排序重排已连接的参考素材顺序（01 < 2 < 10 / 图一 < 图十）"
+                        onClick={() => onSortReferences(nodeId)}
+                    >
+                        <ArrowUpDown className="size-3" />按命名重排
+                    </button>
+                ) : null}
+            </div>
             <div className="thin-scrollbar flex min-h-12 gap-2 overflow-x-auto pb-1">
                 {references.map(({ node, sourceNodeId }) => <ReferenceItem label={labels.find(r => r.nodeId === node.id)?.label} key={`${sourceNodeId}:${node.id}`} node={node} scope={scope} onRemove={() => onDisconnect?.(sourceNodeId, nodeId)} />)}
                 <button type="button" className="grid size-12 shrink-0 place-items-center rounded-xl border bg-transparent transition hover:opacity-70" style={{ borderColor: theme.toolbar.border, color: theme.node.muted }} title="从画布选择参考节点" onClick={() => onStartSelection?.(nodeId)}>

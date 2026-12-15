@@ -1,4 +1,13 @@
-import { SyncTransportError, type PluginSyncProgress, type PluginSyncTransport, type SyncTransportProbe, type SyncTransportSession } from "@infinite-canvas/plugin-sdk";
+import {
+    SyncTransportError,
+    canonicalizeQuery,
+    encodeRfc3986,
+    type PluginSyncProgress,
+    type PluginSyncTransport,
+    type SyncTransportProbe,
+    type SyncTransportRequestInit,
+    type SyncTransportSession,
+} from "@infinite-canvas/plugin-sdk";
 import type { RegisteredContribution } from "@infinite-canvas/plugin-sdk/runtime";
 import { PluginScope } from "@infinite-canvas/plugin-sdk/scope";
 import { PluginError, pluginErrorMessages } from "@infinite-canvas/shared/plugins";
@@ -17,23 +26,36 @@ function packageName(entry: Entry) {
     return getPluginPackageName(entry.pluginId);
 }
 
-const blockedPath = (part: string) => !part || part === "." || part === ".." || /[/\\]/.test(part);
+const blockedPath = (part: string, index: number) =>
+    !part || part === "." || part === ".." || /[/\\]/.test(part) || (index === 0 && /^[A-Za-z]:$/.test(part));
 
 /** 每个驱动只能通过这次操作访问所选连接的目录，测试只取得目录状态。 */
 function connectionOperation(config: SyncConnectionConfig, scope: PluginScope) {
     if (!URL.canParse(config.url)) throw new PluginError("PLUGIN_INVALID");
     const url = new URL(config.url);
-    const directory = Object.freeze(config.directory.split("/").filter(Boolean));
+    const trimmedDir = config.directory.trim();
+    if (/^[A-Za-z]:[\\/]/.test(trimmedDir) || /^\\\\/.test(trimmedDir)) throw new PluginError("PLUGIN_INVALID");
+    const directory = Object.freeze(trimmedDir.replace(/\\+/g, "/").split("/").filter(Boolean));
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || directory.some(blockedPath)) throw new PluginError("PLUGIN_INVALID");
     const base = url.href.replace(/\/+$/, "");
     const common = { url: config.url, directory, values: Object.freeze({ ...config.values }), signal: scope.signal };
-    async function send(path: readonly string[], init: RequestInit, probe: boolean) {
+    async function send(path: readonly string[], init: SyncTransportRequestInit, probe: boolean) {
         scope.assertActive();
         const method = (init.method ?? "GET").toUpperCase();
         const inside = directory.every((part, index) => part === path[index]);
         const ancestor = path.length <= directory.length && path.every((part, index) => part === directory[index]);
-        if (path.some(blockedPath) || (probe ? !ancestor || !probeMethods.has(method) : !inside && !(ancestor && ["MKCOL", "PROPFIND"].includes(method)))) throw new PluginError("PLUGIN_INVALID");
-        const target = base + "/" + path.map(encodeURIComponent).join("/");
+        const query = init.query;
+        const scopedRootList = Boolean(
+            query &&
+            path.length === 0 &&
+            (method === "GET" || method === "HEAD") &&
+            (!directory.length || (typeof query.prefix === "string" && (query.prefix === directory.join("/") || query.prefix.startsWith(`${directory.join("/")}/`)))),
+        );
+        if (query && Object.entries(query).some(([k, v]) => !k || typeof v !== "string")) throw new PluginError("PLUGIN_INVALID");
+        if (path.some(blockedPath) || (probe ? (!ancestor && !scopedRootList) || !probeMethods.has(method) : !inside && !scopedRootList && !(ancestor && ["MKCOL", "PROPFIND"].includes(method)))) throw new PluginError("PLUGIN_INVALID");
+        const encodedPath = path.map(encodeRfc3986).join("/");
+        const queryString = query ? canonicalizeQuery(query) : "";
+        const target = (encodedPath ? `${base}/${encodedPath}` : `${base}/`) + (queryString ? `?${queryString}` : "");
         const mapped = network.url(target, "sync");
         if (network.kind === "server" && mapped === target && typeof location !== "undefined" && url.origin === location.origin) throw new PluginError("PLUGIN_INVALID");
         const signal = init.signal ? AbortSignal.any([scope.signal, init.signal]) : scope.signal;
@@ -50,14 +72,14 @@ function connectionOperation(config: SyncConnectionConfig, scope: PluginScope) {
             await response.body?.cancel();
             throw new PluginError("PLUGIN_OPERATION_FAILED");
         }
-        if (!inside) {
+        if (!inside && !scopedRootList) {
             await response.body?.cancel();
             return new Response(null, { status: response.status });
         }
         return response;
     }
-    const probe: SyncTransportProbe = { ...common, probe: (path, method, headers, signal) => scope.track(async () => {
-        const response = await send(path, { method, headers, signal }, true);
+    const probe: SyncTransportProbe = { ...common, probe: (path, method, headers, signal, query) => scope.track(async () => {
+        const response = await send(path, { method, headers, signal, query }, true);
         await response.body?.cancel();
         return response.status;
     }) };
@@ -84,6 +106,9 @@ export function openSyncSettings(entry: Entry, view: PluginScope) {
             check();
             if (running) throw new PluginError("PLUGIN_CONFLICT");
             const config = structuredClone(input);
+            if (!/^[A-Za-z]:[\\/]/.test(config.directory.trim()) && !/^\\\\/.test(config.directory.trim())) {
+                config.directory = config.directory.trim().replace(/\\+/g, "/").replace(/\/{2,}/g, "/").replace(/^\/+|\/+$/g, "");
+            }
             if (Object.keys(config.values).some((key) => !entry.value.fields.some((field) => field.key === key))) throw new PluginError("PLUGIN_INVALID");
             const operation = new PluginScope();
             const source = AbortSignal.any([view.signal, entry.signal]);

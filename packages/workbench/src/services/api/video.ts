@@ -2,6 +2,7 @@ import type { CatalogLabel } from "@workbench/lib/cger-catalog";
 import { nanoid } from "nanoid";
 import { videoDownloadPending, videoQueryDelay, videoQueryLimit, modelAssetUrl, type ModelAsset, ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { modelConnectionFingerprint } from "@infinite-canvas/shared/channels";
+import { subscribeRuntimeWake } from "@workbench/lib/local-socket";
 
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio } from "@workbench/lib/media-size";
 import { readMediaBlob, uploadMediaFile, type UploadedFile } from "@workbench/services/file-storage";
@@ -139,29 +140,47 @@ export async function resolveGeneratedVideo(result: VideoGenerationResult, signa
     if (result.blob) return { input: result.blob };
     if (result.url) {
         if (!/^https?:\/\//i.test(result.url) || !URL.canParse(result.url)) return { input: result.url };
-        try {
-            show?.("已生成 · 正在下载");
-            const input = await readMediaBlob(undefined, result.url, { signal, idleMs: cger ? 40_000 : undefined });
-            if (!input.size || /^(text\/|application\/(json|xml))/i.test(input.type)) throw new TypeError("EMPTY_VIDEO");
-            // Expired links can return a login page or a JSON error under a video MIME type.
-            if (cger) {
-                const prefix = await input.slice(0, 80).text();
-                if (/^\s*(?:[<{\[]|AccessDenied|Forbidden|Bad Gateway|Unauthorized)/i.test(prefix))
-                    throw new TypeError("Invalid video response");
+        const fallbackUrl =
+            typeof result.fallbackUrl === "string" &&
+            result.fallbackUrl !== result.url &&
+            /^https?:\/\//i.test(result.fallbackUrl) &&
+            URL.canParse(result.fallbackUrl)
+                ? result.fallbackUrl
+                : undefined;
+        const candidates = fallbackUrl ? [result.url, fallbackUrl] : [result.url];
+        let lastError: unknown;
+        for (let idx = 0; idx < candidates.length; idx++) {
+            const targetUrl = candidates[idx];
+            const isPrimaryWithFallback = idx === 0 && Boolean(fallbackUrl);
+            try {
+                show?.(idx === 0 ? "已生成 · 正在下载" : "已生成 · 正在通过备用线路下载");
+                const idleMs = isPrimaryWithFallback ? 18_000 : cger || idx > 0 ? 40_000 : undefined;
+                const input = await readMediaBlob(undefined, targetUrl, { signal, idleMs });
+                if (!input.size || /^(text\/|application\/(json|xml))/i.test(input.type)) throw new TypeError("EMPTY_VIDEO");
+                // Expired links or CDN error pages can return HTML/JSON under a video MIME type.
+                if (cger || fallbackUrl) {
+                    const prefix = await input.slice(0, 80).text();
+                    if (/^\s*(?:[<{\[]|AccessDenied|Forbidden|Bad Gateway|Unauthorized)/i.test(prefix))
+                        throw new TypeError("Invalid video response");
+                    signal?.throwIfAborted();
+                }
+                show?.("已生成 · 正在保存");
+                return { input };
+            } catch (error) {
                 signal?.throwIfAborted();
+                lastError = error;
+                // 首跳直连海外上游 CDN 遭遇 CORS TypeError、超时或异常页时，同次无缝切换 VPS fallbackUrl 兜底下载
+                if (isPrimaryWithFallback) continue;
             }
-            show?.("已生成 · 正在保存");
-            return { input };
-        } catch (error) {
-            signal?.throwIfAborted();
-            if (cger) {
-                if (error instanceof TypeError || error instanceof DOMException) throw new InterruptedDownload();
-                throw new ModelExecutionError("MODEL_RESULT_MISSING", videoDownloadPending);
-            }
-            if (requireLocal || !(error instanceof TypeError)) throw new ModelExecutionError("MODEL_RESULT_MISSING", "视频已生成，但下载未完成。请查询原任务补存，勿重新生成。");
-            show?.("已生成 · 正在保存链接");
-            return { external: { url: result.url, bytes: 0, mimeType: result.mimeType || "video/mp4" } };
         }
+        signal?.throwIfAborted();
+        if (cger) {
+            if (lastError instanceof TypeError || lastError instanceof DOMException) throw new InterruptedDownload();
+            throw new ModelExecutionError("MODEL_RESULT_MISSING", videoDownloadPending);
+        }
+        if (requireLocal || !(lastError instanceof TypeError)) throw new ModelExecutionError("MODEL_RESULT_MISSING", "视频已生成，但下载未完成。请查询原任务补存，勿重新生成。");
+        show?.("已生成 · 正在保存链接");
+        return { external: { url: fallbackUrl ?? result.url, bytes: 0, mimeType: result.mimeType || "video/mp4" } };
     }
     throw new Error("视频接口没有返回可播放的视频");
 }
@@ -196,24 +215,27 @@ export function normalizeVideoResolution(value: string) {
     return `${resolution}p`;
 }
 
-// 手动刷新只唤醒本次等待，仍由原循环复核渠道并串行查原单。
+// 手动刷新、系统休眠唤醒、网络恢复只唤醒本次等待，仍由原循环复核渠道并串行查原单（0 重发新单）。
 function delay(ms: number, signal?: AbortSignal, onWaiting?: VideoPollOptions["onWaiting"], interrupted = false) {
     return new Promise<void>((resolve, reject) => {
         signal?.throwIfAborted();
-        const offline = () => !!onWaiting && navigator.onLine === false;
+        const offline = () => !!onWaiting && typeof navigator !== "undefined" && navigator.onLine === false;
         // navigator.onLine is a hint. A missed online event must not park the order forever.
         const timer = setTimeout(finish, ms);
+        (timer as unknown as { unref?: () => void }).unref?.();
         let settled = false;
+        const unsubscribeWake = subscribeRuntimeWake(() => finish());
         function resume() {
-            if (document.visibilityState === "visible") finish();
+            if (typeof document === "undefined" || document.visibilityState === "visible") finish();
         }
         function finish() {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
+            unsubscribeWake();
             signal?.removeEventListener("abort", finish);
-            if (onWaiting) {
-                document.removeEventListener("visibilitychange", resume);
+            if (onWaiting && typeof window !== "undefined") {
+                if (typeof document !== "undefined") document.removeEventListener("visibilitychange", resume);
                 window.removeEventListener("focus", resume);
                 window.removeEventListener("pageshow", resume);
                 window.removeEventListener("online", finish);
@@ -223,8 +245,8 @@ function delay(ms: number, signal?: AbortSignal, onWaiting?: VideoPollOptions["o
             else resolve();
         }
         signal?.addEventListener("abort", finish, { once: true });
-        if (onWaiting) {
-            document.addEventListener("visibilitychange", resume);
+        if (onWaiting && typeof window !== "undefined") {
+            if (typeof document !== "undefined") document.addEventListener("visibilitychange", resume);
             window.addEventListener("focus", resume);
             window.addEventListener("pageshow", resume);
             window.addEventListener("online", finish);

@@ -56,7 +56,8 @@ export async function prepareSyncFiles(domain: string, sources: Map<string, File
         if (source.local && !local && (!source.canRestore || !previous)) throw new StorageError("STORAGE_INVALID");
         const file: SyncFile = source.local && local ? { resource, bytes: local.size, sha256: localHash!, mimeType: local.type } : previous!;
         const address = await sha256(new TextEncoder().encode(id).buffer);
-        const path = `${domain}/files/${address}/${file.sha256}`;
+        const cleanDomain = domain.replace(/\\+/g, "/").replace(/^\/+|\/+$/g, "");
+        const path = `${cleanDomain}/files/${address}/${file.sha256}`;
         signal.throwIfAborted();
         let install: Blob | undefined;
         const uploaded = file.sha256 !== previous?.sha256;

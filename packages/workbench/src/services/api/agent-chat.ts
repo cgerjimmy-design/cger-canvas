@@ -116,6 +116,23 @@ async function runAgentMessage(projectId: string, threadId: string, options: Age
     let assistantId = "";
     let compacted = false;
     let failureMessage = "请在渠道设置中选择可用的文本模型，再发送消息。";
+    let draftSaveTimer: ReturnType<typeof setTimeout> | undefined;
+    function scheduleDraftPersist() {
+        if (draftSaveTimer !== undefined) return;
+        draftSaveTimer = setTimeout(() => {
+            draftSaveTimer = undefined;
+            if (!signal.aborted) {
+                history.updateThread(threadId, { items, messages: [...messages], contextMessages: [...contextMessages], contextTokens });
+            }
+        }, 1_500);
+        (draftSaveTimer as unknown as { unref?: () => void }).unref?.();
+    }
+    function clearDraftPersist() {
+        if (draftSaveTimer !== undefined) {
+            clearTimeout(draftSaveTimer);
+            draftSaveTimer = undefined;
+        }
+    }
     function publish(compacting?: boolean) {
         useAgentChatStore.setState((state) => {
             if (state.runs.get(threadId)?.controller !== controller) return state;
@@ -237,6 +254,7 @@ async function runAgentMessage(projectId: string, threadId: string, options: Age
                 } else if (event.type === "text-delta") {
                     const item = items.find((item) => item.id === assistantId)!;
                     updateItem(assistantId, { text: item.text + event.text });
+                    scheduleDraftPersist();
                 } else if (event.type === "tool-call") {
                     const id = nanoid();
                     toolItemIds.set(event.toolCallId, id);
@@ -262,8 +280,14 @@ async function runAgentMessage(projectId: string, threadId: string, options: Age
         signal.throwIfAborted();
         if (!result.text) throw new Error("TEXT_EMPTY");
     } catch (error) {
+        clearDraftPersist();
+        const interruptedAssistant = assistantId ? items.find((item) => item.id === assistantId) : undefined;
+        const partialDraft = interruptedAssistant?.role === "assistant" && interruptedAssistant.status === "running"
+            ? interruptedAssistant.text.trim()
+            : "";
         if (error instanceof Error && error.message === "TEXT_PROXY_FAILED") failureMessage = "使用本地代理的请求未能完成，请确认代理已启动，并在设置的「本地代理」中测试连接。";
         if (error instanceof Error && error.message === "TEXT_NETWORK_FAILED") failureMessage = "无法连接所选渠道，请检查网络与渠道地址；如果服务不允许网页直接访问，可在设置中配置本地代理后重试。";
+        if (error instanceof Error && error.message === "TEXT_INCOMPLETE") failureMessage = "回复达到长度或流式传输中途截断。";
         if (error instanceof Error && error.message === "CHAT_COMPACTION_FAILED") failureMessage = "上下文压缩未完成，本次发送已停止。原有内容仍保留，请重试压缩后继续。";
         if (error instanceof Error && error.message === "CHAT_CONTEXT_TOO_RECENT") failureMessage = "最近两轮内容需要保留，目前没有更早的内容可以压缩。请新建对话，或选择上下文容量更大的模型。";
         if (error instanceof Error && error.message === "CHAT_REFERENCE_MISSING") failureMessage = "参考图暂时无法读取，请重新添加图片后发送。";
@@ -276,9 +300,19 @@ async function runAgentMessage(projectId: string, threadId: string, options: Age
             if (!options.route && error instanceof Error && !error.message.startsWith("TEXT_")) failureMessage = "评议未完成，请检查模型、网络或额度。";
             failureMessage += " 已停止本轮协作，没有发起最终执行。";
         }
-        const text = signal.aborted ? "已停止本次回复，已完成的画布操作会保留。" : failureMessage;
-        items = items.map((item) => item.status === "running" ? { ...item, status: "failed" } : item);
+        if (partialDraft) {
+            const partialMessage: ModelMessage = { role: "assistant", content: `${interruptedAssistant!.text}\n\n[注：以上流式内容因连接中断尚未输出完整]` };
+            messages.push(partialMessage);
+            contextMessages.push(partialMessage);
+            if (!signal.aborted) {
+                failureMessage = `${failureMessage} 已为您完整保留上方已接收的内容与草稿，可直接发送“继续”或重试衔接。`;
+            }
+        }
+        const text = signal.aborted ? "已停止本次回复，已接收的文本草稿与已完成的画布操作均已保留。" : failureMessage;
+        items = items.map((item) => item.status === "running" ? { ...item, status: partialDraft && item.id === assistantId ? "done" : "failed" } : item);
         items.push({ id: nanoid(), role: "error", text });
         history.updateThread(threadId, { items, messages: [...messages], contextMessages: [...contextMessages], contextTokens });
+    } finally {
+        clearDraftPersist();
     }
 }

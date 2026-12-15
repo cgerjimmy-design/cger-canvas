@@ -1,4 +1,3 @@
-import { forgetProjectMemory } from "@workbench/stores/use-project-memory";
 import { create } from "zustand";
 import { nanoid } from "nanoid";
 import type { StorageAdapter, StorageCollection } from "@infinite-canvas/shared/storage";
@@ -9,6 +8,7 @@ import { readonlySnapshot } from "@infinite-canvas/plugin-sdk/readonly-snapshot"
 import type { CanvasChangeSource } from "@infinite-canvas/plugin-sdk";
 import { storage } from "@workbench/services/storage/runtime";
 import { cloneNodeForCopy } from "@workbench/lib/canvas/node-copy";
+import { sanitizeViewport } from "@workbench/lib/canvas/canvas-session";
 import type { CanvasBackgroundMode } from "@workbench/lib/canvas-theme";
 import type { ViewportTransform } from "@workbench/types/canvas";
 
@@ -115,7 +115,9 @@ export function createCanvasStore(projects: StorageAdapter["projects"], preferen
         else commits.delete(id);
         dirty.set(id, { project: value, revision, commit: accepted, deletedAt });
         clearTimeout(timers.get(id));
-        timers.set(id, setTimeout(() => { void flushAccepted(id, false).catch(() => undefined); }, 400));
+        const timer = setTimeout(() => { void flushAccepted(id, false).catch(() => undefined); }, 400);
+        (timer as unknown as { unref?: () => void }).unref?.();
+        timers.set(id, timer);
         if (notifyStatus) refreshStatus(id);
     }
     function flushProject(id: string, snapshot: ProjectWrite) {
@@ -269,7 +271,9 @@ export function createCanvasStore(projects: StorageAdapter["projects"], preferen
     async function restore(document: CanvasDocument) {
         if (!canvasDocumentSchema.safeParse(document).success) throw new StorageError("STORAGE_INVALID");
         const local = await preferences.getItem<typeof initialPreferences>(document.id);
-        return { ...document, ...initialPreferences, ...local } as CanvasProject;
+        const merged = { ...document, ...initialPreferences, ...local };
+        merged.viewport = sanitizeViewport(merged.viewport);
+        return merged as CanvasProject;
     }
     async function readDeletions() {
         return projects.tombstones ? (await projects.tombstones()).map(({ key, deletedAt }) => ({ id: key, deletedAt })) : await preferences.getItem<CanvasDeletedProject[]>("deletedProjects") ?? [];
@@ -448,6 +452,7 @@ export function createCanvasStore(projects: StorageAdapter["projects"], preferen
                     } else await projects.removeItem(id);
                     saved.set(id, "null");
                     await preferences.removeItem(id);
+                    const { forgetProjectMemory } = await import("@workbench/stores/use-project-memory");
                     await forgetProjectMemory(id);
                 });
                 pendingDeletions.set(id, operation);

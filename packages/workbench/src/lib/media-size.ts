@@ -19,17 +19,20 @@ export const imageSizePresets: Record<string, Record<string, string>> = {
 };
 
 export function parsePixelSize(value: string) {
-    const match = String(value || "").match(/^(\d+)x(\d+)$/i);
-    if (!match) return null;
-    return { width: Number(match[1]), height: Number(match[2]) };
-}
-
-export function parseAspectRatio(value: string) {
-    const match = String(value || "").match(/^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/);
+    const match = String(value || "").trim().match(/^(\d+)\s*(?:x|×)\s*(\d+)$/i);
     if (!match) return null;
     const width = Number(match[1]);
     const height = Number(match[2]);
-    if (!width || !height) return null;
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+    return { width, height };
+}
+
+export function parseAspectRatio(value: string) {
+    const match = String(value || "").trim().match(/^(\d+(?:\.\d+)?)\s*(?::|\/)\s*(\d+(?:\.\d+)?)$/);
+    if (!match) return null;
+    const width = Number(match[1]);
+    const height = Number(match[2]);
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
     return { width, height };
 }
 

@@ -27,8 +27,28 @@ const STATUS_COLOR: Record<string, string> = { success: "#22c55e", loading: "#f5
 const nodeFilters = [["all", "全部"], [CanvasNodeType.Image, "图片"], [CanvasNodeType.Video, "视频"], [CanvasNodeType.Text, "文本"], [CanvasNodeType.Audio, "音频"], [CanvasNodeType.Group, "分组"]] as const;
 
 function nodePreviewText(node: ReadonlyCanvasNode) {
-    if (node.type === CanvasNodeType.Text) return node.metadata?.content || node.metadata?.prompt || "";
+    if (node.metadata?.status === "error" && node.metadata.errorDetails) return `异常 · ${node.metadata.errorDetails}`;
+    if (node.type === CanvasNodeType.Text) return node.metadata?.content || node.metadata?.prompt || node.metadata?.composerContent || "";
+    const promptText = node.metadata?.prompt || node.metadata?.composerContent?.replace(/@\[node:[^\]]+\]/g, "").trim();
+    if (promptText) return promptText;
     return getNodeDefinition(node.type)?.title || node.type;
+}
+
+function nodeSearchCorpus(node: ReadonlyCanvasNode) {
+    const m = node.metadata;
+    const textSlots = m?.texts?.map((item) => item.content).filter(Boolean) ?? [];
+    return [
+        node.title,
+        m?.content,
+        m?.prompt,
+        m?.composerContent,
+        m?.model,
+        m?.errorDetails,
+        ...textSlots,
+    ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
 }
 
 export function CanvasNodesTab({ ctx, view }: ComponentProps<PluginCanvasSideTab["Content"]>) {
@@ -44,16 +64,31 @@ export function CanvasNodesTab({ ctx, view }: ComponentProps<PluginCanvasSideTab
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const [keyword, setKeyword] = useState("");
     const [typeFilter, setTypeFilter] = useState<string>("all");
+    const [statusFilter, setStatusFilter] = useState<"all" | "loading" | "error">("all");
     const [selectMode, setSelectMode] = useState(false);
     const [checked, setChecked] = useState<Set<string>>(new Set());
     const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
     const [exporting, setExporting] = useState(false);
     const nodeViewMode = useCanvasSidePanelStore((state) => state.nodeViewMode);
     const setNodeViewMode = useCanvasSidePanelStore((state) => state.setNodeViewMode);
+    const statusCounts = useMemo(() => {
+        let loading = 0;
+        let error = 0;
+        for (const node of nodes) {
+            if (node.metadata?.status === "loading") loading += 1;
+            else if (node.metadata?.status === "error") error += 1;
+        }
+        return { loading, error };
+    }, [nodes]);
     const filtered = useMemo(() => {
-        const query = keyword.toLowerCase();
-        return nodes.filter((node) => (typeFilter === "all" || node.type === typeFilter) && (!query || [node.title, node.metadata?.content, node.metadata?.prompt].filter(Boolean).join(" ").toLowerCase().includes(query)));
-    }, [nodes, keyword, typeFilter]);
+        const query = keyword.trim().toLowerCase();
+        return nodes.filter(
+            (node) =>
+                (typeFilter === "all" || node.type === typeFilter) &&
+                (statusFilter === "all" || node.metadata?.status === statusFilter) &&
+                (!query || nodeSearchCorpus(node).includes(query)),
+        );
+    }, [nodes, keyword, typeFilter, statusFilter]);
     const treeRows = useMemo(() => {
         const filteredIds = new Set(filtered.map((node) => node.id));
         const groups = new Set(nodes.filter((node) => node.type === CanvasNodeType.Group).map((node) => node.id));
@@ -141,7 +176,39 @@ export function CanvasNodesTab({ ctx, view }: ComponentProps<PluginCanvasSideTab
                 {nodeViewMode === "grid" ? <Rows3 className="size-3.5" /> : <LayoutGrid className="size-3.5" />}
             </button>
         </div>
-        <div className="px-3 pb-2.5"><SidePanelSearch placeholder="搜索节点" value={keyword} onChange={setKeyword} /></div>
+        <div className="px-3 pb-2"><SidePanelSearch placeholder="搜索节点或提示词" value={keyword} onChange={setKeyword} listenGlobalFocus /></div>
+        {(statusCounts.loading > 0 || statusCounts.error > 0 || statusFilter !== "all") ? (
+            <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2 text-[11px]">
+                <button
+                    type="button"
+                    onClick={() => setStatusFilter("all")}
+                    className={cn("rounded-full px-2 py-0.5 transition", statusFilter === "all" ? "font-semibold" : "opacity-60 hover:opacity-100")}
+                    style={statusFilter === "all" ? { background: theme.toolbar.activeBg, color: theme.toolbar.activeText } : undefined}
+                >
+                    全部
+                </button>
+                {(statusCounts.loading > 0 || statusFilter === "loading") ? (
+                    <button
+                        type="button"
+                        onClick={() => setStatusFilter(statusFilter === "loading" ? "all" : "loading")}
+                        className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 transition", statusFilter === "loading" ? "font-semibold" : "opacity-75 hover:opacity-100")}
+                        style={statusFilter === "loading" ? { background: "rgba(245,158,11,0.18)", color: "#f59e0b" } : undefined}
+                    >
+                        <span className="size-1.5 rounded-full bg-[#f59e0b]" />生成中 {statusCounts.loading}
+                    </button>
+                ) : null}
+                {(statusCounts.error > 0 || statusFilter === "error") ? (
+                    <button
+                        type="button"
+                        onClick={() => setStatusFilter(statusFilter === "error" ? "all" : "error")}
+                        className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 transition", statusFilter === "error" ? "font-semibold" : "opacity-75 hover:opacity-100")}
+                        style={statusFilter === "error" ? { background: "rgba(239,68,68,0.18)", color: "#ef4444" } : undefined}
+                    >
+                        <span className="size-1.5 rounded-full bg-[#ef4444]" />异常 {statusCounts.error}
+                    </button>
+                ) : null}
+            </div>
+        ) : null}
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
             {nodeViewMode === "grid" ? filtered.length ? <div className="grid gap-2 px-1 [grid-template-columns:repeat(auto-fill,minmax(88px,1fr))]">
                 {filtered.map((node) => {
@@ -162,7 +229,7 @@ export function CanvasNodesTab({ ctx, view }: ComponentProps<PluginCanvasSideTab
                         <span className="mt-1 block truncate text-xs font-medium leading-snug">{node.title || getNodeDefinition(node.type)?.title || "未命名节点"}</span>
                     </button>;
                 })}
-            </div> : <div className="pt-16 text-center text-sm opacity-40">画布暂无节点</div> : treeRows.length ? <div className="space-y-1.5">
+            </div> : <div className="pt-16 text-center text-sm opacity-40">{nodes.length ? "没有匹配的节点或提示词" : "画布暂无节点"}</div> : treeRows.length ? <div className="space-y-1.5">
                 {treeRows.map(({ node, depth, hasChildren }) => {
                     const Icon = NODE_TYPE_ICON[node.type] || FileText;
                     const resource = resources.get(node.id);
@@ -187,7 +254,7 @@ export function CanvasNodesTab({ ctx, view }: ComponentProps<PluginCanvasSideTab
                         {selectMode || !isImage ? null : <div className="flex shrink-0 flex-col items-center gap-0.5 pr-1.5"><button type="button" onClick={() => { void ctx.commands.execute(nodePreviewImage, { nodeId: node.id }, { scope: ctx.scope }).catch((error) => { if (!ctx.signal.aborted && !(error instanceof PluginError && ["PLUGIN_INACTIVE", "PLUGIN_SCOPE_CLOSED", "PLUGIN_PROJECT_CHANGED"].includes(error.code))) toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error); }); }} className="grid size-7 place-items-center rounded-md opacity-55 transition hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/10" aria-label="放大预览" title="放大预览"><Eye className="size-3.5" /></button></div>}
                     </div>;
                 })}
-            </div> : <div className="pt-16 text-center text-sm opacity-40">画布暂无节点</div>}
+            </div> : <div className="pt-16 text-center text-sm opacity-40">{nodes.length ? "没有匹配的节点或提示词" : "画布暂无节点"}</div>}
         </div>
         {selectMode ? <div className="flex items-center gap-2 border-t px-3 py-2.5" style={{ borderColor: theme.toolbar.border }}>
             <button type="button" onClick={() => setChecked(allChecked ? new Set() : new Set(filtered.map((node) => node.id)))} className="rounded-md px-2 py-1 text-xs font-medium opacity-70 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10">{allChecked ? "取消全选" : "全选"}</button>

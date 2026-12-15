@@ -477,11 +477,14 @@ type SyncTransportContext = {
     readonly values: Readonly<Record<string, string>>;
     readonly signal: AbortSignal;
 };
+export type SyncTransportRequestInit = RequestInit & {
+    query?: Readonly<Record<string, string>>;
+};
 export type SyncTransportProbe = SyncTransportContext & {
-    probe(path: readonly string[], method: "GET" | "HEAD" | "OPTIONS" | "MKCOL" | "PROPFIND", headers?: HeadersInit, signal?: AbortSignal): Promise<number>;
+    probe(path: readonly string[], method: "GET" | "HEAD" | "OPTIONS" | "MKCOL" | "PROPFIND", headers?: HeadersInit, signal?: AbortSignal, query?: Readonly<Record<string, string>>): Promise<number>;
 };
 export type SyncTransportSession = SyncTransportContext & {
-    request(path: readonly string[], init: RequestInit): Promise<Response>;
+    request(path: readonly string[], init: SyncTransportRequestInit): Promise<Response>;
 };
 export type PluginSyncTransport = {
     title: string;

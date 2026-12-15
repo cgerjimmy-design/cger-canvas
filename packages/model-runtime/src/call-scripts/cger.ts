@@ -37,7 +37,25 @@ if (images.length) {
     data.images = [];
     for (const source of images) data.images.push(await reference(source));
 }
-let state = await utils.http.post(images.length ? "/images/edits" : "/images/generations", data, order);
+let state;
+try {
+    state = await utils.http.post(images.length ? "/images/edits" : "/images/generations", data, order);
+} catch (error) {
+    const received = error.response?.data;
+    if (/^job_[a-f0-9]{32}$/i.test(received?.id) && (!received.model || received.model === model)) {
+        state = received;
+    } else if (["ERR_NETWORK","ETIMEDOUT","ECONNABORTED","ECONNRESET","EPIPE"].includes(error.code) || [408, 502, 503, 504, 520, 521, 522, 523, 524].includes(error.response?.status)) {
+        // When a reply was lost, look up the existing image order by Idempotency-Key. Never resubmit automatically.
+        try {
+            state = await utils.http.get("/image-receipts", order);
+        } catch (receiptError) {
+            if (receiptError.response?.data?.status === "failed") throw receiptError;
+            throw error;
+        }
+    } else {
+        throw error;
+    }
+}
 const id = state.id;
 while (id && ["queued", "processing"].includes(state.status)) {
     if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
@@ -45,14 +63,18 @@ while (id && ["queued", "processing"].includes(state.status)) {
     try {
         state = await utils.http.get("/images/" + encodeURIComponent(id));
     } catch (error) {
-        if (!["MODEL_BUSY", "MODEL_NETWORK"].includes(error?.code)) throw error;
+        if (!["MODEL_BUSY", "MODEL_NETWORK", "MODEL_TIMEOUT", "MODEL_BAD_GATEWAY"].includes(error?.code)) throw error;
         // Keep the accepted order and wait for its next scheduled check.
     }
 }
 if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
 if (state.error || state.status === "failed") throw new Error("image request failed", { cause: { data: state } });
-if (state.data?.length) return state.data;
-if (state.url) return [{ url: state.url }];
+if (state.data?.length) {
+    return state.fallback_url
+        ? state.data.map(item => (item && typeof item === "object" && item.url && !item.fallback_url ? { ...item, fallback_url: state.fallback_url } : item))
+        : state.data;
+}
+if (state.url) return [state.fallback_url ? { url: state.url, fallback_url: state.fallback_url } : { url: state.url }];
 throw new Error("MODEL_RESULT_MISSING", { cause: { data: state } });`),
     },
     {
@@ -87,7 +109,12 @@ if (taskId) {
         : await utils.http.get("/videos/" + encodeURIComponent(taskId), { headers: { Accept: "application/json; cger-wait=2.5" } });
     if (state.model && state.model !== model) throw new Error("MODEL_TASK_CONFLICT");
     if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
-    if (state.status === "completed" && state.url) return { status: "completed", result: { url: state.url } };
+    if (state.status === "completed" && state.url) {
+        return {
+            status: "completed",
+            result: state.fallback_url ? { url: state.url, fallbackUrl: state.fallback_url } : { url: state.url },
+        };
+    }
     if (["queued", "processing"].includes(state.status)) return { status: "pending" };
     if (["failed", "cancelled", "canceled"].includes(state.status)) return { ...state, status: "failed" };
     throw new Error("MODEL_TASK_PAUSED");
@@ -134,11 +161,11 @@ try {
     const received = error.response?.data;
     if (/^job_[a-f0-9]{32}$/i.test(received?.id) && (!received.model || received.model === model)) return { id: received.id };
     // When a reply was lost, look up the existing order. Never resubmit automatically.
-    if (!["ERR_NETWORK","ETIMEDOUT","ECONNABORTED"].includes(error.code) && ![502, 503, 504].includes(error.response?.status)) throw error;
+    if (!["ERR_NETWORK","ETIMEDOUT","ECONNABORTED","ECONNRESET","EPIPE"].includes(error.code) && ![408, 502, 503, 504, 520, 521, 522, 523, 524].includes(error.response?.status)) throw error;
     try { state = await utils.http.get("/video-receipts", order); }
     catch (receiptError) {
         if (receiptError.response?.data?.status === "failed") throw receiptError;
-        if (options.cgerSubmissionId && (!receiptError.response || [502,503,504].includes(receiptError.response.status))) {
+        if (options.cgerSubmissionId && (!receiptError.response || [408, 502, 503, 504, 520, 521, 522, 523, 524].includes(receiptError.response.status) || ["MODEL_BUSY","MODEL_NETWORK","MODEL_TIMEOUT","MODEL_BAD_GATEWAY"].includes(receiptError.code))) {
             return { id: "receipt:" + options.cgerSubmissionId };
         }
         throw new Error("CGER_REVIEW_REQUIRED");
@@ -152,7 +179,7 @@ if (state?.review_required || !state) {
 }
 if (state.status === "completed" && state.url) {
     if (options.cgerSubmissionId && state.id) return { id: state.id };
-    return state.url;
+    return state.fallback_url ? { url: state.url, fallbackUrl: state.fallback_url } : state.url;
 }
 if (state.status === "failed") throw new Error("MODEL_TASK_FAILED", { cause: { data: state } });
 if (!state.id && options.cgerSubmissionId) return { id: "receipt:" + options.cgerSubmissionId };

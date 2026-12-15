@@ -1,6 +1,16 @@
 import { useThemeStore } from "../src/stores/use-theme-store";
 import assert from "node:assert/strict";
 import { after, test, type TestContext } from "node:test";
+
+if (typeof BroadcastChannel !== "undefined") {
+    const NativeBroadcastChannel = BroadcastChannel;
+    globalThis.BroadcastChannel = class extends NativeBroadcastChannel {
+        constructor(name: string) {
+            super(name);
+            (this as unknown as { unref?: () => void }).unref?.();
+        }
+    };
+}
 import localforage from "localforage";
 import { gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
