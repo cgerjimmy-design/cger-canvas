@@ -1,0 +1,103 @@
+name: Publish CGER Canvas 1.4.6
+on:
+  push:
+    branches: [verify/native-portability]
+    paths: [.github/workflows/publish-results-146.yml]
+permissions:
+  contents: read
+env:
+  BASE: 82bbb75ea66b0963d4daefa035ef5e752a2c7ef9
+  TREE: 2933c92b4d5c22bbf0ab38768392b6852e8c8ae0
+  PATCH_SHA: a086c697babdc719b2a952f946768345cd338b2713444f1221410b5099fb95b5
+jobs:
+  publish:
+    if: github.repository == 'cgerjimmy-design/cger-canvas' && github.ref == 'refs/heads/verify/native-portability'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Confirm the exact clean Windows and Mac run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/49445308996 --jq '.conclusion + " " + .head_sha + " " + .path')" = "success e555c288e31d9bb45bbb4af2f3851d94d889dc7e .github/workflows/verify-results-146b.yml"
+          git diff --exit-code e555c288e31d9bb45bbb4af2f3851d94d889dc7e HEAD -- results-146b.patch .github/workflows/verify-results-146b.yml
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 49445308996
+          github-token: ${{ github.token }}
+          pattern: desktop-*
+          path: packages-out
+          merge-multiple: true
+      - name: Validate files and publish only the verified tree and installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(git rev-parse origin/main)" = "$BASE"
+          test -z "$(git tag -l v1.4.6)"
+          echo "$PATCH_SHA  results-146b.patch" | sha256sum -c -
+          git read-tree "$BASE"
+          git apply --cached results-146b.patch
+          test "$(git write-tree)" = "$TREE"
+          test "$(git show :VERSION)" = v1.4.6
+          (
+            cd packages-out
+            for os in Windows macOS;do test "$(cat "tree-$os.txt")" = "$TREE";mv "tree-$os.txt" ..;done
+            for f in CGER-Canvas-Windows-Setup.exe CGER-Canvas-macOS-universal.dmg CGER-Canvas.html CGER-{codex,claude,antigravity,minimax,doubao,deepseek}.{cmd,command}; do
+              test -s "$f"
+            done
+            test "$(find . -type f | wc -l)" = 15
+            sha256sum CGER-* > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit-tree "$TREE" -p "$BASE" -m 'CGER 无限画布 v1.4.6 · 免重开热回显、上游CDN直传、按命名一键连线自动引用、云同步与Windows加固' > revision
+          REV=$(cat revision)
+          echo "Verified public revision $REV"
+          git push --atomic origin "$REV:refs/heads/main" "$REV:refs/tags/v1.4.6"
+          cat > release-notes.md <<'NOTES'
+          ## 免重开热回显与后台断连自愈
+
+          - 生成任务与悬浮工具栏、弹窗、Agent 对话及其他节点的撤销/重做生命周期彻底解耦，电脑休眠唤醒或切去剪映、微信等软件后回到画布即可自动同步成片与成图，无需关闭重进画布。
+          - 顶栏新增在途任务状态胶囊与「立即同步结果」按钮，加载中节点内联支持「同步状态」。10+ 分镜同时提交走短连接与单条心跳通道，不再挤占连接池。所有恢复与对账过程严格只查原单，绝不重复下单扣费。
+
+          ## 上游 CDN 满速直传与中转双保险
+
+          - 视频与图片完成时优先从上游公网 CDN 满速直连下载；遇到海外节点网络波动、跨域限制或异常页时，同次下载自动无缝切换中转兜底线路。
+          - 同步生图遇到中途断连时支持通过原回执零扣费找回结果。刚落盘资源与过期临时链接自动回退本机持久化存储。
+
+          ## 素材按命名自然排序、一键连线与 `@` 自动引用
+
+          - 批量拖入或选择图片、视频、音频时，自动按中文与数字自然顺序（如 `图1/图2/图10`、`01/02`、`图一/图二`、`第一镜/第二镜`）排列，支持多选后一键按命名顺序连入生成节点或一键重排引用顺序。
+          - 在提示词中输入 `@图 1`、`@图片01`、`@图一`、`@音频 1`、`@视频 1`（兼容空格与全角 `＠`）可自动关联画布内对应参考素材并同步连线，不再因漏点弹窗下拉项导致参考未生效。
+
+          ## 免跨域云存储同步与安全公开分享
+
+          - 对象存储与云端同步全面兼容阿里云 OSS、腾讯云 COS、Cloudflare R2、标准 S3 及 WebDAV，支持桌面/本地受控免跨域直连，Mac 与 Windows 跨平台云端路径自动统一。
+          - 在线公开分享生成只读自包含 HTML 查看页，自动剥离并校验 API 密钥、云端凭据与本机磁盘路径，零敏感信息外泄。
+
+          ## Windows 与本机存储稳定性加固
+
+          - 画布项目、配置与媒体落盘全面采用同目录临时文件原子写入与 `.bak` 自动备份恢复，兼容 Windows 杀毒扫盘瞬态文件锁重试、跨盘符路径校验与盘符大小写容错。
+          - Windows 桌面版关闭后台窗口节流，补齐睡眠唤醒事件、`Ctrl+Y` 重做、鼠标中键任意位置拖拽平移（拦截四向滚屏圆标）、物理滚轮平滑缩放、中文输入法选词防误触、`CRLF` 多行粘贴防粘连及退出进程树清理。
+
+          ## 如何更新
+
+          - v1.4.4 / v1.4.5 桌面版会自动下载并校验 SHA-256。看到「安装包已校验」后正常退出画布，下次打开即可生效，不会强制重启。
+          - v1.4.3 及更早版本和单文件网页版请手动下载，保留原项目文件夹即可继续使用。
+
+          Windows x64 选择 `CGER-Canvas-Windows-Setup.exe`。macOS 15 及以上选择 `CGER-Canvas-macOS-universal.dmg`，支持 Apple 芯片与 Intel。仅用浏览器可选择 `CGER-Canvas.html`。桌面订阅和一键跨域请用桌面版。
+
+          Windows 安装包未做发行者签名。Mac 使用本地签名，未经 Apple 公证。可用 `SHA256SUMS.txt` 核对下载文件。
+          NOTES
+          gh release create v1.4.6 --verify-tag --draft --title 'CGER 无限画布 v1.4.6 · 免重开热回显、上游CDN直传、按命名一键连线自动引用、云同步与Windows加固' --notes-file release-notes.md packages-out/*
+          gh release view v1.4.6 --json assets -q '.assets[].name' | sort > uploaded
+          (cd packages-out && ls -1 | sort) > expected
+          diff -u expected uploaded
+          gh release edit v1.4.6 --draft=false --latest
+          test "$(gh release view --json tagName --jq .tagName)" = v1.4.6
