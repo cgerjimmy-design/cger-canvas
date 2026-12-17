@@ -1,3 +1,6 @@
+import { sha256Hex } from "@infinite-canvas/shared/utils/crypto-hash";
+import { videoRoutes } from "@workbench/lib/canvas/video-route-defaults";
+import { modelOptionName } from "@workbench/stores/use-config-store";
 import type { CatalogLabel } from "@workbench/lib/cger-catalog";
 import { nanoid } from "nanoid";
 import { videoDownloadPending, videoQueryDelay, videoQueryLimit, modelAssetUrl, type ModelAsset, ModelExecutionError } from "@infinite-canvas/shared/model-http";
@@ -74,22 +77,14 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     await Promise.all([callScriptsReady, channelWrites.flush()]);
     const model = config.model || config.videoModel;
     const requestConfig = resolveModelRequestConfig(config, model);
-    const ratio = inferVideoRatio(config.size);
-    const details = findGroupModel(config, model)?.model;
-    const catalog = details?.catalog;
-    const billable = requestConfig.scriptId === "cger-video" ? catalog : undefined;
-    const { seconds, resolution } = videoQuoteSpec(config, billable);
-    if (billable) {
-        if (!resolution) throw new ModelExecutionError("MODEL_FAILED", "请选择此线路支持的清晰度 " + billable.resolutions?.join(" / "));
-        if (billable.seconds?.length && !billable.seconds.includes(Number(seconds))) throw new ModelExecutionError("MODEL_FAILED", "此线路不支持当前秒数，请在视频设置中选择时长。" + billable.summary);
-        if (ratio !== "auto" && billable.ratios?.length && !billable.ratios.includes(ratio)) throw new ModelExecutionError("MODEL_FAILED", "本线路支持的画面比例为 " + billable.ratios.join(" / "));
-    }
+    const plan = videoRequestPlan(config, prompt, references, options?.videos, options?.audios, requestConfig.scriptId);
+    if (plan.errors.length) throw new ModelExecutionError("MODEL_FAILED", plan.errors.join(" "));
     const result = await models.createVideoTask({
         call: requestConfig, prompt,
         images: references.map((image) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey })),
         videos: options?.videos?.map((video) => ({ url: video.url, storageKey: video.storageKey })),
         audios: options?.audios?.map((audio) => ({ url: audio.url, storageKey: audio.storageKey })),
-        options: { seconds, size: normalizeVideoSize(config.size, config.vquality), resolution, ratio: ratio === "auto" ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: resolveVideoMode(config.videoMode, references.length) },
+        options: plan.options,
     }, options);
     const identity = { model: encodeGroupModel(requestConfig.groupId, requestConfig.model), scriptId: requestConfig.scriptId, script: requestConfig.script };
     return "id" in result ? { ...identity, id: result.id } : { ...identity, id: nanoid(), result: result.result };
@@ -253,4 +248,77 @@ function delay(ms: number, signal?: AbortSignal, onWaiting?: VideoPollOptions["o
             onWaiting(finish, interrupted || offline());
         }
     });
+}
+
+// Single plan used by the editor, queued runs and the last hop before materialising URLs.
+export function videoRequestPlan(config: AiConfig, prompt: string, images: ReferenceImage[] = [],
+    videos: ReferenceVideo[] = [], audios: ReferenceAudio[] = [], scriptId?: string) {
+    const model = config.model || config.videoModel;
+    const meta = findGroupModel(config, model)?.model;
+    const name = meta?.name || modelOptionName(model);
+    const cger = (scriptId ?? meta?.scriptId) === "cger-video";
+    const route = cger && Object.hasOwn(videoRoutes, name) ? videoRoutes[name] : undefined;
+    const catalog = cger ? meta?.catalog : undefined;
+    const media = catalog?.media ?? route?.media;
+    const cap = catalog?.mediaCap ?? route?.cap;
+    const limit = catalog?.maxPromptChars ?? route?.limit;
+    const byteLimit = catalog?.maxPromptBytes ?? (name === "tm-seedance2.5-480p" && cger ? 30000 : undefined);
+    const durations = catalog?.seconds ?? route?.durations;
+    const resolutions = catalog?.resolutions ?? route?.resolutions;
+    const ratios = catalog?.ratios ?? route?.ratios;
+    const requested = inferVideoRatio(config.size);
+    const ratio = requested === "auto" && !ratios?.includes("auto") ? "16:9" : requested;
+    const spec = videoQuoteSpec(config, catalog);
+    const seconds = cger ? String(Number(config.videoSeconds || catalog?.defaultSeconds || spec.seconds)) : spec.seconds;
+    const resolution = resolutions?.length === 1 ? resolutions[0] :
+        resolutions?.find(v => [config.vquality, normalizeVideoResolution(config.vquality)].some(q => q?.toLowerCase() === v.toLowerCase())) ?? spec.resolution;
+    const mode = resolveVideoMode(config.videoMode, images.length);
+    const audioSwitch = cger && ["happywan-01", "nv-happywan"].includes(name);
+    const frames = audioSwitch && mode === "frames" && images.length > 0 && !videos.length && !audios.length;
+    const counts = [images.length, videos.length, audios.length];
+    const errors: string[] = [], warnings: string[] = [];
+    const bytes = new TextEncoder().encode(prompt);
+    const promptSha = sha256Hex(bytes);
+    const chars = Array.from(prompt).length;
+    const duration = Number(seconds);
+    const total = counts.reduce((a,b) => a + b, 0);
+    if (cger) {
+        if (!prompt.trim()) errors.push("此线路需要提示词。");
+        if (new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes) !== prompt) errors.push("正文含不完整字符，请重新粘贴。");
+        if (limit && chars > limit) errors.push("提示词超出 " + (chars - limit) + " 个字符，不会自动截断。");
+        if (byteLimit && bytes.length > byteLimit) errors.push("正文超过 " + byteLimit + " 个 UTF-8 字节。");
+        if (!limit || !media) warnings.push("目录规格不完整，请刷新模型目录。未知限额尚未验证。");
+        if (!Number.isInteger(duration) || duration < 1 || (durations?.length ? !durations.includes(duration) :
+            route && (duration < route.low || duration > route.high))) errors.push("此线路不支持当前时长，请重新选择。");
+        if (!resolution || (resolutions?.length && !resolutions.includes(resolution))) errors.push("请选择支持的清晰度。");
+        if (ratios?.length && !ratios.includes(ratio)) errors.push("请选择支持的画幅。");
+        if (ratio !== requested) warnings.push("自动画幅将按 " + ratio + " 提交。");
+        if (resolutions?.length === 1 && resolution.toLowerCase() !== normalizeVideoResolution(config.vquality).toLowerCase())
+            warnings.push("此线路锁定为 " + resolution + "。");
+        if (media) {
+            for (const [i, type] of ["images","videos","audios"].entries()) {
+                if (counts[i] > (media[type] ?? 0)) errors.push(["图片","视频","音频"][i] + "最多 " + (media[type] ?? 0) + " 份。");
+            }
+        }
+        if (cap !== undefined && total > cap) errors.push("素材总数不能超过 " + cap + "。");
+        if (catalog?.needsImage && !images.length) errors.push("此线路至少需要一张图。");
+        if (name === "bd-seedance2.5" && duration < 5 && (videos.length || audios.length || images.length > 9)) errors.push("当前素材组合至少需要 5 秒。");
+        if (name === "minimax-h3-01" && ratio === "adaptive" && !images.length) errors.push("自适应画幅需要图片。");
+        if (audios.length && !images.length && !videos.length &&
+            (/^(jm-|nv-seedance|sec-|flat-)/.test(name) || ["g7-happywan-second","qz-happywan-second","qz-seedance2.5-n"].includes(name)))
+            errors.push("此线路的声音参考需要配合图像或视频。");
+        if (frames) warnings.push("图片将作为首尾帧提交，普通参考请选择全能参考模式。");
+        if (config.videoMode === "frames" && images.length && !frames) warnings.push("本次按普通参考图提交，首尾帧模式不生效。");
+        if (!catalog?.fidelity) warnings.push("当前目录未启用中转核验，仅本地校验。");
+    } else {
+        warnings.push("自定义或外部调用脚本自行转换参数，不能确认服务端限额与最终载荷。");
+    }
+    const paramsSha = sha256Hex(new TextEncoder().encode(JSON.stringify([duration, ratio, resolution.toLowerCase(),
+        audioSwitch ? boolConfig(config.videoGenerateAudio, true) : null, frames])));
+    const fidelity = cger ? { version: 1 as const, remote: catalog?.fidelity === true, model: name, promptSha, paramsSha, counts } : undefined;
+    const options = { seconds, size: normalizeVideoSize(config.size, config.vquality), resolution, ratio,
+        generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode,
+        ...(fidelity ? { fidelity } : {}) };
+    return { name, cger, frames, audioSwitch, chars, bytes: bytes.length, limit, byteLimit, media, cap,
+        durations, resolutions, ratios, low: route?.low, high: route?.high, warnings, errors, options, promptSha };
 }

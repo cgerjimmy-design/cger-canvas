@@ -36,7 +36,8 @@ import { getDataUrlByteSize } from "@workbench/lib/image-utils";
 import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
 import { audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@workbench/lib/canvas/canvas-node-factory";
 import { missingOrder, pendingVideoDownload, buildGenerationConfig, generationReferences, getGenerationCount, hasResumableVideoTask, isGenerationCanceled, resetInterruptedGeneration, resetWebVideoSubmission, resolveMetadataReferences, sourceNodeReferenceImages } from "@workbench/lib/canvas/canvas-generation-helpers";
-import { buildNodeGenerationContext, buildNodeResponseMessages } from "@workbench/components/canvas/canvas-node-generation";
+import { videoRequestPlan } from "@workbench/services/api/video";
+import { videoContext, buildNodeGenerationContext, buildNodeResponseMessages } from "@workbench/components/canvas/canvas-node-generation";
 import type { CanvasNodeGenerationMode } from "@workbench/components/canvas/canvas-node-prompt-panel";
 import type { ReferenceVideo, ReferenceAudio } from "@workbench/types/media";
 import { resolveNodeRetryTarget, setTextNodeContent, startNodeGenerationRequest, stopNodeGenerationRequests, type CanvasGenerationRequest } from "@workbench/lib/canvas/node-generation-state";
@@ -600,8 +601,14 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             const editingTextNode = mode === "text" && Boolean(sourceTextContent);
             const sourceResource = readNodeResource(sourceNode, "execute", projectScope);
             const mentionReferences = buildNodeMentionReferences(sourceNode, nodesRef.current, connectionsRef.current, projectScope);
-            const boundPrompt = bindMentions(prompt, mentionReferences);
-            const generationContext = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${boundPrompt}` : boundPrompt, projectScope);
+            const boundPrompt = mode === "video" && sourceNode.metadata?.videoPromptPolicy === "saved" ? prompt : bindMentions(prompt, mentionReferences);
+            const video = mode === "video" ? videoContext(sourceNode, nodesRef.current, connectionsRef.current, boundPrompt, "execute", projectScope) : undefined;
+            if (video) {
+                const plan = videoRequestPlan(generationConfig, video.prompt, video.referenceImages, video.referenceVideos, video.referenceAudios);
+                const errors = [...video.errors, ...plan.errors];
+                if (errors.length) throw new ModelExecutionError("MODEL_FAILED", errors.join(" "));
+            }
+            const generationContext = video ?? buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${boundPrompt}` : boundPrompt, projectScope);
             const webVideoSubmissionId = mode === "video" && !models.tasks ? crypto.randomUUID() : undefined;
             const target = sourceNode.type === mode ? sourceNode : createCanvasNode(mode, {
                 x: sourceNode.position.x + sourceNode.width + 96 + getNodeSpec(mode).width / 2,
@@ -722,7 +729,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
 
                 if (mode === "video") {
                     const metadata = {
-                        webVideoSubmissionId, webVideoTask: undefined, model: generationConfig.model, size: generationConfig.size,
+                        webVideoSubmissionId, lastVideoCheckId: webVideoSubmissionId, webVideoTask: undefined, model: generationConfig.model, size: generationConfig.size,
                         seconds: generationConfig.videoSeconds, vquality: generationConfig.vquality, generateAudio: generationConfig.videoGenerateAudio,
                         watermark: generationConfig.videoWatermark, videoMode: generationConfig.videoMode, references: generationReferences(generationContext),
                     };
@@ -889,8 +896,16 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             }
 
             const rawComposer = node.metadata?.composerContent ?? node.metadata?.prompt ?? "";
-            const boundRetryComposer = hasSavedImageMetadata ? rawComposer : bindMentions(rawComposer, buildNodeMentionReferences(node, nodesRef.current, connectionsRef.current, projectScope));
-            const context = hasSavedImageMetadata ? null : buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, boundRetryComposer, projectScope);
+            const boundRetryComposer = hasSavedImageMetadata || (node.type === CanvasNodeType.Video && node.metadata?.videoPromptPolicy === "saved") ? rawComposer : bindMentions(rawComposer, buildNodeMentionReferences(node, nodesRef.current, connectionsRef.current, projectScope));
+            const retryVideo = node.type === CanvasNodeType.Video ? videoContext(node, nodesRef.current, connectionsRef.current, boundRetryComposer, "execute", projectScope) : undefined;
+            if (retryVideo) {
+                const plan = videoRequestPlan(generationConfig, retryVideo.prompt, retryVideo.referenceImages, retryVideo.referenceVideos, retryVideo.referenceAudios);
+                const errors = [...retryVideo.errors, ...plan.errors];
+                if (node.metadata?.references?.length && !retryVideo.rows.some(r => r.kind !== "text" && r.included))
+                    errors.push("原单有参考素材，重试前请恢复连线或在提交预览选择「上次素材」。");
+                if (errors.length) throw new ModelExecutionError("MODEL_FAILED", errors.join(" "));
+            }
+            const context = hasSavedImageMetadata ? null : retryVideo ?? buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, boundRetryComposer, projectScope);
             const prompt = savedImageMetadata?.prompt || context?.prompt || "";
             if (!prompt) {
                 toast.warning("找不到提示词，无法重试", workbenchMessageOptions.warning);
@@ -899,7 +914,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             const generationType = savedImageMetadata?.generationType;
             const useReferenceImages = generationType ? generationType === "edit" : Boolean(context?.referenceImages.length);
             const sourceResource = useReferenceImages && !hasSavedImageMetadata ? readNodeResource(node, "execute", projectScope) : null;
-            const hasVideo = node.metadata?.references?.some(ref => ref.kind === "video") ?? !!context?.referenceVideos.length;
+            const hasVideo = !!context?.referenceVideos.length;
             await checkGenerationBalance(session, node, generationConfig, node.type === CanvasNodeType.Video && hasVideo, commandContext.signal);
             commandContext.signal.throwIfAborted();
             setRunningNodeId(node.id);
@@ -911,8 +926,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
 
             let resultAccepted = false;
             try {
-                commitCanvas([{ type: "update_node", id: node.id, metadata: { generationSubmittedAt: Date.now(), status: NODE_STATUS_LOADING, errorDetails: undefined, webVideoSubmissionId, images: node.metadata?.images?.map((image) => image.id === imageId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image) } }]);
-                const saved = node.metadata?.references && (hasSavedImageMetadata || node.type === CanvasNodeType.Video) ? resolveMetadataReferences(node.metadata.references) : undefined;
+                commitCanvas([{ type: "update_node", id: node.id, metadata: { generationSubmittedAt: Date.now(), status: NODE_STATUS_LOADING, errorDetails: undefined, webVideoSubmissionId, ...(webVideoSubmissionId && { lastVideoCheckId: webVideoSubmissionId }), images: node.metadata?.images?.map((image) => image.id === imageId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image) } }]);
+                const saved = node.metadata?.references && hasSavedImageMetadata ? resolveMetadataReferences(node.metadata.references) : undefined;
                 const retryImages = saved?.images ?? (useReferenceImages ? (context?.referenceImages.length ? context.referenceImages : sourceNodeReferenceImages(node, projectScope)) : []);
                 if (hasSavedImageMetadata && useReferenceImages && !saved?.images.length) throw new Error("参考图片已丢失，无法继续重试");
                 controller.signal.throwIfAborted();
@@ -950,6 +965,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                         generateAudio: generationConfig.videoGenerateAudio,
                         watermark: generationConfig.videoWatermark,
                         videoMode: generationConfig.videoMode,
+                        references: context ? generationReferences(context) : undefined, prompt, composerContent: boundRetryComposer,
                     }, saved?.videos ?? context?.referenceVideos ?? [], saved?.audios ?? context?.referenceAudios ?? []);
                     return;
                 }

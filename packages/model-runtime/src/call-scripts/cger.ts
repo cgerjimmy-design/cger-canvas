@@ -108,6 +108,7 @@ if (taskId) {
         ? await utils.http.get("/video-receipts", { headers: { "Idempotency-Key": taskId.slice(8) } })
         : await utils.http.get("/videos/" + encodeURIComponent(taskId), { headers: { Accept: "application/json; cger-wait=2.5" } });
     if (state.model && state.model !== model) throw new Error("MODEL_TASK_CONFLICT");
+    utils.videoCheck?.(byReceipt ? taskId.slice(8) : undefined, state.id || taskId, undefined, state.canvas_check);
     if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
     if (state.status === "completed" && state.url) {
         return {
@@ -120,6 +121,11 @@ if (taskId) {
     throw new Error("MODEL_TASK_PAUSED");
 }
 ${references}
+const check = options.fidelity;
+if (check && (check.version !== 1 || model !== check.model || utils.sha256(prompt) !== check.promptSha ||
+    JSON.stringify(check.counts) !== JSON.stringify([images.length, videos.length, audios.length]))) {
+    throw new Error("视频正文、模型或素材数量与预览不符，已停止提交");
+}
 const order = { headers: { "Idempotency-Key": options.cgerSubmissionId || crypto.randomUUID() } };
 const fixed = {
     "tm-seedance2.5-480p": "480p",
@@ -142,17 +148,38 @@ const data = {
 if (model === "bd-seedance2.5" && data.seconds < 5 && (videos.length || audios.length || images.length > 9)) {
     throw new Error("CGER_BD_SECONDS");
 }
-if (model === "happywan-01") data.audio = options.generateAudio;
-if (model === "happywan-01" && options.mode === "frames" && !videos.length && !audios.length) {
+const happywan = model === "happywan-01" || model === "nv-happywan";
+if (happywan) data.audio = options.generateAudio;
+const asFrames = happywan && options.mode === "frames" && !videos.length && !audios.length;
+if (check && check.paramsSha !== utils.sha256(JSON.stringify([data.seconds, data.ratio, data.resolution.toLowerCase(),
+    data.audio ?? null, asFrames && images.length > 0]))) throw new Error("视频参数与预览不符，已停止提交");
+const slots = [];
+async function uploadSlot(source) {
+    const link = await reference(source);
+    slots.push(link);
+    return link;
+}
+if (asFrames) {
     if (images.length > 2) throw new Error("SCRIPT_VIDEO_REFERENCES_UNSUPPORTED");
-    if (images[0]) data.start_image = await reference(images[0]);
-    if (images[1]) data.end_image = await reference(images[1]);
+    if (images[0]) data.start_image = await uploadSlot(images[0]);
+    if (images[1]) data.end_image = await uploadSlot(images[1]);
 } else {
     for (const [field, sources] of Object.entries({ images, videos, audios })) {
         if (!sources.length) continue;
         data[field] = [];
-        for (const source of sources) data[field].push(await reference(source));
+        for (const source of sources) data[field].push(await uploadSlot(source));
     }
+}
+let digest;
+if (check) {
+    const ordered = asFrames ? [data.start_image, data.end_image].filter(Boolean) :
+        [...(data.images || []), ...(data.videos || []), ...(data.audios || [])];
+    if (JSON.stringify(ordered) !== JSON.stringify(slots) || ordered.length !== images.length + videos.length + audios.length ||
+        data.resolution.toLowerCase() !== options.resolution.toLowerCase()) throw new Error("视频素材或分辨率与预览不符，已停止提交");
+    digest = utils.sha256(JSON.stringify([model, prompt, data.seconds, data.ratio, data.resolution.toLowerCase(),
+        data.audio ?? null, data.images || [], data.videos || [], data.audios || [], data.start_image || null, data.end_image || null]));
+    if (check.remote) data.canvas_check = { v: 1, sha256: digest, prompt_sha256: check.promptSha };
+    utils.videoCheck?.(options.cgerSubmissionId, undefined, digest, check.remote ? undefined : "local");
 }
 let state;
 try {
@@ -172,6 +199,7 @@ try {
     }
 }
 if (state?.model && state.model !== model) throw new Error("MODEL_TASK_CONFLICT");
+if (check) utils.videoCheck?.(options.cgerSubmissionId, state?.id, digest, check.remote ? state?.canvas_check : "local");
 if (state?.review_required || !state) {
     if (/^job_[a-f0-9]{32}$/i.test(state?.id)) return { id: state.id };
     if (options.cgerSubmissionId) return { id: "receipt:" + options.cgerSubmissionId };

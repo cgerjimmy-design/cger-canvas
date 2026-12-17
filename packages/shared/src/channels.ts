@@ -10,7 +10,8 @@ export type ChannelModel = {
     /** CGER directory metadata, with no credentials or request URLs. */
     catalog?: { bucket: number; price: number; fee: string; prices?: Record<string, number>;
         referenceVideo?: Record<string, { multiplier: number; step: number }>; summary: string; warning?: string;
-        seconds?: number[]; defaultSeconds?: number; resolutions?: string[]; ratios?: string[] };
+        maxPromptChars?: number; maxPromptBytes?: number; mediaCap?: number; fidelity?: boolean; needsImage?: boolean;
+        media?: Record<string, number>; seconds?: number[]; defaultSeconds?: number; resolutions?: string[]; ratios?: string[] };
     unavailable?: boolean;
     name: string;
     capability: ModelCapability;

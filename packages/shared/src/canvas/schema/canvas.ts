@@ -62,6 +62,7 @@ export const nodeMetadataSchema = z.object({
     vquality: z.string().optional(),
     generateAudio: z.string().optional(),
     watermark: z.string().optional(),
+    videoPromptPolicy: z.enum(["locked", "linked", "selected", "saved"]).optional(),
     videoMode: z.string().optional(),
     googleMusic: z.object({
         voice: z.enum(["auto", "instrumental", "vocal"]).optional(),
@@ -86,6 +87,7 @@ export const nodeMetadataSchema = z.object({
     durationMs: z.number().optional(),
     tasks: z.array(z.object({ taskId: z.string(), projectId: z.string(), nodeId: z.string(), slotId: z.string().optional(), sourceId: z.string() })).optional(),
     generationSubmittedAt: z.number().optional(),
+    lastVideoCheckId: z.string().optional(),
     webVideoSubmissionId: z.string().min(1).optional(),
     webVideoTask: webVideoTaskSchema.optional(),
     groupId: z.string().optional(),

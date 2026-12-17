@@ -62,6 +62,7 @@ const generationOptionsSchema = z.object({
     vquality: z.string().optional(),
     generateAudio: z.string().optional(),
     watermark: z.string().optional(),
+    videoPromptPolicy: z.enum(["locked", "linked", "selected", "saved"]).optional(),
     videoMode: z.string().optional(),
     audioVoice: z.string().optional(),
     audioFormat: z.string().optional(),

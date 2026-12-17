@@ -9,6 +9,7 @@ type ApiModel = {
     pricing: { currency: string; call_disabled: boolean; groups: { specifications: { id: string; prices: { meter: string; amount: string; reference_video_multiplier?: number; reference_video_step?: string }[] }[] }[] };
     display_specs?: string[];
     risk?: { total?: number; failed?: number; failure_pct?: number; days?: number };
+    canvas_check?: { max_prompt_chars?: number; max_prompt_bytes?: number; media_cap?: number; fidelity_version?: number; image_required?: boolean };
     canvas?: { seconds?: number[]; resolutions: string[]; default_seconds?: number; ratios: string[]; media: Record<string, number> };
 };
 
@@ -44,7 +45,9 @@ function label(item: ApiModel): CatalogLabel {
         if (Number.isFinite(multiplier) && multiplier > 0 && Number.isFinite(step) && step > 0)
             referenceVideo[spec.id.toLowerCase()] = { multiplier, step };
     }
-    return { bucket, price, fee, prices, referenceVideo: Object.keys(referenceVideo).length ? referenceVideo : undefined, summary, warning, seconds, resolutions, ratios: video?.ratios, defaultSeconds: video?.default_seconds };
+    return { bucket, price, fee, prices, referenceVideo: Object.keys(referenceVideo).length ? referenceVideo : undefined, summary, warning, seconds, resolutions, media: video?.media,
+        maxPromptChars: item.canvas_check?.max_prompt_chars, maxPromptBytes: item.canvas_check?.max_prompt_bytes,
+        mediaCap: item.canvas_check?.media_cap, fidelity: item.canvas_check?.fidelity_version === 1, needsImage: item.canvas_check?.image_required, ratios: video?.ratios, defaultSeconds: video?.default_seconds };
 }
 
 export function mergeCatalog(group: ModelGroup, data: ApiModel[]) {

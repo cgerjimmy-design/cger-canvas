@@ -1,5 +1,6 @@
 import { network } from "@workbench/services/network/runtime";
 import { modelCapabilityLabels } from "@workbench/constant/labels";
+import { recordVideoCheck } from "../video-check";
 import { runScript, type ScriptHost } from "@infinite-canvas/model-runtime/script";
 import { assertCallScript, toModelError } from "@infinite-canvas/model-runtime/execute";
 import { createCallScriptSource } from "@infinite-canvas/model-runtime/call-scripts/template";
@@ -68,6 +69,7 @@ export function createBrowserScriptHost(signal?: AbortSignal): ScriptHost {
         }
     };
     return {
+        videoCheck: recordVideoCheck,
         mapUrl: network.url,
         toBlob,
         toDataUrl: async (source) => {

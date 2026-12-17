@@ -47,6 +47,7 @@ const metadata = z
         vquality: id.optional(),
         generateAudio: z.enum(["true", "false"]).optional(),
         watermark: z.enum(["true", "false"]).optional(),
+        videoPromptPolicy: z.enum(["locked", "linked", "selected", "saved"]).optional(),
         videoMode: z.enum(["frames", "reference"]).optional(),
         audioVoice: id.optional(),
         audioFormat: id.optional(),

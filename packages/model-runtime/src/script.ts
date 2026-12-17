@@ -1,3 +1,4 @@
+import { sha256Hex } from "@infinite-canvas/shared/utils/crypto-hash";
 import axios, { type AxiosRequestConfig, type AxiosResponse } from "axios";
 import { createParser } from "eventsource-parser";
 import type { ModelCapability } from "@infinite-canvas/shared/models";
@@ -46,6 +47,7 @@ export type ScriptHost = {
     mapUrl: (url: string) => string;
     toBlob: (source: string | Blob) => Promise<Blob>;
     toDataUrl: (source: string | Blob) => Promise<string>;
+    videoCheck?: (submission: string | undefined, job: string | undefined, expected: string | undefined, proof: unknown) => void;
     toPublicUrl: (source: string | Blob) => Promise<string>;
     runTextAgent?: (protocol: string, settings?: Record<string, unknown>) => Promise<unknown>;
     /** 请求地址是否经过本地代理，用于提示代理无法连接。 */
@@ -345,6 +347,8 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
             toBlob: host.toBlob,
             toDataUrl: host.toDataUrl,
             toPublicUrl: host.toPublicUrl,
+            sha256: (s: string) => sha256Hex(new TextEncoder().encode(s)),
+            videoCheck: host.videoCheck,
             markdownImages: async (source: string) => {
                 const { lexer, walkTokens } = await import("marked");
                 const urls: string[] = [];

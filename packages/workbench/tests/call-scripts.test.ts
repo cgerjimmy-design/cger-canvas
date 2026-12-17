@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createHash } from "node:crypto";
 import { lexer, walkTokens } from "marked";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 import type { CallScript } from "@infinite-canvas/shared/models";
@@ -88,6 +89,7 @@ async function checkCase(script: CallScript, sample: Case) {
             ...sample.input,
             options: { ...options[script.capability], ...sample.input?.options },
             utils: {
+                sha256: digest,
                 request,
                 sleep: async () => {},
                 http: {
@@ -914,7 +916,12 @@ const cgerImage = "gpt-image-2.6-sunburst-02";
 const cgerPost = (path: string, data: unknown, response: unknown): Step => ({ method: "post", url: root + "/v1/" + path, headers: orderHeaders, data, response });
 const cgerGet = (path: string, response: unknown): Step => ({ method: "get", url: root + "/v1/" + path, headers: bearer, response });
 const cgerVideoGet = (path: string, response: unknown): Step => ({ ...cgerGet(path, response), headers: { ...bearer, Accept: "application/json; cger-wait=2.5" } });
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const mixed = { model: "bd-seedance2.5", images: [imageUrl, lastImageUrl], videos: [videoUrl], audios: [audioUrl] };
+const fidelity = { version: 1, model: mixed.model, counts: [2, 1, 1], remote: true,
+    promptSha: digest("测试提示词"), paramsSha: digest(JSON.stringify([6, "16:9", "720p", null, false])) };
+const proof = { v: 1, prompt_sha256: fidelity.promptSha,
+    sha256: digest(JSON.stringify([mixed.model, "测试提示词", 6, "16:9", "720p", null, mixed.images, mixed.videos, mixed.audios, null, null])) };
 const videoDataCger = { ...mixed, prompt: "测试提示词", seconds: 6, resolution: "720p", ratio: "16:9" };
 fixtures.push(
     { id: "cger-image", cases: [
@@ -934,6 +941,13 @@ fixtures.push(
         { name: "拒绝媒体", input: { images: [imageUrl] }, steps: [], error: /CGER_TEXT_ONLY/ },
     ] },
     { id: "cger-video", cases: [
+        { name: "按目录协商正文及素材完整性核验", input: { ...mixed, options: { fidelity } },
+            steps: [cgerPost("videos", { ...videoDataCger, canvas_check: proof }, { id: "job_aa" })], result: { id: "job_aa" } },
+        { name: "旧中转不附加核验字段", input: { ...mixed, options: { fidelity: { ...fidelity, remote: false } } },
+            steps: [cgerPost("videos", videoDataCger, { id: "job_aa" })], result: { id: "job_aa" } },
+        { name: "素材丢失不发单", input: { ...mixed, images: [], options: { fidelity } }, steps: [], error: /素材数量/ },
+        { name: "正文变动不发单", input: { ...mixed, options: { fidelity: { ...fidelity, promptSha: digest("改") } } }, steps: [], error: /正文/ },
+        { name: "时长变动不发单", input: { ...mixed, options: { fidelity, seconds: "7" } }, steps: [], error: /参数/ },
         { name: "多参按连线顺序提交", input: mixed, steps: [cgerPost("videos", videoDataCger, { id: "job_aa" })], result: { id: "job_aa" } },
         { name: "失联后仅用原单号查单", input: mixed, steps: [
             cgerPost("videos", videoDataCger, Object.assign(new Error("network"), { code: "ERR_NETWORK" })),
@@ -944,6 +958,67 @@ fixtures.push(
         { name: "待查不重提", input: { taskId: "job_aa" }, steps: [cgerVideoGet("videos/job_aa", { status: "processing" })], result: { status: "pending" } },
         { name: "取回结果", input: { taskId: "job_aa" }, steps: [cgerVideoGet("videos/job_aa", { status: "completed", url: videoUrl })], result: { status: "completed", result: { url: videoUrl } } },
         { name: "校验多参最小时长", input: { ...mixed, options: { seconds: "4" } }, steps: [], error: /CGER_BD_SECONDS/ },
+        {
+            name: "nv-happywan 首尾帧与静音开关（480p / 15s）",
+            input: {
+                model: "nv-happywan",
+                images: [imageUrl, lastImageUrl],
+                options: { mode: "frames", resolution: "480p", seconds: "15", generateAudio: false },
+            },
+            steps: [
+                cgerPost(
+                    "videos",
+                    {
+                        model: "nv-happywan",
+                        prompt: "测试提示词",
+                        seconds: 15,
+                        ratio: "16:9",
+                        resolution: "480p",
+                        audio: false,
+                        start_image: imageUrl,
+                        end_image: lastImageUrl,
+                    },
+                    { id: "job_hw1" },
+                ),
+            ],
+            result: { id: "job_hw1" },
+        },
+        {
+            name: "nv-happywan 多图加音频全能参考与开启声音",
+            input: {
+                model: "nv-happywan",
+                images: [imageUrl, lastImageUrl],
+                audios: [audioUrl],
+                options: { mode: "reference", resolution: "480p", seconds: "10", generateAudio: true },
+            },
+            steps: [
+                cgerPost(
+                    "videos",
+                    {
+                        model: "nv-happywan",
+                        prompt: "测试提示词",
+                        seconds: 10,
+                        ratio: "16:9",
+                        resolution: "480p",
+                        audio: true,
+                        images: [imageUrl, lastImageUrl],
+                        audios: [audioUrl],
+                    },
+                    { id: "job_hw2" },
+                ),
+            ],
+            result: { id: "job_hw2" },
+        },
+        {
+            name: "nv-happywan 首尾帧模式拒绝超过 2 张图片",
+            input: {
+                model: "nv-happywan",
+                images: [imageUrl, lastImageUrl, imageUrl],
+                options: { mode: "frames", resolution: "480p", seconds: "15" },
+            },
+            steps: [],
+            error: /SCRIPT_VIDEO_REFERENCES_UNSUPPORTED/,
+        },
     ] },
 );
 

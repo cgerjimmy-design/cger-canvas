@@ -1,7 +1,9 @@
 import "./prompt-panel.css";
 import { NodeMemory } from "../agent/project-memory";
 import { usePromptResize } from "./prompt-resize";
-import { buildNodeGenerationInputs, hasQuotedVideo } from "./canvas-node-generation";
+import { VideoReview } from "./video-review";
+import { videoRequestPlan } from "@workbench/services/api/video";
+import { videoContext } from "./canvas-node-generation";
 import { generationPrice } from "@workbench/lib/canvas/generation-price";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CanvasSegments } from "./canvas-segments";
@@ -50,7 +52,7 @@ export function CanvasNodePromptPanel({ ctx, generation, mode, onImageSettingsOp
     const { node, isGenerating: isRunning } = ctx;
     const { nodes, connections } = useSyncExternalStore(ctx.subscribe, ctx.getSnapshot);
     const connectedNodes = ctx.getUpstream();
-    const mentionReferences = buildNodeMentionReferences(node, nodes, connections, ctx.scope)
+    const mentionReferences = mode === "video" && node.metadata?.videoPromptPolicy === "saved" ? [] : buildNodeMentionReferences(node, nodes, connections, ctx.scope)
         .filter(r => mode === "video" || r.kind === "text" || (mode !== "audio" && r.kind === "image"));
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -66,9 +68,11 @@ export function CanvasNodePromptPanel({ ctx, generation, mode, onImageSettingsOp
     const hasImageContent = mode === "image" && Boolean(node.metadata?.storageKey || node.metadata?.content);
     const canUseReferences = mentionReferences.some((reference) => reference.nodeId !== node.id && (mode === "audio" ? reference.kind === "text" : mode !== "text" || reference.kind === "text" || reference.kind === "image"));
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
-    const hasVideoReference = mode === "video" && mentionReferences.some(r => r.kind === "video") &&
-        hasQuotedVideo(buildNodeGenerationInputs(node.id, nodes, connections, "render", ctx.scope), prompt);
-    const price = generationPrice(config, hasVideoReference);
+    const [review, setReview] = useState(false);
+    const video = mode === "video" ? videoContext(node, nodes, connections, prompt, "render", ctx.scope) : undefined;
+    const plan = video && videoRequestPlan(config, video.prompt, video.referenceImages, video.referenceVideos, video.referenceAudios);
+    const media = video && { images: video.imageCount, videos: video.videoCount, audios: video.audioCount };
+    const price = generationPrice(config, !!media?.videos);
     const music = mode === "audio" && node.type === "audio" && node.metadata?.googleMusic;
     const musicLink = useRef<HTMLAnchorElement>(null);
     const [expanded, setExpanded] = useState(false);
@@ -125,6 +129,7 @@ export function CanvasNodePromptPanel({ ctx, generation, mode, onImageSettingsOp
 
     const submit = () => {
         if (music) { musicLink.current?.click(); return; }
+        if (video && (video.errors.length || plan?.errors.length)) { setReview(true); return; }
         const text = prompt;
         if ((!text && !canUseReferences) || isRunning || ctx.scope.signal.aborted) return;
         void generation.commands.execute(nodeGenerate, { nodeId: node.id, mode, prompt: text }, { scope: generation.scope }).catch((error) => {
@@ -169,6 +174,8 @@ export function CanvasNodePromptPanel({ ctx, generation, mode, onImageSettingsOp
                     <CanvasPromptLibrary onSelect={updatePrompt} />
                     {ctx.scope.projectId && !isRunning && <NodeMemory key={node.id} project={ctx.scope.projectId} prompt={prompt} fill={updatePrompt} />}
             </div>
+            {video && plan && <VideoReview hasSaved={!!node.metadata?.references?.length} submission={node.metadata?.lastVideoCheckId} video={video} plan={plan} open={review} show={setReview}
+                change={videoPromptPolicy => onConfigChange(node.id, { videoPromptPolicy })} />}
             <div className="composer-entry relative mt-2">
             <CanvasPromptChipInput
                 value={prompt}

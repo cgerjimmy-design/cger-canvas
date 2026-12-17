@@ -82,7 +82,7 @@ export type VideoModelRequest = {
     images: ModelMediaInput[];
     videos?: ModelMediaInput[];
     audios?: ModelMediaInput[];
-    options: { seconds: string; size: string | null; resolution: string; ratio: string; generateAudio: boolean; watermark: boolean; mode: "frames" | "reference" };
+    options: { fidelity?: { version: 1; remote: boolean; model: string; promptSha: string; paramsSha: string; counts: number[] }; seconds: string; size: string | null; resolution: string; ratio: string; generateAudio: boolean; watermark: boolean; mode: "frames" | "reference" };
 };
 
 export type VideoTaskQuery = { call: ModelCall; taskId: string };

@@ -21,7 +21,7 @@ export const activeQuery = new RegExp(
     "iu",
 );
 
-function createLooseMentionRegExp() {
+export function createLooseMentionRegExp() {
     return new RegExp(
         `(?<![A-Za-z0-9_])[@＠](${KIND_PATTERN})[^\\S\\r\\n]*(${INDEX_PATTERN})(?![A-Za-z_])(?!(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,})`,
         "giu",

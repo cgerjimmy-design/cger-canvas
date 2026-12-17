@@ -6,7 +6,8 @@ import { createBrowserScriptHost } from "../model-plugin";
 import type { ModelAdapter, ModelRequestOptions } from "./types";
 import { observeModels } from "./observe";
 import { isTransientVideoQueryError, ModelExecutionError, modelErrorMessages, type ModelMediaInput } from "@infinite-canvas/shared/model-http";
-import { imageToDataUrl } from "@workbench/services/image-storage";
+import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
+import { imageToDataUrl, readImageBlob } from "@workbench/services/image-storage";
 import { readMediaBlob } from "@workbench/services/file-storage";
 
 type ModelReference = { kind: "image"; media: ModelMediaInput } | { kind: "media"; media: ModelMediaInput; temporaryUrls: Map<string, Blob> };
@@ -43,6 +44,31 @@ function browserRun(call: ModelCall, options?: ModelRequestOptions) {
     return { call, config: call, scripts: useCallScriptStore.getState(), signal: options?.signal, onUpstream: options?.onUpstream };
 }
 
+// Resolve the original file only when the CGER script requests that slot.
+// Never turn a whole sequence of originals into simultaneous base64 strings.
+export function lazyVideoInputs(images: ModelMediaInput[], videos: ModelMediaInput[], audios: ModelMediaInput[],
+    host: ReturnType<typeof createBrowserScriptHost>, signal?: AbortSignal) {
+    const upload = host.toPublicUrl;
+    const slots: { token: string; image: boolean; media: ModelMediaInput }[] = [];
+    const group = (type: string, list: ModelMediaInput[]) => list.map((media, i) => {
+        const token = "canvas:" + type + ":" + i;
+        slots.push({ token, image: type === "image", media });
+        return token;
+    });
+    let index = 0;
+    host.toPublicUrl = async token => {
+        signal?.throwIfAborted();
+        const slot = slots[index++];
+        if (!slot || token !== slot.token) throw new ModelExecutionError("MODEL_REFERENCE_MISSING");
+        const { storageKey, url } = slot.media;
+        const source = storageKey ? await (slot.image ? readImageBlob : readMediaBlob)(storageKey, undefined, { signal }) : url;
+        signal?.throwIfAborted();
+        if (!source || (source instanceof Blob && !source.size)) throw new ModelExecutionError("MODEL_REFERENCE_MISSING");
+        return upload(source);
+    };
+    return { images: group("image", images), videos: group("video", videos), audios: group("audio", audios) };
+}
+
 export function createBrowserModels(): ModelAdapter {
     return observeModels({
         async fetchText(config, protocol, url, init) {
@@ -70,11 +96,15 @@ export function createBrowserModels(): ModelAdapter {
         },
         async createVideoTask({ call, images, videos, audios, ...request }, options) {
             const temporaryUrls = new Map<string, Blob>();
+            const host = createBrowserScriptHost(options?.signal);
+            const lazy = call.scriptId === "cger-video" && request.options.fidelity &&
+                builtinCallScripts.some(s => s.id === call.scriptId && s.source === call.script);
             try {
                 const submission = await executeModel({ ...browserRun(call, options), ...request, action: "video",
                     options: call.scriptId === "cger-video" && options?.cgerSubmissionId
                         ? { ...request.options, cgerSubmissionId: options.cgerSubmissionId } : request.options,
                     inputs: async (signal) => {
+                    if (lazy) return lazyVideoInputs(images, videos ?? [], audios ?? [], host, signal);
                     const sources = await readReferences([
                         ...images.map((media) => ({ media, kind: "image" as const })),
                         ...(videos?.map((media) => ({ media, kind: "media" as const, temporaryUrls })) ?? []),
@@ -82,7 +112,7 @@ export function createBrowserModels(): ModelAdapter {
                     ], signal);
                     const audioIndex = images.length + (videos?.length ?? 0);
                     return { images: sources.slice(0, images.length), videos: videos && sources.slice(images.length, audioIndex), audios: audios && sources.slice(audioIndex) };
-                } }, createBrowserScriptHost(options?.signal));
+                } }, host);
                 if ("id" in submission) return submission;
                 const inputBlob = submission.result.url && temporaryUrls.get(submission.result.url);
                 return inputBlob ? { result: { blob: inputBlob } } : submission;

@@ -1,3 +1,5 @@
+import { videoContext } from "@workbench/components/canvas/canvas-node-generation";
+import { videoRequestPlan } from "@workbench/services/api/video";
 import { normalizeVideoResolution } from "@workbench/services/api/video";
 import { clampVideoSeconds } from "../media-size";
 import localforage from "localforage";
@@ -16,7 +18,10 @@ type Args = Record<string, any>;
 type Node = CanvasAgentSnapshot["nodes"][number];
 type Mode = "video" | "image" | "text" | "audio";
 const settings = () => useConfigStore.getState().config;
-const promptOf = (n: Node) => (n.metadata?.composerContent ?? n.metadata?.prompt ?? "").trim();
+const promptOf = (n: Node) => {
+    const value = n.metadata?.composerContent ?? n.metadata?.prompt ?? "";
+    return n.type === "video" && value.trim() ? value : value.trim();
+};
 const content = (n: Node) => !!(n.metadata?.storageKey || n.metadata?.content || n.metadata?.images?.some((i) => i.status === "success"));
 const modes = ["text", "image", "video", "audio"];
 
@@ -168,7 +173,11 @@ async function estimate(b: CanvasAgentSnapshot, a: Args) {
                 line && qty && line.unit_quantity > 0 && Number.isFinite(line.amount) && line.amount >= 0
                     ? Number(((qty * line.amount) / line.unit_quantity).toFixed(6))
                     : null;
-            return { nodeId: n.id, mode, model, count, seconds, amount, blocked };
+            const video = mode === "video" ? videoContext(n, b.nodes, b.connections, promptOf(n), "render") : undefined;
+            const plan = video && videoRequestPlan(c, video.prompt, video.referenceImages, video.referenceVideos, video.referenceAudios);
+            if (video && plan && !dependencies(b, n.id).some(ref => ids.includes(ref.id))) blocked.push(...video.errors, ...plan.errors);
+            const videoPreview = video && plan && { prompt: video.prompt, references: video.rows, options: plan.options, warnings: plan.warnings };
+            return { nodeId: n.id, mode, model, count, seconds, amount, blocked, ...(videoPreview && {videoPreview}) };
         }),
     );
     return {
