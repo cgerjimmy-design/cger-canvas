@@ -1,0 +1,1200 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 1491237..c5e58db 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,12 @@
+ 
+ ## Unreleased
+ 
++## v1.4.7
++
++- 视频节点默认锁定正文。需要上游文本时请选择「合并文本」，也可选择「仅点名」或「上次素材」。提交预览可核对正文、引用顺序和参数。
++- 按模型检查素材、字数与规格，提示失效引用。支持核验的 CGER 线路可查看入站和出站状态。核验范围截至中转发出请求，无法证明上游内部处理或审核结果。
++- 支持 nv-happywan 首尾帧及声音开关。
++
+ ## v1.4.6
+ 
+ + [修复] 生成任务与界面面板生命周期分离，后台保持心跳和自动重连，休眠唤醒或切回窗口后无需重开画布即可同步成片与成图。顶栏新增在途任务状态与立即同步入口，所有恢复过程仅查原单、不重复扣费。
+diff --git a/README.md b/README.md
+index fa7990f..c34d9df 100644
+--- a/README.md
++++ b/README.md
+@@ -3,7 +3,7 @@
+ <h1 align="center">CGER 无限画布</h1>
+ <p align="center">把文字、参考图、分镜和视频连成一张可编辑的画布。</p>
+ 
+-## 下载 v1.4.6
++## 下载 v1.4.7
+ 
+ | 平台 | 下载 | 打开方式 |
+ | --- | --- | --- |
+diff --git a/VERSION b/VERSION
+index ef6abda..880b851 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-v1.4.6
+\ No newline at end of file
++v1.4.7
+\ No newline at end of file
+diff --git a/apps/web/mac/subscriptions.cjs b/apps/web/mac/subscriptions.cjs
+index 622fc96..c334116 100644
+--- a/apps/web/mac/subscriptions.cjs
++++ b/apps/web/mac/subscriptions.cjs
+@@ -202,7 +202,7 @@ async function codexCatalog() {
+     });
+ 
+     try {
+-        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.6" } });
++        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.7" } });
+         send({ method: "initialized", params: {} });
+         const { account } = await rpc("account/read", { refreshToken: false });
+         if (!account) refuse("未登录 Codex。请在官方桌面版用 ChatGPT 登录。" + (windows ? "使用 WSL 时还需在 Windows 端登录。" : ""));
+@@ -419,7 +419,7 @@ async function miniCatalog() {
+     const call = (id, method, params) => proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+     proc.once("error", () => lines.close());
+     try {
+-        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.6" } });
++        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.7" } });
+         for await (const line of lines) {
+             if (!line.startsWith("{")) continue;
+             const res = JSON.parse(line);
+diff --git a/apps/web/windows/package.json b/apps/web/windows/package.json
+index c2e4071..f971cf1 100644
+--- a/apps/web/windows/package.json
++++ b/apps/web/windows/package.json
+@@ -1 +1 @@
+-{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.4.6","main":"main.cjs"}
++{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.4.7","main":"main.cjs"}
+diff --git a/packages/model-runtime/src/call-scripts/cger.ts b/packages/model-runtime/src/call-scripts/cger.ts
+index 77a3765..c67c5ed 100644
+--- a/packages/model-runtime/src/call-scripts/cger.ts
++++ b/packages/model-runtime/src/call-scripts/cger.ts
+@@ -108,6 +108,7 @@ if (taskId) {
+         ? await utils.http.get("/video-receipts", { headers: { "Idempotency-Key": taskId.slice(8) } })
+         : await utils.http.get("/videos/" + encodeURIComponent(taskId), { headers: { Accept: "application/json; cger-wait=2.5" } });
+     if (state.model && state.model !== model) throw new Error("MODEL_TASK_CONFLICT");
++    utils.videoCheck?.(byReceipt ? taskId.slice(8) : undefined, state.id || taskId, undefined, state.canvas_check);
+     if (state.review_required) throw new Error("CGER_REVIEW_REQUIRED");
+     if (state.status === "completed" && state.url) {
+         return {
+@@ -120,6 +121,11 @@ if (taskId) {
+     throw new Error("MODEL_TASK_PAUSED");
+ }
+ ${references}
++const check = options.fidelity;
++if (check && (check.version !== 1 || model !== check.model || utils.sha256(prompt) !== check.promptSha ||
++    JSON.stringify(check.counts) !== JSON.stringify([images.length, videos.length, audios.length]))) {
++    throw new Error("视频正文、模型或素材数量与预览不符，已停止提交");
++}
+ const order = { headers: { "Idempotency-Key": options.cgerSubmissionId || crypto.randomUUID() } };
+ const fixed = {
+     "tm-seedance2.5-480p": "480p",
+@@ -142,18 +148,39 @@ const data = {
+ if (model === "bd-seedance2.5" && data.seconds < 5 && (videos.length || audios.length || images.length > 9)) {
+     throw new Error("CGER_BD_SECONDS");
+ }
+-if (model === "happywan-01") data.audio = options.generateAudio;
+-if (model === "happywan-01" && options.mode === "frames" && !videos.length && !audios.length) {
++const happywan = model === "happywan-01" || model === "nv-happywan";
++if (happywan) data.audio = options.generateAudio;
++const asFrames = happywan && options.mode === "frames" && !videos.length && !audios.length;
++if (check && check.paramsSha !== utils.sha256(JSON.stringify([data.seconds, data.ratio, data.resolution.toLowerCase(),
++    data.audio ?? null, asFrames && images.length > 0]))) throw new Error("视频参数与预览不符，已停止提交");
++const slots = [];
++async function uploadSlot(source) {
++    const link = await reference(source);
++    slots.push(link);
++    return link;
++}
++if (asFrames) {
+     if (images.length > 2) throw new Error("SCRIPT_VIDEO_REFERENCES_UNSUPPORTED");
+-    if (images[0]) data.start_image = await reference(images[0]);
+-    if (images[1]) data.end_image = await reference(images[1]);
++    if (images[0]) data.start_image = await uploadSlot(images[0]);
++    if (images[1]) data.end_image = await uploadSlot(images[1]);
+ } else {
+     for (const [field, sources] of Object.entries({ images, videos, audios })) {
+         if (!sources.length) continue;
+         data[field] = [];
+-        for (const source of sources) data[field].push(await reference(source));
++        for (const source of sources) data[field].push(await uploadSlot(source));
+     }
+ }
++let digest;
++if (check) {
++    const ordered = asFrames ? [data.start_image, data.end_image].filter(Boolean) :
++        [...(data.images || []), ...(data.videos || []), ...(data.audios || [])];
++    if (JSON.stringify(ordered) !== JSON.stringify(slots) || ordered.length !== images.length + videos.length + audios.length ||
++        data.resolution.toLowerCase() !== options.resolution.toLowerCase()) throw new Error("视频素材或分辨率与预览不符，已停止提交");
++    digest = utils.sha256(JSON.stringify([model, prompt, data.seconds, data.ratio, data.resolution.toLowerCase(),
++        data.audio ?? null, data.images || [], data.videos || [], data.audios || [], data.start_image || null, data.end_image || null]));
++    if (check.remote) data.canvas_check = { v: 1, sha256: digest, prompt_sha256: check.promptSha };
++    utils.videoCheck?.(options.cgerSubmissionId, undefined, digest, check.remote ? undefined : "local");
++}
+ let state;
+ try {
+     state = await utils.http.post("/videos", data, order);
+@@ -172,6 +199,7 @@ try {
+     }
+ }
+ if (state?.model && state.model !== model) throw new Error("MODEL_TASK_CONFLICT");
++if (check) utils.videoCheck?.(options.cgerSubmissionId, state?.id, digest, check.remote ? state?.canvas_check : "local");
+ if (state?.review_required || !state) {
+     if (/^job_[a-f0-9]{32}$/i.test(state?.id)) return { id: state.id };
+     if (options.cgerSubmissionId) return { id: "receipt:" + options.cgerSubmissionId };
+diff --git a/packages/model-runtime/src/script.ts b/packages/model-runtime/src/script.ts
+index 98dc5d2..58e5cef 100644
+--- a/packages/model-runtime/src/script.ts
++++ b/packages/model-runtime/src/script.ts
+@@ -1,3 +1,4 @@
++import { sha256Hex } from "@infinite-canvas/shared/utils/crypto-hash";
+ import axios, { type AxiosRequestConfig, type AxiosResponse } from "axios";
+ import { createParser } from "eventsource-parser";
+ import type { ModelCapability } from "@infinite-canvas/shared/models";
+@@ -46,6 +47,7 @@ export type ScriptHost = {
+     mapUrl: (url: string) => string;
+     toBlob: (source: string | Blob) => Promise<Blob>;
+     toDataUrl: (source: string | Blob) => Promise<string>;
++    videoCheck?: (submission: string | undefined, job: string | undefined, expected: string | undefined, proof: unknown) => void;
+     toPublicUrl: (source: string | Blob) => Promise<string>;
+     runTextAgent?: (protocol: string, settings?: Record<string, unknown>) => Promise<unknown>;
+     /** 请求地址是否经过本地代理，用于提示代理无法连接。 */
+@@ -345,6 +347,8 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
+             toBlob: host.toBlob,
+             toDataUrl: host.toDataUrl,
+             toPublicUrl: host.toPublicUrl,
++            sha256: (s: string) => sha256Hex(new TextEncoder().encode(s)),
++            videoCheck: host.videoCheck,
+             markdownImages: async (source: string) => {
+                 const { lexer, walkTokens } = await import("marked");
+                 const urls: string[] = [];
+diff --git a/packages/shared/src/canvas/schema/canvas.ts b/packages/shared/src/canvas/schema/canvas.ts
+index aaeabbc..5047a51 100644
+--- a/packages/shared/src/canvas/schema/canvas.ts
++++ b/packages/shared/src/canvas/schema/canvas.ts
+@@ -62,6 +62,7 @@ export const nodeMetadataSchema = z.object({
+     vquality: z.string().optional(),
+     generateAudio: z.string().optional(),
+     watermark: z.string().optional(),
++    videoPromptPolicy: z.enum(["locked", "linked", "selected", "saved"]).optional(),
+     videoMode: z.string().optional(),
+     googleMusic: z.object({
+         voice: z.enum(["auto", "instrumental", "vocal"]).optional(),
+@@ -86,6 +87,7 @@ export const nodeMetadataSchema = z.object({
+     durationMs: z.number().optional(),
+     tasks: z.array(z.object({ taskId: z.string(), projectId: z.string(), nodeId: z.string(), slotId: z.string().optional(), sourceId: z.string() })).optional(),
+     generationSubmittedAt: z.number().optional(),
++    lastVideoCheckId: z.string().optional(),
+     webVideoSubmissionId: z.string().min(1).optional(),
+     webVideoTask: webVideoTaskSchema.optional(),
+     groupId: z.string().optional(),
+diff --git a/packages/shared/src/canvas/tools/operations.ts b/packages/shared/src/canvas/tools/operations.ts
+index 8ec5686..42d272e 100644
+--- a/packages/shared/src/canvas/tools/operations.ts
++++ b/packages/shared/src/canvas/tools/operations.ts
+@@ -50,6 +50,7 @@ function generationFlowOps(input: Record<string, unknown>, state: CanvasSnapshot
+         generateAudio: input.generateAudio,
+         watermark: input.watermark,
+         videoMode: input.videoMode,
++        videoPromptPolicy: input.videoPromptPolicy,
+         audioVoice: input.audioVoice,
+         audioFormat: input.audioFormat,
+         audioSpeed: input.audioSpeed,
+diff --git a/packages/shared/src/canvas/tools/personal.ts b/packages/shared/src/canvas/tools/personal.ts
+index 59fe0ca..8699cb1 100644
+--- a/packages/shared/src/canvas/tools/personal.ts
++++ b/packages/shared/src/canvas/tools/personal.ts
+@@ -47,6 +47,7 @@ const metadata = z
+         vquality: id.optional(),
+         generateAudio: z.enum(["true", "false"]).optional(),
+         watermark: z.enum(["true", "false"]).optional(),
++        videoPromptPolicy: z.enum(["locked", "linked", "selected", "saved"]).optional(),
+         videoMode: z.enum(["frames", "reference"]).optional(),
+         audioVoice: id.optional(),
+         audioFormat: id.optional(),
+diff --git a/packages/shared/src/canvas/tools/schemas.ts b/packages/shared/src/canvas/tools/schemas.ts
+index a5cd5b0..054f8af 100644
+--- a/packages/shared/src/canvas/tools/schemas.ts
++++ b/packages/shared/src/canvas/tools/schemas.ts
+@@ -62,6 +62,7 @@ const generationOptionsSchema = z.object({
+     vquality: z.string().optional(),
+     generateAudio: z.string().optional(),
+     watermark: z.string().optional(),
++    videoPromptPolicy: z.enum(["locked", "linked", "selected", "saved"]).optional(),
+     videoMode: z.string().optional(),
+     audioVoice: z.string().optional(),
+     audioFormat: z.string().optional(),
+diff --git a/packages/shared/src/canvas/tools/tools.ts b/packages/shared/src/canvas/tools/tools.ts
+index 0d5beb7..024d7d3 100644
+--- a/packages/shared/src/canvas/tools/tools.ts
++++ b/packages/shared/src/canvas/tools/tools.ts
+@@ -55,7 +55,7 @@ function compactNodes(nodes: CanvasNode[], allNodes: CanvasNode[], detail = fals
+         const content = node.type === "text" ? data.content as string | undefined : undefined;
+         const truncated = !detail && content !== undefined && content.length > 240;
+         const keys = detail
+-            ? ["status", "groupId", "generationType", "model", "reasoningEffort", "size", "quality", "background", "count", "textCount", "seconds", "vquality", "generateAudio", "watermark", "videoMode", "audioVoice", "audioFormat", "audioSpeed", "audioInstructions", "naturalWidth", "naturalHeight", "durationMs", "mimeType", "storageKey", "primaryImageId", "primaryTextId", "freeResize", "fontSize"]
++            ? ["status", "groupId", "generationType", "model", "reasoningEffort", "size", "quality", "background", "count", "textCount", "seconds", "vquality", "generateAudio", "watermark", "videoMode", "videoPromptPolicy", "audioVoice", "audioFormat", "audioSpeed", "audioInstructions", "naturalWidth", "naturalHeight", "durationMs", "mimeType", "storageKey", "primaryImageId", "primaryTextId", "freeResize", "fontSize"]
+             : ["status", "groupId"];
+         return {
+             id: node.id, type: node.type, title: node.title, position: node.position, width: node.width, height: node.height,
+diff --git a/packages/shared/src/channels.ts b/packages/shared/src/channels.ts
+index 4957f5d..252552d 100644
+--- a/packages/shared/src/channels.ts
++++ b/packages/shared/src/channels.ts
+@@ -10,7 +10,8 @@ export type ChannelModel = {
+     /** CGER directory metadata, with no credentials or request URLs. */
+     catalog?: { bucket: number; price: number; fee: string; prices?: Record<string, number>;
+         referenceVideo?: Record<string, { multiplier: number; step: number }>; summary: string; warning?: string;
+-        seconds?: number[]; defaultSeconds?: number; resolutions?: string[]; ratios?: string[] };
++        maxPromptChars?: number; maxPromptBytes?: number; mediaCap?: number; fidelity?: boolean; needsImage?: boolean;
++        media?: Record<string, number>; seconds?: number[]; defaultSeconds?: number; resolutions?: string[]; ratios?: string[] };
+     unavailable?: boolean;
+     name: string;
+     capability: ModelCapability;
+diff --git a/packages/shared/src/model-execution.ts b/packages/shared/src/model-execution.ts
+index 2110e5a..22ef2fc 100644
+--- a/packages/shared/src/model-execution.ts
++++ b/packages/shared/src/model-execution.ts
+@@ -82,7 +82,7 @@ export type VideoModelRequest = {
+     images: ModelMediaInput[];
+     videos?: ModelMediaInput[];
+     audios?: ModelMediaInput[];
+-    options: { seconds: string; size: string | null; resolution: string; ratio: string; generateAudio: boolean; watermark: boolean; mode: "frames" | "reference" };
++    options: { fidelity?: { version: 1; remote: boolean; model: string; promptSha: string; paramsSha: string; counts: number[] }; seconds: string; size: string | null; resolution: string; ratio: string; generateAudio: boolean; watermark: boolean; mode: "frames" | "reference" };
+ };
+ 
+ export type VideoTaskQuery = { call: ModelCall; taskId: string };
+diff --git a/packages/shared/src/utils/crypto-hash.ts b/packages/shared/src/utils/crypto-hash.ts
+new file mode 100644
+index 0000000..1eabbc1
+--- /dev/null
++++ b/packages/shared/src/utils/crypto-hash.ts
+@@ -0,0 +1,107 @@
++const SHA256_K = new Uint32Array([
++    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
++    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
++    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
++    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
++    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
++    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
++    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
++    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
++]);
++
++const SHA256_INIT = new Uint32Array([
++    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
++    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
++]);
++
++function rotr32(value: number, bits: number): number {
++    return (value >>> bits) | (value << (32 - bits));
++}
++
++function compress256(h: Uint32Array, data: Uint8Array) {
++    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
++    const paddedLength = data.length;
++    const w = new Uint32Array(64);
++    for (let offset = 0; offset < paddedLength; offset += 64) {
++        for (let i = 0; i < 16; i += 1) {
++            w[i] = view.getUint32(offset + i * 4, false);
++        }
++        for (let i = 16; i < 64; i += 1) {
++            const s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >>> 3);
++            const s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >>> 10);
++            w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
++        }
++        let a = h[0], b = h[1], c = h[2], d = h[3];
++        let e = h[4], f = h[5], g = h[6], hh = h[7];
++        for (let i = 0; i < 64; i += 1) {
++            const s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
++            const ch = (e & f) ^ (~e & g);
++            const temp1 = (hh + s1 + ch + SHA256_K[i] + w[i]) >>> 0;
++            const s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
++            const maj = (a & b) ^ (a & c) ^ (b & c);
++            const temp2 = (s0 + maj) >>> 0;
++            hh = g; g = f; f = e; e = (d + temp1) >>> 0;
++            d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
++        }
++        h[0] = (h[0] + a) >>> 0; h[1] = (h[1] + b) >>> 0; h[2] = (h[2] + c) >>> 0; h[3] = (h[3] + d) >>> 0;
++        h[4] = (h[4] + e) >>> 0; h[5] = (h[5] + f) >>> 0; h[6] = (h[6] + g) >>> 0; h[7] = (h[7] + hh) >>> 0;
++    }
++
++}
++
++// Keep only the partial block between writes. A digest can be read without mutating the stream.
++export class Sha256Stream {
++    private h = new Uint32Array(SHA256_INIT);
++    private tail = new Uint8Array(64);
++    private length = 0;
++
++    update(data: Uint8Array) {
++        const used = this.length % 64;
++        this.length += data.length;
++        if (used) {
++            const take = Math.min(64 - used, data.length);
++            this.tail.set(data.subarray(0, take), used);
++            if (used + take < 64) return;
++            compress256(this.h, this.tail);
++            data = data.subarray(take);
++        }
++        const end = data.length - data.length % 64;
++        if (end) compress256(this.h, data.subarray(0, end));
++        this.tail.set(data.subarray(end));
++    }
++
++    digest() {
++        const remaining = this.length % 64;
++        const padded = new Uint8Array(remaining < 56 ? 64 : 128);
++        padded.set(this.tail.subarray(0, remaining));
++        padded[remaining] = 0x80;
++        const view = new DataView(padded.buffer);
++        view.setUint32(padded.length - 8, Math.floor(this.length / 0x20000000));
++        view.setUint32(padded.length - 4, (this.length << 3) >>> 0);
++        const h = this.h.slice();
++        compress256(h, padded);
++        const out = new Uint8Array(32);
++        const outView = new DataView(out.buffer);
++        for (let i = 0; i < 8; i++) outView.setUint32(i * 4, h[i]);
++        return out;
++    }
++
++    hex() {
++        return Array.from(this.digest(), byte => byte.toString(16).padStart(2, "0")).join("");
++    }
++}
++
++export function sha256Bytes(data: Uint8Array): Uint8Array {
++    const stream = new Sha256Stream();
++    stream.update(data);
++    return stream.digest();
++}
++
++export function sha256Hex(data: Uint8Array): string {
++    const bytes = sha256Bytes(data);
++    let hex = "";
++    for (let i = 0; i < bytes.length; i += 1) {
++        hex += bytes[i].toString(16).padStart(2, "0");
++    }
++    return hex;
++}
+diff --git a/packages/workbench/src/components/canvas/canvas-node-generation.ts b/packages/workbench/src/components/canvas/canvas-node-generation.ts
+index c127f4b..7ba8fc6 100644
+--- a/packages/workbench/src/components/canvas/canvas-node-generation.ts
++++ b/packages/workbench/src/components/canvas/canvas-node-generation.ts
+@@ -1,6 +1,7 @@
++import { Sha256Stream } from "@infinite-canvas/shared/utils/crypto-hash";
+ import type { AiTextMessage } from "@infinite-canvas/shared/model-execution";
+ 
+-import { bindMentions, mentionLabel, resolveMentions } from "@workbench/lib/canvas/linked-media";
++import { bindMentions, compact, createLooseMentionRegExp, mentionLabel, resolveMentions } from "@workbench/lib/canvas/linked-media";
+ import { imageReferenceLabel } from "@workbench/lib/image-reference-prompt";
+ import type { ReferenceImage } from "@workbench/types/image";
+ import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
+@@ -195,3 +196,116 @@ function generationLabel(type: NodeGenerationResourceInput["type"], index: numbe
+     return `文本${index + 1}`;
+ }
+ 
++
++export type VideoPolicy = "locked" | "linked" | "selected" | "saved";
++export type VideoContext = NodeGenerationContext & {
++    rows: { label: string; title: string; nodeId: string; included: boolean; kind: string; detail?: string }[];
++    errors: string[];
++    policy: VideoPolicy;
++};
++
++// The order shown by the reference bar defines the slot numbers. Never infer a
++// different order from the order in which the director mentions the actors.
++export function assembleVideo(inputs: NodeGenerationInput[], source: string, policy: VideoPolicy = "locked"): VideoContext {
++    const all = flattenGenerationInputs(inputs);
++    const groups = new Map(inputs.filter(i => i.type === "group").map(i => [i.nodeId, i.children]));
++    const byId = new Map(all.map(i => [i.nodeId, i]));
++    const tokens = parseComposerTokens(bindPromptWithInputs(inputs, source));
++    const chosen = new Set<string>();
++    const errors: string[] = [];
++    const expand = (id: string) => groups.get(id) ?? (byId.has(id) ? [byId.get(id)!] : []);
++    for (const token of tokens) {
++        if (token.type === "text") {
++            const missing = token.value.match(createLooseMentionRegExp());
++            if (missing) errors.push("缺少对应素材 " + missing.join("、"));
++            if (token.value.includes("@[node:")) errors.push("引用标记不完整，请重新选择。");
++            continue;
++        }
++        const items = expand(token.nodeId);
++        if (!items.length) errors.push("引用已断开，请重新连接或移除标记。");
++        for (const item of items) chosen.add(item.nodeId);
++    }
++    const hasText = all.some(i => i.type === "text" && chosen.has(i.nodeId));
++    if (policy === "locked" && hasText) errors.push("正文中含文本引用，请移除引用或切换至合并文本。");
++    const selected = all.filter(i => {
++        if (policy === "selected") return chosen.has(i.nodeId);
++        if (i.type !== "text") return true;
++        return policy === "linked" && (!hasText || chosen.has(i.nodeId));
++    });
++    const labels = new Map<string, string>();
++    const counts = { image: 0, video: 0, audio: 0, text: 0 };
++    for (const item of selected) labels.set(item.nodeId, compact(mentionLabel(item.type, ++counts[item.type])));
++    const rows = all.map(i => ({ label: labels.get(i.nodeId) ?? "未发送", title: i.title || i.nodeId,
++        nodeId: i.nodeId, included: labels.has(i.nodeId), kind: i.type,
++        detail: [i.image?.type || i.video?.type || i.audio?.type, (i.video?.durationMs || i.audio?.durationMs)
++            ? (((i.video?.durationMs ?? i.audio?.durationMs) || 0) / 1000).toFixed(2) + " 秒" : ""].filter(Boolean).join(" · ") }));
++    const content = tokens.map(t => t.type === "text" ? t.value : expand(t.nodeId).map(i => {
++        const label = labels.get(i.nodeId);
++        return !label ? t.value : i.type === "text" ? "【" + label + "】" : label;
++    }).join("、") || t.value).join("");
++    const blocks = selected.filter(i => i.type === "text").map(i => textBlock(labels.get(i.nodeId)!, i.text || ""));
++    const prompt = [content, ...blocks].join("\n\n");
++    if (blocks.length && policy === "selected" && all.some(i => i.type !== "text" && !labels.has(i.nodeId)) &&
++        blocks.some(text => createLooseMentionRegExp().test(text))) errors.push("合并文本含素材编号，按点名筛选会改变编号。请使用合并文本模式或先明确引用。");
++    if (blocks.some(text => parseComposerTokens(bindPromptWithInputs(selected, text)).some(t =>
++        t.type === "text" && createLooseMentionRegExp().test(t.value)))) errors.push("合并文本含无效素材编号。");
++    if (blocks.some(text => text.includes("@[node:"))) errors.push("合并文本含未展开的节点引用，请先核对正文。");
++    return {
++        policy, rows, errors: [...new Set(errors)], prompt, signal: AbortSignal.any(selected.map(i => i.signal)),
++        referenceImages: selected.flatMap(i => i.image ? [i.image] : []),
++        referenceVideos: selected.flatMap(i => i.video ? [i.video] : []),
++        referenceAudios: selected.flatMap(i => i.audio ? [i.audio] : []),
++        imageCount: counts.image, videoCount: counts.video, audioCount: counts.audio, textCount: counts.text,
++    };
++}
++
++// Do not store signed URLs or file contents in queues or history.
++export function videoBindings(video: VideoContext) {
++    const key = (storageKey?: string, url?: string) => {
++        if (storageKey || !url) return storageKey;
++        const stream = new Sha256Stream();
++        const encoder = new TextEncoder();
++        for (let i = 0; i < url.length; i += 65536) stream.update(encoder.encode(url.slice(i, i + 65536)));
++        return stream.hex();
++    };
++    return JSON.stringify([video.policy,
++        video.referenceImages.map(i => [i.id, key(i.storageKey, i.url || i.dataUrl)]),
++        video.referenceVideos.map(i => [i.id, key(i.storageKey, i.url)]),
++        video.referenceAudios.map(i => [i.id, key(i.storageKey, i.url)])]);
++}
++
++export function videoContext(node: ReadonlyCanvasNode, nodes: readonly ReadonlyCanvasNode[], connections: readonly ReadonlyCanvasConnection[],
++    prompt: string, mode: "render" | "execute", binding?: ScopeBinding): VideoContext {
++    if (node.metadata?.videoPromptPolicy === "saved") {
++        const signal = new AbortController().signal;
++        const previous = (node.metadata.references ?? []).map((ref, index): NodeGenerationResourceInput => {
++            const nodeId = "saved-" + index;
++            const title = "上次素材 " + (index + 1);
++            const input = { id: nodeId, name: title, ...("storageKey" in ref ? { storageKey: ref.storageKey } : { url: ref.url }) };
++            const base = { nodeId, title, signal, type: ref.kind };
++            if (ref.kind === "image") return { ...base, image: { ...input, type: "image/*" } };
++            if (ref.kind === "video") return { ...base, video: { ...input, type: "video/*" } };
++            return { ...base, audio: { ...input, type: "audio/*" } };
++        });
++        const result = assembleVideo(previous, prompt, "locked");
++        result.policy = "saved";
++        if (!previous.length) result.errors.push("没有保存的上次素材，请切换到锁定正文并重新连线。");
++        return result;
++    }
++    const inputs = buildNodeGenerationInputs(node.id, nodes, connections, mode, binding);
++    const ctx = assembleVideo(inputs, prompt, node.metadata?.videoPromptPolicy);
++    // Never shift subsequent numbers past a failed or still-loading media node.
++    const connected = new Set(connections.filter(c => c.toNodeId === node.id).map(c => c.fromNodeId));
++    const available = new Set(ctx.rows.map(i => i.nodeId));
++    for (const n of nodes) {
++        if (!connected.has(n.id) && !(n.metadata?.groupId && connected.has(n.metadata.groupId))) continue;
++        if (!["image","video","audio"].includes(n.type) || available.has(n.id)) continue;
++        ctx.errors.push("连线素材未就绪，无法确认编号 · " + (n.title || n.id));
++    }
++    if (mode === "execute") {
++        const preview = videoContext(node, nodes, connections, prompt, "render", binding);
++        if (preview.errors.length || ctx.prompt !== preview.prompt || videoBindings(ctx) !== videoBindings(preview))
++            ctx.errors.push("提交内容与预览不一致，请刷新参考素材后再试。");
++    }
++    return ctx;
++}
+diff --git a/packages/workbench/src/components/canvas/canvas-node-prompt-panel.tsx b/packages/workbench/src/components/canvas/canvas-node-prompt-panel.tsx
+index 0bf0266..8b34d10 100644
+--- a/packages/workbench/src/components/canvas/canvas-node-prompt-panel.tsx
++++ b/packages/workbench/src/components/canvas/canvas-node-prompt-panel.tsx
+@@ -1,7 +1,9 @@
+ import "./prompt-panel.css";
+ import { NodeMemory } from "../agent/project-memory";
+ import { usePromptResize } from "./prompt-resize";
+-import { buildNodeGenerationInputs, hasQuotedVideo } from "./canvas-node-generation";
++import { VideoReview } from "./video-review";
++import { videoRequestPlan } from "@workbench/services/api/video";
++import { videoContext } from "./canvas-node-generation";
+ import { generationPrice } from "@workbench/lib/canvas/generation-price";
+ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+ import { CanvasSegments } from "./canvas-segments";
+@@ -50,7 +52,7 @@ export function CanvasNodePromptPanel({ ctx, generation, mode, onImageSettingsOp
+     const { node, isGenerating: isRunning } = ctx;
+     const { nodes, connections } = useSyncExternalStore(ctx.subscribe, ctx.getSnapshot);
+     const connectedNodes = ctx.getUpstream();
+-    const mentionReferences = buildNodeMentionReferences(node, nodes, connections, ctx.scope)
++    const mentionReferences = mode === "video" && node.metadata?.videoPromptPolicy === "saved" ? [] : buildNodeMentionReferences(node, nodes, connections, ctx.scope)
+         .filter(r => mode === "video" || r.kind === "text" || (mode !== "audio" && r.kind === "image"));
+     const globalConfig = useEffectiveConfig();
+     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+@@ -66,9 +68,11 @@ export function CanvasNodePromptPanel({ ctx, generation, mode, onImageSettingsOp
+     const hasImageContent = mode === "image" && Boolean(node.metadata?.storageKey || node.metadata?.content);
+     const canUseReferences = mentionReferences.some((reference) => reference.nodeId !== node.id && (mode === "audio" ? reference.kind === "text" : mode !== "text" || reference.kind === "text" || reference.kind === "image"));
+     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
+-    const hasVideoReference = mode === "video" && mentionReferences.some(r => r.kind === "video") &&
+-        hasQuotedVideo(buildNodeGenerationInputs(node.id, nodes, connections, "render", ctx.scope), prompt);
+-    const price = generationPrice(config, hasVideoReference);
++    const [review, setReview] = useState(false);
++    const video = mode === "video" ? videoContext(node, nodes, connections, prompt, "render", ctx.scope) : undefined;
++    const plan = video && videoRequestPlan(config, video.prompt, video.referenceImages, video.referenceVideos, video.referenceAudios);
++    const media = video && { images: video.imageCount, videos: video.videoCount, audios: video.audioCount };
++    const price = generationPrice(config, !!media?.videos);
+     const music = mode === "audio" && node.type === "audio" && node.metadata?.googleMusic;
+     const musicLink = useRef<HTMLAnchorElement>(null);
+     const [expanded, setExpanded] = useState(false);
+@@ -125,6 +129,7 @@ export function CanvasNodePromptPanel({ ctx, generation, mode, onImageSettingsOp
+ 
+     const submit = () => {
+         if (music) { musicLink.current?.click(); return; }
++        if (video && (video.errors.length || plan?.errors.length)) { setReview(true); return; }
+         const text = prompt;
+         if ((!text && !canUseReferences) || isRunning || ctx.scope.signal.aborted) return;
+         void generation.commands.execute(nodeGenerate, { nodeId: node.id, mode, prompt: text }, { scope: generation.scope }).catch((error) => {
+@@ -169,6 +174,8 @@ export function CanvasNodePromptPanel({ ctx, generation, mode, onImageSettingsOp
+                     <CanvasPromptLibrary onSelect={updatePrompt} />
+                     {ctx.scope.projectId && !isRunning && <NodeMemory key={node.id} project={ctx.scope.projectId} prompt={prompt} fill={updatePrompt} />}
+             </div>
++            {video && plan && <VideoReview hasSaved={!!node.metadata?.references?.length} submission={node.metadata?.lastVideoCheckId} video={video} plan={plan} open={review} show={setReview}
++                change={videoPromptPolicy => onConfigChange(node.id, { videoPromptPolicy })} />}
+             <div className="composer-entry relative mt-2">
+             <CanvasPromptChipInput
+                 value={prompt}
+diff --git a/packages/workbench/src/components/canvas/video-review.tsx b/packages/workbench/src/components/canvas/video-review.tsx
+new file mode 100644
+index 0000000..4f5bddd
+--- /dev/null
++++ b/packages/workbench/src/components/canvas/video-review.tsx
+@@ -0,0 +1,73 @@
++import type { VideoContext, VideoPolicy } from "./canvas-node-generation";
++import type { videoRequestPlan } from "@workbench/services/api/video";
++import { CanvasDialog } from "./canvas-dialog";
++import { useSyncExternalStore } from "react";
++import { subscribeVideoCheck, videoCheckStatus } from "@workbench/services/video-check";
++import { toast } from "sonner";
++
++const policies = { locked: "锁定正文", linked: "合并文本", selected: "仅点名", saved: "上次素材" };
++type Props = {
++    hasSaved: boolean;
++    submission?: string;
++    video: VideoContext;
++    plan: ReturnType<typeof videoRequestPlan>;
++    open: boolean;
++    show: (value: boolean) => void;
++    change: (value: VideoPolicy) => void;
++};
++
++export function VideoReview({ hasSaved, submission, video, plan, open, show, change }: Props) {
++    const receipt = useSyncExternalStore(subscribeVideoCheck, () => videoCheckStatus(submission));
++    const errors = [...video.errors, ...plan.errors];
++    const n = video.imageCount + video.videoCount + video.audioCount;
++    const length = plan.chars + (plan.limit ? "/" + plan.limit : "") + " 字";
++    const o = plan.options;
++    const limits = plan.media;
++    const frames = ["首帧", "尾帧"];
++    const durationRange = plan.durations?.length && plan.durations.every((n,i) => n === plan.durations![0] + i)
++        ? [plan.durations[0], plan.durations[plan.durations.length - 1]].join("–") : plan.durations?.join(" / ");
++    return <>
++        <button type="button" className="mt-1 flex w-full flex-wrap items-center justify-between gap-1 rounded-lg bg-current/5 px-2 py-1.5 text-xs hover:bg-current/10"
++            onClick={() => show(true)}>
++            <span>{policies[video.policy]} · {length} · {n} 份素材</span>
++            <strong className={errors.length ? "text-orange-500" : ""}>{errors.length ? errors.length + " 项待修正" : "提交预览"} ›</strong>
++        </button>
++        <CanvasDialog title="视频提交预览" open={open} width={660} onClose={() => show(false)}>
++            <div className="space-y-3 text-sm leading-relaxed" data-canvas-no-zoom>
++                <div className="flex gap-1">
++                    {(Object.keys(policies) as VideoPolicy[]).filter(k => k !== "saved" || hasSaved || video.policy === k).map(key =>
++                        <button type="button" key={key} aria-pressed={key === video.policy} onClick={() => change(key)}
++                            className="rounded-md border px-3 py-1 aria-pressed:bg-blue-600 aria-pressed:text-white">{policies[key]}</button>)}
++                </div>
++                <p className="text-xs opacity-75">{video.policy === "locked" ? "保留正文和换行，只展开素材编号。发送全部连线素材，不追加连线文本。" :
++                    video.policy === "saved" ? "仅沿用上次保存的素材顺序，忽略当前连线。若原节点引用已断开，请改用下方所列编号。" :
++                    video.policy === "linked" ? "在正文后追加点名文本。未点名文本时追加全部连线文本。发送全部连线素材。" :
++                    "只发送点名的素材和文本，依照连线顺序重新连续编号。"} 修改选项会保存到此节点。</p>
++                {!!errors.length && <div role="alert" className="rounded-lg bg-orange-500/10 p-2">{errors.join(" ")}</div>}
++                <div className="flex justify-between gap-2">
++                    <strong>提交正文 · {length} · {plan.bytes}{plan.byteLimit ? "/" + plan.byteLimit : ""} 字节</strong>
++                    <button type="button" className="underline" onClick={async () => {
++                        try { await navigator.clipboard.writeText(video.prompt); toast.success("正文已复制"); }
++                        catch { toast.error("请选中正文后手动复制"); }
++                    }}>复制正文</button>
++                </div>
++                <textarea aria-label="提交正文" readOnly value={video.prompt} className="h-40 w-full resize-y rounded-lg border bg-transparent p-2" />
++                <div><strong>素材与文本 · {n} 份素材{plan.cap != null && " / 上限 " + plan.cap}</strong>
++                    {limits && <span className="ml-2 text-xs">最多 {limits.images ?? 0} 图 · {limits.videos ?? 0} 视频 · {limits.audios ?? 0} 音频</span>}
++                    {video.rows.map(row => <div key={row.nodeId} className="flex gap-3 border-b py-1 text-xs">
++                        <b className="min-w-20">{row.label} {plan.frames && row.included && row.kind === "image" && frames[Number(row.label.slice(3)) - 1]}</b>
++                        <span className="break-all">{row.title} <small className="opacity-75">{row.detail}</small></span><span className="ml-auto break-all opacity-60">{row.nodeId}</span>
++                    </div>)}
++                </div>
++                <div><strong>{plan.name}</strong> · {o.seconds} 秒 · {o.resolution} · {o.ratio}
++                    <div className="text-xs opacity-80">时长 {durationRange || (plan.low ? plan.low + "–" + plan.high : "未知")} 秒　清晰度 {plan.resolutions?.join(" / ") || "未知"}　画幅 {plan.ratios?.join(" / ") || "未知"}</div>
++                    {plan.cger && <div>声音开关 {plan.audioSwitch ? o.generateAudio ? "开启" : "关闭" : "未传递"} · 水印开关未传递 · {plan.frames ? "首尾帧" : n ? "普通参考" : "纯文本"}</div>}
++                </div>
++                {receipt && <div className="rounded-md border p-2 text-xs">上次提交 · {receipt}</div>}
++                <div className="break-all text-xs opacity-75">正文 SHA-256　{plan.promptSha}
++                    <div>{o.fidelity?.remote && "提交时中转将复核正文、参数与各类素材链接顺序。"}{plan.warnings.join(" ")}</div>
++                </div>
++            </div>
++        </CanvasDialog>
++    </>;
++}
+diff --git a/packages/workbench/src/lib/agent/personal-runs.ts b/packages/workbench/src/lib/agent/personal-runs.ts
+index 384a1c9..f29de94 100644
+--- a/packages/workbench/src/lib/agent/personal-runs.ts
++++ b/packages/workbench/src/lib/agent/personal-runs.ts
+@@ -1,3 +1,5 @@
++import { videoContext } from "@workbench/components/canvas/canvas-node-generation";
++import { videoRequestPlan } from "@workbench/services/api/video";
+ import { normalizeVideoResolution } from "@workbench/services/api/video";
+ import { clampVideoSeconds } from "../media-size";
+ import localforage from "localforage";
+@@ -16,7 +18,10 @@ type Args = Record<string, any>;
+ type Node = CanvasAgentSnapshot["nodes"][number];
+ type Mode = "video" | "image" | "text" | "audio";
+ const settings = () => useConfigStore.getState().config;
+-const promptOf = (n: Node) => (n.metadata?.composerContent ?? n.metadata?.prompt ?? "").trim();
++const promptOf = (n: Node) => {
++    const value = n.metadata?.composerContent ?? n.metadata?.prompt ?? "";
++    return n.type === "video" && value.trim() ? value : value.trim();
++};
+ const content = (n: Node) => !!(n.metadata?.storageKey || n.metadata?.content || n.metadata?.images?.some((i) => i.status === "success"));
+ const modes = ["text", "image", "video", "audio"];
+ 
+@@ -168,7 +173,11 @@ async function estimate(b: CanvasAgentSnapshot, a: Args) {
+                 line && qty && line.unit_quantity > 0 && Number.isFinite(line.amount) && line.amount >= 0
+                     ? Number(((qty * line.amount) / line.unit_quantity).toFixed(6))
+                     : null;
+-            return { nodeId: n.id, mode, model, count, seconds, amount, blocked };
++            const video = mode === "video" ? videoContext(n, b.nodes, b.connections, promptOf(n), "render") : undefined;
++            const plan = video && videoRequestPlan(c, video.prompt, video.referenceImages, video.referenceVideos, video.referenceAudios);
++            if (video && plan && !dependencies(b, n.id).some(ref => ids.includes(ref.id))) blocked.push(...video.errors, ...plan.errors);
++            const videoPreview = video && plan && { prompt: video.prompt, references: video.rows, options: plan.options, warnings: plan.warnings };
++            return { nodeId: n.id, mode, model, count, seconds, amount, blocked, ...(videoPreview && {videoPreview}) };
+         }),
+     );
+     return {
+diff --git a/packages/workbench/src/lib/canvas/linked-media.ts b/packages/workbench/src/lib/canvas/linked-media.ts
+index f323eb5..7fd650d 100644
+--- a/packages/workbench/src/lib/canvas/linked-media.ts
++++ b/packages/workbench/src/lib/canvas/linked-media.ts
+@@ -21,7 +21,7 @@ export const activeQuery = new RegExp(
+     "iu",
+ );
+ 
+-function createLooseMentionRegExp() {
++export function createLooseMentionRegExp() {
+     return new RegExp(
+         `(?<![A-Za-z0-9_])[@＠](${KIND_PATTERN})[^\\S\\r\\n]*(${INDEX_PATTERN})(?![A-Za-z_])(?!(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,})`,
+         "giu",
+diff --git a/packages/workbench/src/lib/canvas/video-route-defaults.ts b/packages/workbench/src/lib/canvas/video-route-defaults.ts
+new file mode 100644
+index 0000000..16a9fb9
+--- /dev/null
++++ b/packages/workbench/src/lib/canvas/video-route-defaults.ts
+@@ -0,0 +1,35 @@
++// Offline fallback for catalogs predating canvas.max_prompt_chars.
++// The active channel catalog takes precedence, including for newly registered routes.
++export type VideoLimits = {
++    low: number; high: number; limit: number; cap: number;
++    ratios: string[]; media: Record<string, number>; resolutions: string[]; durations?: number[];
++};
++
++export const videoRoutes: Record<string, VideoLimits> = {
++    "g7-happywan-flat": {"low":4,"high":45,"limit":45000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9","auto"],"media":{"images":50,"audios":10},"cap":60,"resolutions":["480p","720p","1080p"]},
++    "jm-seedance2.5-flash": {"low":4,"high":30,"limit":45000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9","auto"],"media":{"images":10,"videos":5,"audios":5},"cap":20,"resolutions":["720p","1080p"]},
++    "g7-seedance2.5": {"low":4,"high":30,"limit":45000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9","auto"],"media":{"images":30,"videos":10,"audios":10},"cap":30,"resolutions":["720p","1080p","2k","4k"]},
++    "g7-seedance2.5-full": {"low":5,"high":30,"limit":45000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9","auto"],"media":{"images":30,"videos":10,"audios":10},"cap":30,"resolutions":["720p","1080p","2k","4k"]},
++    "bd-seedance2.5": {"low":4,"high":30,"limit":45000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9","auto"],"media":{"images":30,"videos":10,"audios":10},"cap":30,"resolutions":["720p"]},
++    "qz-seedance2.5": {"low":4,"high":30,"limit":15000,"ratios":["auto","21:9","16:9","4:3","1:1","3:4","9:16"],"media":{"images":30,"videos":10,"audios":10},"cap":30,"resolutions":["720p","1080p","2k","4k"]},
++    "g7-happywan-second": {"low":4,"high":45,"limit":45000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9","auto"],"media":{"images":50,"audios":10},"cap":60,"resolutions":["480p","720p","1080p"]},
++    "nv-happywan": {"low":2,"high":45,"limit":12000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9","adaptive"],"media":{"images":50,"audios":10},"cap":60,"resolutions":["480p","720p","1080p"]},
++    "qz-happywan-second": {"low":4,"high":45,"limit":45000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9"],"media":{"images":50,"audios":10},"cap":60,"resolutions":["480p","720p","1080p"]},
++    "qz-seedance2.5-n": {"low":5,"high":30,"limit":15000,"ratios":["16:9","9:16"],"media":{"images":30,"videos":10,"audios":10},"cap":50,"resolutions":["480p","720p","1080p"]},
++    "happywan-01": {"low":2,"high":45,"limit":12000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9","adaptive"],"media":{"images":50,"audios":10},"cap":60,"resolutions":["480p","720p","1080p"]},
++    "qh-seedance2.5": {"low":4,"high":30,"limit":12000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9"],"media":{"images":30,"audios":10},"cap":40,"resolutions":["480p","720p","1080p"]},
++    "do-seedance2.0-fast": {"low":4,"high":15,"limit":45000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9","auto"],"media":{"images":9},"cap":9,"resolutions":["720p"]},
++    "qz-seedance2.0-fast": {"low":4,"high":15,"limit":10000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9"],"media":{"images":9},"cap":9,"resolutions":["720p"]},
++    "flat-seedance2.0-720p-2aaf04b328d1": {"low":4,"high":15,"limit":4000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9"],"media":{"images":9},"cap":9,"durations":[4,5,6,7,8,9,10,11,12,13,14,15],"resolutions":["720p"]},
++    "qz-magi2": {"low":4,"high":12,"limit":8000,"ratios":["auto","21:9","16:9","4:3","1:1","3:4","9:16"],"media":{"images":10,"videos":3,"audios":3},"cap":16,"resolutions":["1080p"]},
++    "jm-wan3": {"low":4,"high":30,"limit":45000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9","auto"],"media":{"images":10,"videos":5,"audios":5},"cap":20,"resolutions":["720p","1080p"]},
++    "minimax-h3-01": {"low":2,"high":15,"limit":7000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9","adaptive"],"media":{"images":9},"cap":9,"resolutions":["768P"]},
++    "sec-minimax-h3-768p-b10aaf78fa8e": {"low":5,"high":28,"limit":7000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9"],"media":{"images":9,"videos":3,"audios":3},"cap":15,"durations":[5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28],"resolutions":["768p"]},
++    "nv-wan3.0": {"low":4,"high":30,"limit":12000,"ratios":["16:9","9:16","1:1","4:3","3:4","adaptive"],"media":{"images":10,"videos":5,"audios":5},"cap":20,"resolutions":["480p","720p","1080p"]},
++    "sec-wan3.0-480p-864d9b42ded6": {"low":4,"high":30,"limit":7000,"ratios":["16:9","9:16"],"media":{},"cap":0,"durations":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolutions":["480p"]},
++    "sec-wan3.0-720p-58cb8e993357": {"low":4,"high":30,"limit":7000,"ratios":["16:9","9:16"],"media":{},"cap":0,"durations":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolutions":["720p"]},
++    "nv-kling4.0": {"low":3,"high":30,"limit":12000,"ratios":["16:9","9:16","1:1","21:9"],"media":{"images":10,"videos":5},"cap":15,"resolutions":["720p","1080p"]},
++    "nv-kling4.0-flash": {"low":3,"high":20,"limit":12000,"ratios":["16:9","9:16","1:1","21:9"],"media":{"images":10,"videos":5},"cap":15,"resolutions":["720p"]},
++    "sec-wan3.0-1080p-d9e14f78be2c": {"low":4,"high":30,"limit":7000,"ratios":["16:9","9:16"],"media":{},"cap":0,"durations":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolutions":["1080p"]},
++    "magi2-01": {"low":4,"high":30,"limit":15000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9"],"media":{"images":9},"cap":9,"resolutions":["1080p"]},
++};
+diff --git a/packages/workbench/src/lib/cger-catalog.ts b/packages/workbench/src/lib/cger-catalog.ts
+index a6dbf3a..83c5af1 100644
+--- a/packages/workbench/src/lib/cger-catalog.ts
++++ b/packages/workbench/src/lib/cger-catalog.ts
+@@ -9,6 +9,7 @@ type ApiModel = {
+     pricing: { currency: string; call_disabled: boolean; groups: { specifications: { id: string; prices: { meter: string; amount: string; reference_video_multiplier?: number; reference_video_step?: string }[] }[] }[] };
+     display_specs?: string[];
+     risk?: { total?: number; failed?: number; failure_pct?: number; days?: number };
++    canvas_check?: { max_prompt_chars?: number; max_prompt_bytes?: number; media_cap?: number; fidelity_version?: number; image_required?: boolean };
+     canvas?: { seconds?: number[]; resolutions: string[]; default_seconds?: number; ratios: string[]; media: Record<string, number> };
+ };
+ 
+@@ -44,7 +45,9 @@ function label(item: ApiModel): CatalogLabel {
+         if (Number.isFinite(multiplier) && multiplier > 0 && Number.isFinite(step) && step > 0)
+             referenceVideo[spec.id.toLowerCase()] = { multiplier, step };
+     }
+-    return { bucket, price, fee, prices, referenceVideo: Object.keys(referenceVideo).length ? referenceVideo : undefined, summary, warning, seconds, resolutions, ratios: video?.ratios, defaultSeconds: video?.default_seconds };
++    return { bucket, price, fee, prices, referenceVideo: Object.keys(referenceVideo).length ? referenceVideo : undefined, summary, warning, seconds, resolutions, media: video?.media,
++        maxPromptChars: item.canvas_check?.max_prompt_chars, maxPromptBytes: item.canvas_check?.max_prompt_bytes,
++        mediaCap: item.canvas_check?.media_cap, fidelity: item.canvas_check?.fidelity_version === 1, needsImage: item.canvas_check?.image_required, ratios: video?.ratios, defaultSeconds: video?.default_seconds };
+ }
+ 
+ export function mergeCatalog(group: ModelGroup, data: ApiModel[]) {
+diff --git a/packages/workbench/src/pages/canvas/hooks/use-node-generation.ts b/packages/workbench/src/pages/canvas/hooks/use-node-generation.ts
+index afb5430..d9d8b1f 100644
+--- a/packages/workbench/src/pages/canvas/hooks/use-node-generation.ts
++++ b/packages/workbench/src/pages/canvas/hooks/use-node-generation.ts
+@@ -36,7 +36,8 @@ import { getDataUrlByteSize } from "@workbench/lib/image-utils";
+ import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
+ import { audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@workbench/lib/canvas/canvas-node-factory";
+ import { missingOrder, pendingVideoDownload, buildGenerationConfig, generationReferences, getGenerationCount, hasResumableVideoTask, isGenerationCanceled, resetInterruptedGeneration, resetWebVideoSubmission, resolveMetadataReferences, sourceNodeReferenceImages } from "@workbench/lib/canvas/canvas-generation-helpers";
+-import { buildNodeGenerationContext, buildNodeResponseMessages } from "@workbench/components/canvas/canvas-node-generation";
++import { videoRequestPlan } from "@workbench/services/api/video";
++import { videoContext, buildNodeGenerationContext, buildNodeResponseMessages } from "@workbench/components/canvas/canvas-node-generation";
+ import type { CanvasNodeGenerationMode } from "@workbench/components/canvas/canvas-node-prompt-panel";
+ import type { ReferenceVideo, ReferenceAudio } from "@workbench/types/media";
+ import { resolveNodeRetryTarget, setTextNodeContent, startNodeGenerationRequest, stopNodeGenerationRequests, type CanvasGenerationRequest } from "@workbench/lib/canvas/node-generation-state";
+@@ -600,8 +601,14 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+             const editingTextNode = mode === "text" && Boolean(sourceTextContent);
+             const sourceResource = readNodeResource(sourceNode, "execute", projectScope);
+             const mentionReferences = buildNodeMentionReferences(sourceNode, nodesRef.current, connectionsRef.current, projectScope);
+-            const boundPrompt = bindMentions(prompt, mentionReferences);
+-            const generationContext = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${boundPrompt}` : boundPrompt, projectScope);
++            const boundPrompt = mode === "video" && sourceNode.metadata?.videoPromptPolicy === "saved" ? prompt : bindMentions(prompt, mentionReferences);
++            const video = mode === "video" ? videoContext(sourceNode, nodesRef.current, connectionsRef.current, boundPrompt, "execute", projectScope) : undefined;
++            if (video) {
++                const plan = videoRequestPlan(generationConfig, video.prompt, video.referenceImages, video.referenceVideos, video.referenceAudios);
++                const errors = [...video.errors, ...plan.errors];
++                if (errors.length) throw new ModelExecutionError("MODEL_FAILED", errors.join(" "));
++            }
++            const generationContext = video ?? buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${boundPrompt}` : boundPrompt, projectScope);
+             const webVideoSubmissionId = mode === "video" && !models.tasks ? crypto.randomUUID() : undefined;
+             const target = sourceNode.type === mode ? sourceNode : createCanvasNode(mode, {
+                 x: sourceNode.position.x + sourceNode.width + 96 + getNodeSpec(mode).width / 2,
+@@ -722,7 +729,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+ 
+                 if (mode === "video") {
+                     const metadata = {
+-                        webVideoSubmissionId, webVideoTask: undefined, model: generationConfig.model, size: generationConfig.size,
++                        webVideoSubmissionId, lastVideoCheckId: webVideoSubmissionId, webVideoTask: undefined, model: generationConfig.model, size: generationConfig.size,
+                         seconds: generationConfig.videoSeconds, vquality: generationConfig.vquality, generateAudio: generationConfig.videoGenerateAudio,
+                         watermark: generationConfig.videoWatermark, videoMode: generationConfig.videoMode, references: generationReferences(generationContext),
+                     };
+@@ -889,8 +896,16 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+             }
+ 
+             const rawComposer = node.metadata?.composerContent ?? node.metadata?.prompt ?? "";
+-            const boundRetryComposer = hasSavedImageMetadata ? rawComposer : bindMentions(rawComposer, buildNodeMentionReferences(node, nodesRef.current, connectionsRef.current, projectScope));
+-            const context = hasSavedImageMetadata ? null : buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, boundRetryComposer, projectScope);
++            const boundRetryComposer = hasSavedImageMetadata || (node.type === CanvasNodeType.Video && node.metadata?.videoPromptPolicy === "saved") ? rawComposer : bindMentions(rawComposer, buildNodeMentionReferences(node, nodesRef.current, connectionsRef.current, projectScope));
++            const retryVideo = node.type === CanvasNodeType.Video ? videoContext(node, nodesRef.current, connectionsRef.current, boundRetryComposer, "execute", projectScope) : undefined;
++            if (retryVideo) {
++                const plan = videoRequestPlan(generationConfig, retryVideo.prompt, retryVideo.referenceImages, retryVideo.referenceVideos, retryVideo.referenceAudios);
++                const errors = [...retryVideo.errors, ...plan.errors];
++                if (node.metadata?.references?.length && !retryVideo.rows.some(r => r.kind !== "text" && r.included))
++                    errors.push("原单有参考素材，重试前请恢复连线或在提交预览选择「上次素材」。");
++                if (errors.length) throw new ModelExecutionError("MODEL_FAILED", errors.join(" "));
++            }
++            const context = hasSavedImageMetadata ? null : retryVideo ?? buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, boundRetryComposer, projectScope);
+             const prompt = savedImageMetadata?.prompt || context?.prompt || "";
+             if (!prompt) {
+                 toast.warning("找不到提示词，无法重试", workbenchMessageOptions.warning);
+@@ -899,7 +914,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+             const generationType = savedImageMetadata?.generationType;
+             const useReferenceImages = generationType ? generationType === "edit" : Boolean(context?.referenceImages.length);
+             const sourceResource = useReferenceImages && !hasSavedImageMetadata ? readNodeResource(node, "execute", projectScope) : null;
+-            const hasVideo = node.metadata?.references?.some(ref => ref.kind === "video") ?? !!context?.referenceVideos.length;
++            const hasVideo = !!context?.referenceVideos.length;
+             await checkGenerationBalance(session, node, generationConfig, node.type === CanvasNodeType.Video && hasVideo, commandContext.signal);
+             commandContext.signal.throwIfAborted();
+             setRunningNodeId(node.id);
+@@ -911,8 +926,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+ 
+             let resultAccepted = false;
+             try {
+-                commitCanvas([{ type: "update_node", id: node.id, metadata: { generationSubmittedAt: Date.now(), status: NODE_STATUS_LOADING, errorDetails: undefined, webVideoSubmissionId, images: node.metadata?.images?.map((image) => image.id === imageId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image) } }]);
+-                const saved = node.metadata?.references && (hasSavedImageMetadata || node.type === CanvasNodeType.Video) ? resolveMetadataReferences(node.metadata.references) : undefined;
++                commitCanvas([{ type: "update_node", id: node.id, metadata: { generationSubmittedAt: Date.now(), status: NODE_STATUS_LOADING, errorDetails: undefined, webVideoSubmissionId, ...(webVideoSubmissionId && { lastVideoCheckId: webVideoSubmissionId }), images: node.metadata?.images?.map((image) => image.id === imageId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image) } }]);
++                const saved = node.metadata?.references && hasSavedImageMetadata ? resolveMetadataReferences(node.metadata.references) : undefined;
+                 const retryImages = saved?.images ?? (useReferenceImages ? (context?.referenceImages.length ? context.referenceImages : sourceNodeReferenceImages(node, projectScope)) : []);
+                 if (hasSavedImageMetadata && useReferenceImages && !saved?.images.length) throw new Error("参考图片已丢失，无法继续重试");
+                 controller.signal.throwIfAborted();
+@@ -950,6 +965,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+                         generateAudio: generationConfig.videoGenerateAudio,
+                         watermark: generationConfig.videoWatermark,
+                         videoMode: generationConfig.videoMode,
++                        references: context ? generationReferences(context) : undefined, prompt, composerContent: boundRetryComposer,
+                     }, saved?.videos ?? context?.referenceVideos ?? [], saved?.audios ?? context?.referenceAudios ?? []);
+                     return;
+                 }
+diff --git a/packages/workbench/src/services/api/model-plugin.ts b/packages/workbench/src/services/api/model-plugin.ts
+index 1b6ebe2..70af9bd 100644
+--- a/packages/workbench/src/services/api/model-plugin.ts
++++ b/packages/workbench/src/services/api/model-plugin.ts
+@@ -1,5 +1,6 @@
+ import { network } from "@workbench/services/network/runtime";
+ import { modelCapabilityLabels } from "@workbench/constant/labels";
++import { recordVideoCheck } from "../video-check";
+ import { runScript, type ScriptHost } from "@infinite-canvas/model-runtime/script";
+ import { assertCallScript, toModelError } from "@infinite-canvas/model-runtime/execute";
+ import { createCallScriptSource } from "@infinite-canvas/model-runtime/call-scripts/template";
+@@ -68,6 +69,7 @@ export function createBrowserScriptHost(signal?: AbortSignal): ScriptHost {
+         }
+     };
+     return {
++        videoCheck: recordVideoCheck,
+         mapUrl: network.url,
+         toBlob,
+         toDataUrl: async (source) => {
+diff --git a/packages/workbench/src/services/api/models/browser.ts b/packages/workbench/src/services/api/models/browser.ts
+index ebe6292..ab024fb 100644
+--- a/packages/workbench/src/services/api/models/browser.ts
++++ b/packages/workbench/src/services/api/models/browser.ts
+@@ -6,7 +6,8 @@ import { createBrowserScriptHost } from "../model-plugin";
+ import type { ModelAdapter, ModelRequestOptions } from "./types";
+ import { observeModels } from "./observe";
+ import { isTransientVideoQueryError, ModelExecutionError, modelErrorMessages, type ModelMediaInput } from "@infinite-canvas/shared/model-http";
+-import { imageToDataUrl } from "@workbench/services/image-storage";
++import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
++import { imageToDataUrl, readImageBlob } from "@workbench/services/image-storage";
+ import { readMediaBlob } from "@workbench/services/file-storage";
+ 
+ type ModelReference = { kind: "image"; media: ModelMediaInput } | { kind: "media"; media: ModelMediaInput; temporaryUrls: Map<string, Blob> };
+@@ -43,6 +44,31 @@ function browserRun(call: ModelCall, options?: ModelRequestOptions) {
+     return { call, config: call, scripts: useCallScriptStore.getState(), signal: options?.signal, onUpstream: options?.onUpstream };
+ }
+ 
++// Resolve the original file only when the CGER script requests that slot.
++// Never turn a whole sequence of originals into simultaneous base64 strings.
++export function lazyVideoInputs(images: ModelMediaInput[], videos: ModelMediaInput[], audios: ModelMediaInput[],
++    host: ReturnType<typeof createBrowserScriptHost>, signal?: AbortSignal) {
++    const upload = host.toPublicUrl;
++    const slots: { token: string; image: boolean; media: ModelMediaInput }[] = [];
++    const group = (type: string, list: ModelMediaInput[]) => list.map((media, i) => {
++        const token = "canvas:" + type + ":" + i;
++        slots.push({ token, image: type === "image", media });
++        return token;
++    });
++    let index = 0;
++    host.toPublicUrl = async token => {
++        signal?.throwIfAborted();
++        const slot = slots[index++];
++        if (!slot || token !== slot.token) throw new ModelExecutionError("MODEL_REFERENCE_MISSING");
++        const { storageKey, url } = slot.media;
++        const source = storageKey ? await (slot.image ? readImageBlob : readMediaBlob)(storageKey, undefined, { signal }) : url;
++        signal?.throwIfAborted();
++        if (!source || (source instanceof Blob && !source.size)) throw new ModelExecutionError("MODEL_REFERENCE_MISSING");
++        return upload(source);
++    };
++    return { images: group("image", images), videos: group("video", videos), audios: group("audio", audios) };
++}
++
+ export function createBrowserModels(): ModelAdapter {
+     return observeModels({
+         async fetchText(config, protocol, url, init) {
+@@ -70,11 +96,15 @@ export function createBrowserModels(): ModelAdapter {
+         },
+         async createVideoTask({ call, images, videos, audios, ...request }, options) {
+             const temporaryUrls = new Map<string, Blob>();
++            const host = createBrowserScriptHost(options?.signal);
++            const lazy = call.scriptId === "cger-video" && request.options.fidelity &&
++                builtinCallScripts.some(s => s.id === call.scriptId && s.source === call.script);
+             try {
+                 const submission = await executeModel({ ...browserRun(call, options), ...request, action: "video",
+                     options: call.scriptId === "cger-video" && options?.cgerSubmissionId
+                         ? { ...request.options, cgerSubmissionId: options.cgerSubmissionId } : request.options,
+                     inputs: async (signal) => {
++                    if (lazy) return lazyVideoInputs(images, videos ?? [], audios ?? [], host, signal);
+                     const sources = await readReferences([
+                         ...images.map((media) => ({ media, kind: "image" as const })),
+                         ...(videos?.map((media) => ({ media, kind: "media" as const, temporaryUrls })) ?? []),
+@@ -82,7 +112,7 @@ export function createBrowserModels(): ModelAdapter {
+                     ], signal);
+                     const audioIndex = images.length + (videos?.length ?? 0);
+                     return { images: sources.slice(0, images.length), videos: videos && sources.slice(images.length, audioIndex), audios: audios && sources.slice(audioIndex) };
+-                } }, createBrowserScriptHost(options?.signal));
++                } }, host);
+                 if ("id" in submission) return submission;
+                 const inputBlob = submission.result.url && temporaryUrls.get(submission.result.url);
+                 return inputBlob ? { result: { blob: inputBlob } } : submission;
+diff --git a/packages/workbench/src/services/api/video.ts b/packages/workbench/src/services/api/video.ts
+index 1cab887..99779fd 100644
+--- a/packages/workbench/src/services/api/video.ts
++++ b/packages/workbench/src/services/api/video.ts
+@@ -1,3 +1,6 @@
++import { sha256Hex } from "@infinite-canvas/shared/utils/crypto-hash";
++import { videoRoutes } from "@workbench/lib/canvas/video-route-defaults";
++import { modelOptionName } from "@workbench/stores/use-config-store";
+ import type { CatalogLabel } from "@workbench/lib/cger-catalog";
+ import { nanoid } from "nanoid";
+ import { videoDownloadPending, videoQueryDelay, videoQueryLimit, modelAssetUrl, type ModelAsset, ModelExecutionError } from "@infinite-canvas/shared/model-http";
+@@ -74,22 +77,14 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
+     await Promise.all([callScriptsReady, channelWrites.flush()]);
+     const model = config.model || config.videoModel;
+     const requestConfig = resolveModelRequestConfig(config, model);
+-    const ratio = inferVideoRatio(config.size);
+-    const details = findGroupModel(config, model)?.model;
+-    const catalog = details?.catalog;
+-    const billable = requestConfig.scriptId === "cger-video" ? catalog : undefined;
+-    const { seconds, resolution } = videoQuoteSpec(config, billable);
+-    if (billable) {
+-        if (!resolution) throw new ModelExecutionError("MODEL_FAILED", "请选择此线路支持的清晰度 " + billable.resolutions?.join(" / "));
+-        if (billable.seconds?.length && !billable.seconds.includes(Number(seconds))) throw new ModelExecutionError("MODEL_FAILED", "此线路不支持当前秒数，请在视频设置中选择时长。" + billable.summary);
+-        if (ratio !== "auto" && billable.ratios?.length && !billable.ratios.includes(ratio)) throw new ModelExecutionError("MODEL_FAILED", "本线路支持的画面比例为 " + billable.ratios.join(" / "));
+-    }
++    const plan = videoRequestPlan(config, prompt, references, options?.videos, options?.audios, requestConfig.scriptId);
++    if (plan.errors.length) throw new ModelExecutionError("MODEL_FAILED", plan.errors.join(" "));
+     const result = await models.createVideoTask({
+         call: requestConfig, prompt,
+         images: references.map((image) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey })),
+         videos: options?.videos?.map((video) => ({ url: video.url, storageKey: video.storageKey })),
+         audios: options?.audios?.map((audio) => ({ url: audio.url, storageKey: audio.storageKey })),
+-        options: { seconds, size: normalizeVideoSize(config.size, config.vquality), resolution, ratio: ratio === "auto" ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: resolveVideoMode(config.videoMode, references.length) },
++        options: plan.options,
+     }, options);
+     const identity = { model: encodeGroupModel(requestConfig.groupId, requestConfig.model), scriptId: requestConfig.scriptId, script: requestConfig.script };
+     return "id" in result ? { ...identity, id: result.id } : { ...identity, id: nanoid(), result: result.result };
+@@ -254,3 +249,76 @@ function delay(ms: number, signal?: AbortSignal, onWaiting?: VideoPollOptions["o
+         }
+     });
+ }
++
++// Single plan used by the editor, queued runs and the last hop before materialising URLs.
++export function videoRequestPlan(config: AiConfig, prompt: string, images: ReferenceImage[] = [],
++    videos: ReferenceVideo[] = [], audios: ReferenceAudio[] = [], scriptId?: string) {
++    const model = config.model || config.videoModel;
++    const meta = findGroupModel(config, model)?.model;
++    const name = meta?.name || modelOptionName(model);
++    const cger = (scriptId ?? meta?.scriptId) === "cger-video";
++    const route = cger && Object.hasOwn(videoRoutes, name) ? videoRoutes[name] : undefined;
++    const catalog = cger ? meta?.catalog : undefined;
++    const media = catalog?.media ?? route?.media;
++    const cap = catalog?.mediaCap ?? route?.cap;
++    const limit = catalog?.maxPromptChars ?? route?.limit;
++    const byteLimit = catalog?.maxPromptBytes ?? (name === "tm-seedance2.5-480p" && cger ? 30000 : undefined);
++    const durations = catalog?.seconds ?? route?.durations;
++    const resolutions = catalog?.resolutions ?? route?.resolutions;
++    const ratios = catalog?.ratios ?? route?.ratios;
++    const requested = inferVideoRatio(config.size);
++    const ratio = requested === "auto" && !ratios?.includes("auto") ? "16:9" : requested;
++    const spec = videoQuoteSpec(config, catalog);
++    const seconds = cger ? String(Number(config.videoSeconds || catalog?.defaultSeconds || spec.seconds)) : spec.seconds;
++    const resolution = resolutions?.length === 1 ? resolutions[0] :
++        resolutions?.find(v => [config.vquality, normalizeVideoResolution(config.vquality)].some(q => q?.toLowerCase() === v.toLowerCase())) ?? spec.resolution;
++    const mode = resolveVideoMode(config.videoMode, images.length);
++    const audioSwitch = cger && ["happywan-01", "nv-happywan"].includes(name);
++    const frames = audioSwitch && mode === "frames" && images.length > 0 && !videos.length && !audios.length;
++    const counts = [images.length, videos.length, audios.length];
++    const errors: string[] = [], warnings: string[] = [];
++    const bytes = new TextEncoder().encode(prompt);
++    const promptSha = sha256Hex(bytes);
++    const chars = Array.from(prompt).length;
++    const duration = Number(seconds);
++    const total = counts.reduce((a,b) => a + b, 0);
++    if (cger) {
++        if (!prompt.trim()) errors.push("此线路需要提示词。");
++        if (new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes) !== prompt) errors.push("正文含不完整字符，请重新粘贴。");
++        if (limit && chars > limit) errors.push("提示词超出 " + (chars - limit) + " 个字符，不会自动截断。");
++        if (byteLimit && bytes.length > byteLimit) errors.push("正文超过 " + byteLimit + " 个 UTF-8 字节。");
++        if (!limit || !media) warnings.push("目录规格不完整，请刷新模型目录。未知限额尚未验证。");
++        if (!Number.isInteger(duration) || duration < 1 || (durations?.length ? !durations.includes(duration) :
++            route && (duration < route.low || duration > route.high))) errors.push("此线路不支持当前时长，请重新选择。");
++        if (!resolution || (resolutions?.length && !resolutions.includes(resolution))) errors.push("请选择支持的清晰度。");
++        if (ratios?.length && !ratios.includes(ratio)) errors.push("请选择支持的画幅。");
++        if (ratio !== requested) warnings.push("自动画幅将按 " + ratio + " 提交。");
++        if (resolutions?.length === 1 && resolution.toLowerCase() !== normalizeVideoResolution(config.vquality).toLowerCase())
++            warnings.push("此线路锁定为 " + resolution + "。");
++        if (media) {
++            for (const [i, type] of ["images","videos","audios"].entries()) {
++                if (counts[i] > (media[type] ?? 0)) errors.push(["图片","视频","音频"][i] + "最多 " + (media[type] ?? 0) + " 份。");
++            }
++        }
++        if (cap !== undefined && total > cap) errors.push("素材总数不能超过 " + cap + "。");
++        if (catalog?.needsImage && !images.length) errors.push("此线路至少需要一张图。");
++        if (name === "bd-seedance2.5" && duration < 5 && (videos.length || audios.length || images.length > 9)) errors.push("当前素材组合至少需要 5 秒。");
++        if (name === "minimax-h3-01" && ratio === "adaptive" && !images.length) errors.push("自适应画幅需要图片。");
++        if (audios.length && !images.length && !videos.length &&
++            (/^(jm-|nv-seedance|sec-|flat-)/.test(name) || ["g7-happywan-second","qz-happywan-second","qz-seedance2.5-n"].includes(name)))
++            errors.push("此线路的声音参考需要配合图像或视频。");
++        if (frames) warnings.push("图片将作为首尾帧提交，普通参考请选择全能参考模式。");
++        if (config.videoMode === "frames" && images.length && !frames) warnings.push("本次按普通参考图提交，首尾帧模式不生效。");
++        if (!catalog?.fidelity) warnings.push("当前目录未启用中转核验，仅本地校验。");
++    } else {
++        warnings.push("自定义或外部调用脚本自行转换参数，不能确认服务端限额与最终载荷。");
++    }
++    const paramsSha = sha256Hex(new TextEncoder().encode(JSON.stringify([duration, ratio, resolution.toLowerCase(),
++        audioSwitch ? boolConfig(config.videoGenerateAudio, true) : null, frames])));
++    const fidelity = cger ? { version: 1 as const, remote: catalog?.fidelity === true, model: name, promptSha, paramsSha, counts } : undefined;
++    const options = { seconds, size: normalizeVideoSize(config.size, config.vquality), resolution, ratio,
++        generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode,
++        ...(fidelity ? { fidelity } : {}) };
++    return { name, cger, frames, audioSwitch, chars, bytes: bytes.length, limit, byteLimit, media, cap,
++        durations, resolutions, ratios, low: route?.low, high: route?.high, warnings, errors, options, promptSha };
++}
+diff --git a/packages/workbench/src/services/video-check.ts b/packages/workbench/src/services/video-check.ts
+new file mode 100644
+index 0000000..6b3707e
+--- /dev/null
++++ b/packages/workbench/src/services/video-check.ts
+@@ -0,0 +1,32 @@
++// Session-only, bounded receipts. Never persist URLs, prompts or auth headers.
++type Receipt = { digest: string; job?: string; status: string };
++const checks = new Map<string, Receipt>();
++const listeners = new Set<() => void>();
++
++export function subscribeVideoCheck(fn: () => void) {
++    listeners.add(fn);
++    return () => { listeners.delete(fn); };
++}
++
++export function videoCheckStatus(id?: string) {
++    const entry = id && checks.get(id);
++    return entry ? entry.status + " · 请求摘要 " + entry.digest.slice(0, 16) : "";
++}
++
++export function recordVideoCheck(submission: string | undefined, job: string | undefined, expected: string | undefined, proof: unknown) {
++    const id = submission || (job && Array.from(checks).find(([, value]) => value.job === job)?.[0]);
++    if (!id) return;
++    const old = checks.get(id);
++    const digest = old?.digest || expected;
++    if (!digest || !/^[0-9a-f]{64}$/.test(digest)) return;
++    const data = proof as { sha256?: string; status?: string } | undefined;
++    let status = old?.status || "已完成本地核对，未收到中转证明";
++    if (proof === "local") status = "仅本地核对";
++    else if (data && (data.sha256 !== digest || data.status === "failed")) status = "核验异常，请核对原单，勿重复提交";
++    else if (data?.status === "verified") status = "中转出站参数与提交一致";
++    else if (data?.status === "accepted") status = "中转已核对入站，尚未确认出站";
++    if (old?.status === status && (!job || job === old.job)) return;
++    checks.set(id, { digest, job: job || old?.job, status });
++    if (checks.size > 200) checks.delete(checks.keys().next().value!);
++    listeners.forEach(fn => fn());
++}
+diff --git a/packages/workbench/tests/call-scripts.test.ts b/packages/workbench/tests/call-scripts.test.ts
+index 633e3bf..1f009f9 100644
+--- a/packages/workbench/tests/call-scripts.test.ts
++++ b/packages/workbench/tests/call-scripts.test.ts
+@@ -1,5 +1,6 @@
+ import assert from "node:assert/strict";
+ import { test } from "node:test";
++import { createHash } from "node:crypto";
+ import { lexer, walkTokens } from "marked";
+ import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
+ import type { CallScript } from "@infinite-canvas/shared/models";
+@@ -88,6 +89,7 @@ async function checkCase(script: CallScript, sample: Case) {
+             ...sample.input,
+             options: { ...options[script.capability], ...sample.input?.options },
+             utils: {
++                sha256: digest,
+                 request,
+                 sleep: async () => {},
+                 http: {
+@@ -914,7 +916,12 @@ const cgerImage = "gpt-image-2.6-sunburst-02";
+ const cgerPost = (path: string, data: unknown, response: unknown): Step => ({ method: "post", url: root + "/v1/" + path, headers: orderHeaders, data, response });
+ const cgerGet = (path: string, response: unknown): Step => ({ method: "get", url: root + "/v1/" + path, headers: bearer, response });
+ const cgerVideoGet = (path: string, response: unknown): Step => ({ ...cgerGet(path, response), headers: { ...bearer, Accept: "application/json; cger-wait=2.5" } });
++const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+ const mixed = { model: "bd-seedance2.5", images: [imageUrl, lastImageUrl], videos: [videoUrl], audios: [audioUrl] };
++const fidelity = { version: 1, model: mixed.model, counts: [2, 1, 1], remote: true,
++    promptSha: digest("测试提示词"), paramsSha: digest(JSON.stringify([6, "16:9", "720p", null, false])) };
++const proof = { v: 1, prompt_sha256: fidelity.promptSha,
++    sha256: digest(JSON.stringify([mixed.model, "测试提示词", 6, "16:9", "720p", null, mixed.images, mixed.videos, mixed.audios, null, null])) };
+ const videoDataCger = { ...mixed, prompt: "测试提示词", seconds: 6, resolution: "720p", ratio: "16:9" };
+ fixtures.push(
+     { id: "cger-image", cases: [
+@@ -934,6 +941,13 @@ fixtures.push(
+         { name: "拒绝媒体", input: { images: [imageUrl] }, steps: [], error: /CGER_TEXT_ONLY/ },
+     ] },
+     { id: "cger-video", cases: [
++        { name: "按目录协商正文及素材完整性核验", input: { ...mixed, options: { fidelity } },
++            steps: [cgerPost("videos", { ...videoDataCger, canvas_check: proof }, { id: "job_aa" })], result: { id: "job_aa" } },
++        { name: "旧中转不附加核验字段", input: { ...mixed, options: { fidelity: { ...fidelity, remote: false } } },
++            steps: [cgerPost("videos", videoDataCger, { id: "job_aa" })], result: { id: "job_aa" } },
++        { name: "素材丢失不发单", input: { ...mixed, images: [], options: { fidelity } }, steps: [], error: /素材数量/ },
++        { name: "正文变动不发单", input: { ...mixed, options: { fidelity: { ...fidelity, promptSha: digest("改") } } }, steps: [], error: /正文/ },
++        { name: "时长变动不发单", input: { ...mixed, options: { fidelity, seconds: "7" } }, steps: [], error: /参数/ },
+         { name: "多参按连线顺序提交", input: mixed, steps: [cgerPost("videos", videoDataCger, { id: "job_aa" })], result: { id: "job_aa" } },
+         { name: "失联后仅用原单号查单", input: mixed, steps: [
+             cgerPost("videos", videoDataCger, Object.assign(new Error("network"), { code: "ERR_NETWORK" })),
+@@ -944,6 +958,67 @@ fixtures.push(
+         { name: "待查不重提", input: { taskId: "job_aa" }, steps: [cgerVideoGet("videos/job_aa", { status: "processing" })], result: { status: "pending" } },
+         { name: "取回结果", input: { taskId: "job_aa" }, steps: [cgerVideoGet("videos/job_aa", { status: "completed", url: videoUrl })], result: { status: "completed", result: { url: videoUrl } } },
+         { name: "校验多参最小时长", input: { ...mixed, options: { seconds: "4" } }, steps: [], error: /CGER_BD_SECONDS/ },
++        {
++            name: "nv-happywan 首尾帧与静音开关（480p / 15s）",
++            input: {
++                model: "nv-happywan",
++                images: [imageUrl, lastImageUrl],
++                options: { mode: "frames", resolution: "480p", seconds: "15", generateAudio: false },
++            },
++            steps: [
++                cgerPost(
++                    "videos",
++                    {
++                        model: "nv-happywan",
++                        prompt: "测试提示词",
++                        seconds: 15,
++                        ratio: "16:9",
++                        resolution: "480p",
++                        audio: false,
++                        start_image: imageUrl,
++                        end_image: lastImageUrl,
++                    },
++                    { id: "job_hw1" },
++                ),
++            ],
++            result: { id: "job_hw1" },
++        },
++        {
++            name: "nv-happywan 多图加音频全能参考与开启声音",
++            input: {
++                model: "nv-happywan",
++                images: [imageUrl, lastImageUrl],
++                audios: [audioUrl],
++                options: { mode: "reference", resolution: "480p", seconds: "10", generateAudio: true },
++            },
++            steps: [
++                cgerPost(
++                    "videos",
++                    {
++                        model: "nv-happywan",
++                        prompt: "测试提示词",
++                        seconds: 10,
++                        ratio: "16:9",
++                        resolution: "480p",
++                        audio: true,
++                        images: [imageUrl, lastImageUrl],
++                        audios: [audioUrl],
++                    },
++                    { id: "job_hw2" },
++                ),
++            ],
++            result: { id: "job_hw2" },
++        },
++        {
++            name: "nv-happywan 首尾帧模式拒绝超过 2 张图片",
++            input: {
++                model: "nv-happywan",
++                images: [imageUrl, lastImageUrl, imageUrl],
++                options: { mode: "frames", resolution: "480p", seconds: "15" },
++            },
++            steps: [],
++            error: /SCRIPT_VIDEO_REFERENCES_UNSUPPORTED/,
++        },
+     ] },
+ );
+ 
