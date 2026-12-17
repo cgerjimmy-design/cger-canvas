@@ -1,0 +1,84 @@
+name: Publish CGER Canvas 1.4.8
+on:
+  push:
+    branches: [verify/native-portability]
+    paths: [.github/workflows/publish-results-148.yml]
+permissions:
+  contents: read
+env:
+  BASE: 99170fc79fc36dc0434921208d82421c2a0f4061
+  TREE: b49ade99208951de88f2fb27b5138f89bd8db976
+  PATCH_SHA: d1cd3056c2c29ef98069530a566a97112e02df744a8ea91146a446c76df703aa
+jobs:
+  publish:
+    if: github.repository == 'cgerjimmy-design/cger-canvas' && github.ref == 'refs/heads/verify/native-portability'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Confirm the exact clean Windows and Mac run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/49989492429 --jq '.conclusion + " " + .head_sha + " " + .path')" = "success 40f575873b58c82d133523289465c016e87e8fa0 .github/workflows/verify-results-148.yml"
+          git diff --exit-code 40f575873b58c82d133523289465c016e87e8fa0 HEAD -- results-148.patch .github/workflows/verify-results-148.yml
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 49989492429
+          github-token: ${{ github.token }}
+          pattern: desktop-*
+          path: packages-out
+          merge-multiple: true
+      - name: Validate files and publish only the verified tree and installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(git rev-parse origin/main)" = "$BASE"
+          test -z "$(git tag -l v1.4.8)"
+          echo "$PATCH_SHA  results-148.patch" | sha256sum -c -
+          git read-tree "$BASE"
+          git apply --cached results-148.patch
+          test "$(git write-tree)" = "$TREE"
+          test "$(git show :VERSION)" = v1.4.8
+          (
+            cd packages-out
+            for os in Windows macOS;do test "$(cat "tree-$os.txt")" = "$TREE";mv "tree-$os.txt" ..;done
+            for f in CGER-Canvas-Windows-Setup.exe CGER-Canvas-macOS-universal.dmg CGER-Canvas.html CGER-{codex,claude,antigravity,minimax,doubao,deepseek}.{cmd,command}; do
+              test -s "$f"
+            done
+            test "$(find . -type f | wc -l)" = 15
+            sha256sum CGER-* > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit-tree "$TREE" -p "$BASE" -m 'CGER 无限画布 v1.4.8 · HappyWan 最长 45 秒' > revision
+          REV=$(cat revision)
+          echo "Verified public revision $REV"
+          git push --atomic origin "$REV:refs/heads/main" "$REV:refs/tags/v1.4.8"
+          cat > release-notes.md <<'NOTES'
+          ## HappyWan 最长 45 秒
+
+          - 支持 g7-happywan-flat、g7-happywan-second、qz-happywan-second、nv-happywan 和 happywan-01。可在视频设置里选择 45 秒。
+          - 创作页、画布、MCP 与分镜预览保留所选时长。按秒线路用实际秒数估算，按条线路仍按一条计算。
+          - 从长时长切换到不支持的模型时，请重新选择秒数。保留 v1.4.7 的正文、素材和中转核验。
+
+          ## 如何更新
+
+          - v1.4.4 至 v1.4.7 桌面版会自动下载并校验 SHA-256。看到「安装包已校验」后正常退出画布，下次打开即可生效，不会强制重启。
+          - v1.4.3 及更早版本和单文件网页版请手动下载，保留原项目文件夹即可继续使用。
+
+          Windows x64 选择 `CGER-Canvas-Windows-Setup.exe`。macOS 15 及以上选择 `CGER-Canvas-macOS-universal.dmg`，支持 Apple 芯片与 Intel。仅用浏览器可选择 `CGER-Canvas.html`。桌面订阅和一键跨域请用桌面版。
+
+          Windows 安装包未做发行者签名。Mac 使用本地签名，未经 Apple 公证。可用 `SHA256SUMS.txt` 核对下载文件。
+          NOTES
+          gh release create v1.4.8 --verify-tag --draft --title 'CGER 无限画布 v1.4.8 · HappyWan 最长 45 秒' --notes-file release-notes.md packages-out/*
+          gh release view v1.4.8 --json assets -q '.assets[].name' | sort > uploaded
+          (cd packages-out && ls -1 | sort) > expected
+          diff -u expected uploaded
+          gh release edit v1.4.8 --draft=false --latest
+          test "$(gh release view --json tagName --jq .tagName)" = v1.4.8
