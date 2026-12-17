@@ -41,7 +41,7 @@ const metadata = z
         textCount: z.number().int().min(1).max(15).optional(),
         seconds: z
             .string()
-            .regex(/^([4-9]|[12][0-9]|30)$/)
+            .regex(/^([4-9]|[1-3][0-9]|4[0-5])$/)
             .optional(),
         quality: id.optional(),
         vquality: id.optional(),
@@ -100,7 +100,7 @@ const shot = z
         text: prompt.min(1),
         imagePrompt: prompt.optional(),
         videoPrompt: prompt.optional(),
-        seconds: z.number().int().min(4).max(30).optional(),
+        seconds: z.number().int().min(4).max(45).optional(),
         references: z.array(id).max(30).optional(),
     })
     .strict();

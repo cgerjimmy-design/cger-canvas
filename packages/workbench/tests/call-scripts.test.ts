@@ -941,6 +941,14 @@ fixtures.push(
         { name: "拒绝媒体", input: { images: [imageUrl] }, steps: [], error: /CGER_TEXT_ONLY/ },
     ] },
     { id: "cger-video", cases: [
+        ...["g7-happywan-flat", "g7-happywan-second", "qz-happywan-second", "nv-happywan", "happywan-01"].map(model => ({
+            name: model + " 保留 45 秒", input: { model, options: { seconds: "45" } },
+            steps: [cgerPost("videos", { model, prompt: "测试提示词", seconds: 45, ratio: "16:9", resolution: "720p",
+                ...(["nv-happywan","happywan-01"].includes(model) ? {audio: true} : {}) }, {id:"job_aa"})], result:{id:"job_aa"}
+        })),
+        ...[["g7-happywan-flat","46"],["g7-seedance2.5","31"],["nv-happywan-extra","45"]].map(([model,seconds]) => ({
+            name: model + " 拒绝 " + seconds + " 秒", input: {model,options:{seconds}}, steps:[], error:/VIDEO_DURATION_OUT_OF_RANGE/
+        })),
         { name: "按目录协商正文及素材完整性核验", input: { ...mixed, options: { fidelity } },
             steps: [cgerPost("videos", { ...videoDataCger, canvas_check: proof }, { id: "job_aa" })], result: { id: "job_aa" } },
         { name: "旧中转不附加核验字段", input: { ...mixed, options: { fidelity: { ...fidelity, remote: false } } },

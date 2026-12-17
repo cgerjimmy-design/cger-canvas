@@ -1,3 +1,5 @@
+import { happyWan45 } from "@infinite-canvas/shared/cger-duration";
+
 // Offline fallback for catalogs predating canvas.max_prompt_chars.
 // The active channel catalog takes precedence, including for newly registered routes.
 export type VideoLimits = {
@@ -33,3 +35,10 @@ export const videoRoutes: Record<string, VideoLimits> = {
     "sec-wan3.0-1080p-d9e14f78be2c": {"low":4,"high":30,"limit":7000,"ratios":["16:9","9:16"],"media":{},"cap":0,"durations":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolutions":["1080p"]},
     "magi2-01": {"low":4,"high":30,"limit":15000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9"],"media":{"images":9},"cap":9,"resolutions":["1080p"]},
 };
+
+export function videoDurations(name: string, catalog?: number[]) {
+    if (!happyWan45.includes(name)) return catalog;
+    const { low, high } = videoRoutes[name];
+    return catalog?.length ? catalog.filter(s => s >= low && s <= high)
+        : Array.from({ length: high - low + 1 }, (_, i) => low + i);
+}

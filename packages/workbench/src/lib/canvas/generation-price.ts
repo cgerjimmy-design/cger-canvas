@@ -1,4 +1,5 @@
 import { findGroupModel, type AiConfig } from "@workbench/stores/use-config-store";
+import { videoDurations } from "./video-route-defaults";
 import { videoQuoteSpec } from "@workbench/services/api/video";
 import { imageSizePresets } from "../media-size";
 import { isCgerUrl } from "../model-utils";
@@ -18,8 +19,9 @@ export function generationPrice(config: AiConfig, hasVideoReference = false) {
     let spec: string | undefined;
     let count = 1;
     if (meta.capability === "video") {
-        const { resolution, seconds } = videoQuoteSpec(config, price);
-        if (!resolution || (price.seconds?.length && !price.seconds.includes(Number(seconds))))
+        const allowed = videoDurations(meta.name, price.seconds);
+        const { resolution, seconds } = videoQuoteSpec(config, { ...price, seconds: allowed });
+        if (!resolution || (allowed?.length && !allowed.includes(Number(seconds))) || (Number(config.videoSeconds) > 30 && Number(config.videoSeconds) !== Number(seconds)))
             return { label: "请选规格", title: "请先选择此模型支持的清晰度和时长。" };
         spec = resolution;
         if (bySecond) count = Number(seconds);

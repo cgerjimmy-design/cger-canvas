@@ -57,7 +57,7 @@ function draftValues(kind: GenerationKind | null, input: unknown, config: AiConf
         const resolution = typeof raw.resolution === "string" ? raw.resolution : undefined;
         if (resolution) values.vquality = resolution;
         if (typeof raw.ratio === "string" && raw.ratio) values.videoSize = computeVideoSize(resolution ?? "720", raw.ratio);
-        if (typeof raw.seconds === "number" && Number.isFinite(raw.seconds)) values.videoSeconds = clampVideoSeconds(String(raw.seconds));
+        if (typeof raw.seconds === "number" && Number.isFinite(raw.seconds)) values.videoSeconds = raw.seconds > 30 ? String(raw.seconds) : clampVideoSeconds(String(raw.seconds));
         if (typeof raw.generateAudio === "boolean") values.videoGenerateAudio = String(raw.generateAudio);
         if (typeof raw.watermark === "boolean") values.videoWatermark = String(raw.watermark);
         if (raw.mode === "frames" || raw.mode === "reference") values.videoMode = raw.mode;

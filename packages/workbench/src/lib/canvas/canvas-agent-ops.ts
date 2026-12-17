@@ -1,3 +1,5 @@
+import { validExtendedDuration } from "@infinite-canvas/shared/cger-duration";
+import { modelOptionName } from "@workbench/stores/use-config-store";
 import { nanoid } from "nanoid";
 import { applyOps, type CanvasDocumentOp } from "@infinite-canvas/shared/canvas/ops/apply";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
@@ -68,6 +70,17 @@ export function prepareCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops: Canvas
         graph = applyOps(graph, [documentOp]);
         documentOps.push(documentOp);
         selectedNodeIds = selectedNodeIds.filter((id) => graph.nodes.some((node) => node.id === id));
+    }
+    // Resolve the final node, including inherited seconds after a model change.
+    for (const op of documentOps) {
+        if (op.type !== "add_node" && op.type !== "update_node") continue;
+        const meta = op.type === "add_node" ? op.node.metadata : op.patch?.metadata;
+        if (meta?.seconds === undefined && meta?.model === undefined) continue;
+        const id = op.type === "add_node" ? op.node.id : op.id;
+        const node = graph.nodes.find(n => n.id === id);
+        const seconds = Number(node?.metadata?.seconds);
+        if (seconds > 30 && (node?.type !== "video" || !validExtendedDuration(modelOptionName(node.metadata?.model || ""), seconds)))
+            throw Error("VIDEO_DURATION_OUT_OF_RANGE");
     }
     const generations = ops.flatMap((op) => {
         if (op.type !== "run_generation") return [];

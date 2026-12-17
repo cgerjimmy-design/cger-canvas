@@ -1,4 +1,5 @@
 import { type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, useRef, useState } from "react";
+import { videoDurations } from "@workbench/lib/canvas/video-route-defaults";
 import { Slider } from "radix-ui";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@infinite-canvas/plugin-sdk/ui/tooltip";
 
@@ -33,7 +34,8 @@ type VideoSettingsPanelProps = {
 export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
     const details = findGroupModel(config, config.model || config.videoModel)?.model;
     const catalog = details?.scriptId === "cger-video" ? details.catalog : undefined;
-    const seconds = Number(catalog?.seconds?.length ? config.videoSeconds || catalog.defaultSeconds : clampVideoSeconds(config.videoSeconds || "6"));
+    const durations = details?.scriptId === "cger-video" ? videoDurations(details.name, catalog?.seconds) : undefined;
+    const seconds = Number(durations?.length ? config.videoSeconds || catalog?.defaultSeconds || 6 : clampVideoSeconds(config.videoSeconds || "6"));
     const videoMode = normalizeVideoModeValue(config.videoMode);
     const choices = catalog?.resolutions;
     const selected = choices?.length === 1 ? choices[0] : choices?.find(r => r.toLowerCase() === config.vquality?.toLowerCase() || r.toLowerCase() === parseVideoResolution(config.vquality) + "p");
@@ -93,9 +95,9 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 </div>
             </SettingGroup>
             <SettingGroup title="秒数" color={theme.node.muted}>
-                {catalog?.seconds?.length ? <select className="w-full rounded-md border bg-popover px-3 py-2 text-sm text-popover-foreground" aria-label="生成时长" value={catalog.seconds.includes(seconds) ? seconds : ""} onChange={event => onConfigChange("videoSeconds", event.target.value)}>
+                {durations?.length ? <select className="w-full rounded-md border bg-popover px-3 py-2 text-sm text-popover-foreground" aria-label="生成时长" value={durations.includes(seconds) ? seconds : ""} onChange={event => onConfigChange("videoSeconds", event.target.value)}>
                     <option disabled value="">请选择该线路支持的秒数</option>
-                    {catalog.seconds.map(s => <option key={s} value={s}>{s} 秒</option>)}
+                    {durations.map(s => <option key={s} value={s}>{s} 秒</option>)}
                 </select> : <div className="flex items-center gap-3" onMouseDown={(event) => event.stopPropagation()}>
                     <DurationSlider seconds={seconds} theme={theme} onChange={(value) => onConfigChange("videoSeconds", String(value))} />
                     <SecondsInput value={seconds} theme={theme} onCommit={(value) => onConfigChange("videoSeconds", String(value))} />

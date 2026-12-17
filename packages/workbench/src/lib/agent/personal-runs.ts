@@ -1,7 +1,7 @@
 import { videoContext } from "@workbench/components/canvas/canvas-node-generation";
+import { validExtendedDuration } from "@infinite-canvas/shared/cger-duration";
 import { videoRequestPlan } from "@workbench/services/api/video";
 import { normalizeVideoResolution } from "@workbench/services/api/video";
-import { clampVideoSeconds } from "../media-size";
 import localforage from "localforage";
 import { findGroupModel, getModelConfigIssue, useConfigStore } from "@workbench/stores/use-config-store";
 import { cgerBase, isCgerUrl } from "../model-utils";
@@ -152,8 +152,12 @@ async function estimate(b: CanvasAgentSnapshot, a: Args) {
             const model = c.model;
             const count =
                 mode === "image" ? getGenerationCount(c.count) : mode === "text" ? getGenerationCount(String(n.metadata?.textCount || 1)) : 1;
-            const seconds = mode === "video" ? Number(clampVideoSeconds(c.videoSeconds)) : undefined;
+            const video = mode === "video" ? videoContext(n, b.nodes, b.connections, promptOf(n), "render") : undefined;
+            const plan = video && videoRequestPlan(c, video.prompt, video.referenceImages, video.referenceVideos, video.referenceAudios);
+            const seconds = plan ? Number(plan.options.seconds) : undefined;
             const blocked: string[] = [];
+            if (plan && Number(c.videoSeconds) > 30 && (!plan.cger || !validExtendedDuration(plan.name, Number(c.videoSeconds)) || (plan.durations?.length && !plan.durations.includes(Number(c.videoSeconds)))))
+                blocked.push("VIDEO_DURATION_OUT_OF_RANGE");
             if (n.metadata?.status === "loading" || n.metadata?.webVideoTask) blocked.push("TASK_PENDING");
             if (!promptOf(n)) blocked.push("NO_PROMPT");
             if (getModelConfigIssue(settings(), model) || (n.metadata?.model && n.metadata.model !== model)) blocked.push("MODEL_NOT_READY");
@@ -173,8 +177,6 @@ async function estimate(b: CanvasAgentSnapshot, a: Args) {
                 line && qty && line.unit_quantity > 0 && Number.isFinite(line.amount) && line.amount >= 0
                     ? Number(((qty * line.amount) / line.unit_quantity).toFixed(6))
                     : null;
-            const video = mode === "video" ? videoContext(n, b.nodes, b.connections, promptOf(n), "render") : undefined;
-            const plan = video && videoRequestPlan(c, video.prompt, video.referenceImages, video.referenceVideos, video.referenceAudios);
             if (video && plan && !dependencies(b, n.id).some(ref => ids.includes(ref.id))) blocked.push(...video.errors, ...plan.errors);
             const videoPreview = video && plan && { prompt: video.prompt, references: video.rows, options: plan.options, warnings: plan.warnings };
             return { nodeId: n.id, mode, model, count, seconds, amount, blocked, ...(videoPreview && {videoPreview}) };

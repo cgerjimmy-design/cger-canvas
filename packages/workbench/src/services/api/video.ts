@@ -1,5 +1,5 @@
 import { sha256Hex } from "@infinite-canvas/shared/utils/crypto-hash";
-import { videoRoutes } from "@workbench/lib/canvas/video-route-defaults";
+import { videoDurations, videoRoutes } from "@workbench/lib/canvas/video-route-defaults";
 import { modelOptionName } from "@workbench/stores/use-config-store";
 import type { CatalogLabel } from "@workbench/lib/cger-catalog";
 import { nanoid } from "nanoid";
@@ -263,7 +263,7 @@ export function videoRequestPlan(config: AiConfig, prompt: string, images: Refer
     const cap = catalog?.mediaCap ?? route?.cap;
     const limit = catalog?.maxPromptChars ?? route?.limit;
     const byteLimit = catalog?.maxPromptBytes ?? (name === "tm-seedance2.5-480p" && cger ? 30000 : undefined);
-    const durations = catalog?.seconds ?? route?.durations;
+    const durations = cger ? videoDurations(name, catalog?.seconds) ?? route?.durations : undefined;
     const resolutions = catalog?.resolutions ?? route?.resolutions;
     const ratios = catalog?.ratios ?? route?.ratios;
     const requested = inferVideoRatio(config.size);
@@ -282,13 +282,14 @@ export function videoRequestPlan(config: AiConfig, prompt: string, images: Refer
     const chars = Array.from(prompt).length;
     const duration = Number(seconds);
     const total = counts.reduce((a,b) => a + b, 0);
+    if (!cger && Number(config.videoSeconds) > 30) errors.push("请为当前线路重新选择时长，未自动截短。");
     if (cger) {
         if (!prompt.trim()) errors.push("此线路需要提示词。");
         if (new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes) !== prompt) errors.push("正文含不完整字符，请重新粘贴。");
         if (limit && chars > limit) errors.push("提示词超出 " + (chars - limit) + " 个字符，不会自动截断。");
         if (byteLimit && bytes.length > byteLimit) errors.push("正文超过 " + byteLimit + " 个 UTF-8 字节。");
         if (!limit || !media) warnings.push("目录规格不完整，请刷新模型目录。未知限额尚未验证。");
-        if (!Number.isInteger(duration) || duration < 1 || (durations?.length ? !durations.includes(duration) :
+        if (!Number.isInteger(duration) || duration < 1 || (duration > 30 && route?.high !== 45) || (durations?.length ? !durations.includes(duration) :
             route && (duration < route.low || duration > route.high))) errors.push("此线路不支持当前时长，请重新选择。");
         if (!resolution || (resolutions?.length && !resolutions.includes(resolution))) errors.push("请选择支持的清晰度。");
         if (ratios?.length && !ratios.includes(ratio)) errors.push("请选择支持的画幅。");
