@@ -1,0 +1,340 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index c5e58db..8d5a052 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,11 @@
+ 
+ ## Unreleased
+ 
++## v1.4.8
++
++- HappyWan 的五条在售线路支持最长 45 秒，画布、创作页、分镜和 MCP 预览、报价与提交使用相同的时长。
++- 从长视频切换到不支持该时长的线路时，请重新选择秒数。按条计价的线路仍按一条计算。
++
+ ## v1.4.7
+ 
+ - 视频节点默认锁定正文。需要上游文本时请选择「合并文本」，也可选择「仅点名」或「上次素材」。提交预览可核对正文、引用顺序和参数。
+diff --git a/README.md b/README.md
+index c34d9df..ed91aa5 100644
+--- a/README.md
++++ b/README.md
+@@ -3,7 +3,7 @@
+ <h1 align="center">CGER 无限画布</h1>
+ <p align="center">把文字、参考图、分镜和视频连成一张可编辑的画布。</p>
+ 
+-## 下载 v1.4.7
++## 下载 v1.4.8
+ 
+ | 平台 | 下载 | 打开方式 |
+ | --- | --- | --- |
+diff --git a/VERSION b/VERSION
+index 880b851..e98f499 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-v1.4.7
+\ No newline at end of file
++v1.4.8
+\ No newline at end of file
+diff --git a/apps/web/mac/subscriptions.cjs b/apps/web/mac/subscriptions.cjs
+index c334116..ccf2cc0 100644
+--- a/apps/web/mac/subscriptions.cjs
++++ b/apps/web/mac/subscriptions.cjs
+@@ -202,7 +202,7 @@ async function codexCatalog() {
+     });
+ 
+     try {
+-        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.7" } });
++        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.8" } });
+         send({ method: "initialized", params: {} });
+         const { account } = await rpc("account/read", { refreshToken: false });
+         if (!account) refuse("未登录 Codex。请在官方桌面版用 ChatGPT 登录。" + (windows ? "使用 WSL 时还需在 Windows 端登录。" : ""));
+@@ -419,7 +419,7 @@ async function miniCatalog() {
+     const call = (id, method, params) => proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+     proc.once("error", () => lines.close());
+     try {
+-        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.7" } });
++        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.8" } });
+         for await (const line of lines) {
+             if (!line.startsWith("{")) continue;
+             const res = JSON.parse(line);
+diff --git a/apps/web/windows/package.json b/apps/web/windows/package.json
+index f971cf1..f55c516 100644
+--- a/apps/web/windows/package.json
++++ b/apps/web/windows/package.json
+@@ -1 +1 @@
+-{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.4.7","main":"main.cjs"}
++{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.4.8","main":"main.cjs"}
+diff --git a/packages/model-runtime/src/call-scripts/cger.ts b/packages/model-runtime/src/call-scripts/cger.ts
+index c67c5ed..2ded302 100644
+--- a/packages/model-runtime/src/call-scripts/cger.ts
++++ b/packages/model-runtime/src/call-scripts/cger.ts
+@@ -1,3 +1,4 @@
++import { happyWan45 } from "@infinite-canvas/shared/cger-duration";
+ import type { CallScript } from "@infinite-canvas/shared/models";
+ import { createCallScriptSource } from "./template.js";
+ 
+@@ -145,6 +146,9 @@ const data = {
+     model, prompt, seconds: Number(options.seconds), ratio: options.ratio,
+     resolution: fixed[model] || options.resolution,
+ };
++if (data.seconds > 30 && (!Number.isInteger(data.seconds) || data.seconds > 45 || !${JSON.stringify(happyWan45)}.includes(model))) {
++    throw new Error("VIDEO_DURATION_OUT_OF_RANGE");
++}
+ if (model === "bd-seedance2.5" && data.seconds < 5 && (videos.length || audios.length || images.length > 9)) {
+     throw new Error("CGER_BD_SECONDS");
+ }
+diff --git a/packages/shared/src/canvas/tools/personal.ts b/packages/shared/src/canvas/tools/personal.ts
+index 8699cb1..8b2cc23 100644
+--- a/packages/shared/src/canvas/tools/personal.ts
++++ b/packages/shared/src/canvas/tools/personal.ts
+@@ -41,7 +41,7 @@ const metadata = z
+         textCount: z.number().int().min(1).max(15).optional(),
+         seconds: z
+             .string()
+-            .regex(/^([4-9]|[12][0-9]|30)$/)
++            .regex(/^([4-9]|[1-3][0-9]|4[0-5])$/)
+             .optional(),
+         quality: id.optional(),
+         vquality: id.optional(),
+@@ -100,7 +100,7 @@ const shot = z
+         text: prompt.min(1),
+         imagePrompt: prompt.optional(),
+         videoPrompt: prompt.optional(),
+-        seconds: z.number().int().min(4).max(30).optional(),
++        seconds: z.number().int().min(4).max(45).optional(),
+         references: z.array(id).max(30).optional(),
+     })
+     .strict();
+diff --git a/packages/shared/src/cger-duration.ts b/packages/shared/src/cger-duration.ts
+new file mode 100644
+index 0000000..0499e8e
+--- /dev/null
++++ b/packages/shared/src/cger-duration.ts
+@@ -0,0 +1,6 @@
++// Only these provider IDs support 31–45 seconds. Never infer this from a partial name.
++export const happyWan45 = ["g7-happywan-flat", "g7-happywan-second", "qz-happywan-second", "nv-happywan", "happywan-01"];
++
++export function validExtendedDuration(model: string, seconds: number) {
++    return Number.isInteger(seconds) && seconds <= 45 && happyWan45.includes(model);
++}
+diff --git a/packages/workbench/src/components/video-settings-panel.tsx b/packages/workbench/src/components/video-settings-panel.tsx
+index c0fe97c..19d5130 100644
+--- a/packages/workbench/src/components/video-settings-panel.tsx
++++ b/packages/workbench/src/components/video-settings-panel.tsx
+@@ -1,4 +1,5 @@
+ import { type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, useRef, useState } from "react";
++import { videoDurations } from "@workbench/lib/canvas/video-route-defaults";
+ import { Slider } from "radix-ui";
+ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@infinite-canvas/plugin-sdk/ui/tooltip";
+ 
+@@ -33,7 +34,8 @@ type VideoSettingsPanelProps = {
+ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
+     const details = findGroupModel(config, config.model || config.videoModel)?.model;
+     const catalog = details?.scriptId === "cger-video" ? details.catalog : undefined;
+-    const seconds = Number(catalog?.seconds?.length ? config.videoSeconds || catalog.defaultSeconds : clampVideoSeconds(config.videoSeconds || "6"));
++    const durations = details?.scriptId === "cger-video" ? videoDurations(details.name, catalog?.seconds) : undefined;
++    const seconds = Number(durations?.length ? config.videoSeconds || catalog?.defaultSeconds || 6 : clampVideoSeconds(config.videoSeconds || "6"));
+     const videoMode = normalizeVideoModeValue(config.videoMode);
+     const choices = catalog?.resolutions;
+     const selected = choices?.length === 1 ? choices[0] : choices?.find(r => r.toLowerCase() === config.vquality?.toLowerCase() || r.toLowerCase() === parseVideoResolution(config.vquality) + "p");
+@@ -93,9 +95,9 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle =
+                 </div>
+             </SettingGroup>
+             <SettingGroup title="秒数" color={theme.node.muted}>
+-                {catalog?.seconds?.length ? <select className="w-full rounded-md border bg-popover px-3 py-2 text-sm text-popover-foreground" aria-label="生成时长" value={catalog.seconds.includes(seconds) ? seconds : ""} onChange={event => onConfigChange("videoSeconds", event.target.value)}>
++                {durations?.length ? <select className="w-full rounded-md border bg-popover px-3 py-2 text-sm text-popover-foreground" aria-label="生成时长" value={durations.includes(seconds) ? seconds : ""} onChange={event => onConfigChange("videoSeconds", event.target.value)}>
+                     <option disabled value="">请选择该线路支持的秒数</option>
+-                    {catalog.seconds.map(s => <option key={s} value={s}>{s} 秒</option>)}
++                    {durations.map(s => <option key={s} value={s}>{s} 秒</option>)}
+                 </select> : <div className="flex items-center gap-3" onMouseDown={(event) => event.stopPropagation()}>
+                     <DurationSlider seconds={seconds} theme={theme} onChange={(value) => onConfigChange("videoSeconds", String(value))} />
+                     <SecondsInput value={seconds} theme={theme} onCommit={(value) => onConfigChange("videoSeconds", String(value))} />
+diff --git a/packages/workbench/src/lib/agent/personal-runs.ts b/packages/workbench/src/lib/agent/personal-runs.ts
+index f29de94..7f6f527 100644
+--- a/packages/workbench/src/lib/agent/personal-runs.ts
++++ b/packages/workbench/src/lib/agent/personal-runs.ts
+@@ -1,7 +1,7 @@
+ import { videoContext } from "@workbench/components/canvas/canvas-node-generation";
++import { validExtendedDuration } from "@infinite-canvas/shared/cger-duration";
+ import { videoRequestPlan } from "@workbench/services/api/video";
+ import { normalizeVideoResolution } from "@workbench/services/api/video";
+-import { clampVideoSeconds } from "../media-size";
+ import localforage from "localforage";
+ import { findGroupModel, getModelConfigIssue, useConfigStore } from "@workbench/stores/use-config-store";
+ import { cgerBase, isCgerUrl } from "../model-utils";
+@@ -152,8 +152,12 @@ async function estimate(b: CanvasAgentSnapshot, a: Args) {
+             const model = c.model;
+             const count =
+                 mode === "image" ? getGenerationCount(c.count) : mode === "text" ? getGenerationCount(String(n.metadata?.textCount || 1)) : 1;
+-            const seconds = mode === "video" ? Number(clampVideoSeconds(c.videoSeconds)) : undefined;
++            const video = mode === "video" ? videoContext(n, b.nodes, b.connections, promptOf(n), "render") : undefined;
++            const plan = video && videoRequestPlan(c, video.prompt, video.referenceImages, video.referenceVideos, video.referenceAudios);
++            const seconds = plan ? Number(plan.options.seconds) : undefined;
+             const blocked: string[] = [];
++            if (plan && Number(c.videoSeconds) > 30 && (!plan.cger || !validExtendedDuration(plan.name, Number(c.videoSeconds)) || (plan.durations?.length && !plan.durations.includes(Number(c.videoSeconds)))))
++                blocked.push("VIDEO_DURATION_OUT_OF_RANGE");
+             if (n.metadata?.status === "loading" || n.metadata?.webVideoTask) blocked.push("TASK_PENDING");
+             if (!promptOf(n)) blocked.push("NO_PROMPT");
+             if (getModelConfigIssue(settings(), model) || (n.metadata?.model && n.metadata.model !== model)) blocked.push("MODEL_NOT_READY");
+@@ -173,8 +177,6 @@ async function estimate(b: CanvasAgentSnapshot, a: Args) {
+                 line && qty && line.unit_quantity > 0 && Number.isFinite(line.amount) && line.amount >= 0
+                     ? Number(((qty * line.amount) / line.unit_quantity).toFixed(6))
+                     : null;
+-            const video = mode === "video" ? videoContext(n, b.nodes, b.connections, promptOf(n), "render") : undefined;
+-            const plan = video && videoRequestPlan(c, video.prompt, video.referenceImages, video.referenceVideos, video.referenceAudios);
+             if (video && plan && !dependencies(b, n.id).some(ref => ids.includes(ref.id))) blocked.push(...video.errors, ...plan.errors);
+             const videoPreview = video && plan && { prompt: video.prompt, references: video.rows, options: plan.options, warnings: plan.warnings };
+             return { nodeId: n.id, mode, model, count, seconds, amount, blocked, ...(videoPreview && {videoPreview}) };
+diff --git a/packages/workbench/src/lib/canvas/canvas-agent-ops.ts b/packages/workbench/src/lib/canvas/canvas-agent-ops.ts
+index 8b39b54..196e8b6 100644
+--- a/packages/workbench/src/lib/canvas/canvas-agent-ops.ts
++++ b/packages/workbench/src/lib/canvas/canvas-agent-ops.ts
+@@ -1,3 +1,5 @@
++import { validExtendedDuration } from "@infinite-canvas/shared/cger-duration";
++import { modelOptionName } from "@workbench/stores/use-config-store";
+ import { nanoid } from "nanoid";
+ import { applyOps, type CanvasDocumentOp } from "@infinite-canvas/shared/canvas/ops/apply";
+ import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
+@@ -69,6 +71,17 @@ export function prepareCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops: Canvas
+         documentOps.push(documentOp);
+         selectedNodeIds = selectedNodeIds.filter((id) => graph.nodes.some((node) => node.id === id));
+     }
++    // Resolve the final node, including inherited seconds after a model change.
++    for (const op of documentOps) {
++        if (op.type !== "add_node" && op.type !== "update_node") continue;
++        const meta = op.type === "add_node" ? op.node.metadata : op.patch?.metadata;
++        if (meta?.seconds === undefined && meta?.model === undefined) continue;
++        const id = op.type === "add_node" ? op.node.id : op.id;
++        const node = graph.nodes.find(n => n.id === id);
++        const seconds = Number(node?.metadata?.seconds);
++        if (seconds > 30 && (node?.type !== "video" || !validExtendedDuration(modelOptionName(node.metadata?.model || ""), seconds)))
++            throw Error("VIDEO_DURATION_OUT_OF_RANGE");
++    }
+     const generations = ops.flatMap((op) => {
+         if (op.type !== "run_generation") return [];
+         const node = graph.nodes.find((item) => item.id === op.nodeId);
+diff --git a/packages/workbench/src/lib/canvas/generation-price.ts b/packages/workbench/src/lib/canvas/generation-price.ts
+index d47af4f..e23a5ba 100644
+--- a/packages/workbench/src/lib/canvas/generation-price.ts
++++ b/packages/workbench/src/lib/canvas/generation-price.ts
+@@ -1,4 +1,5 @@
+ import { findGroupModel, type AiConfig } from "@workbench/stores/use-config-store";
++import { videoDurations } from "./video-route-defaults";
+ import { videoQuoteSpec } from "@workbench/services/api/video";
+ import { imageSizePresets } from "../media-size";
+ import { isCgerUrl } from "../model-utils";
+@@ -18,8 +19,9 @@ export function generationPrice(config: AiConfig, hasVideoReference = false) {
+     let spec: string | undefined;
+     let count = 1;
+     if (meta.capability === "video") {
+-        const { resolution, seconds } = videoQuoteSpec(config, price);
+-        if (!resolution || (price.seconds?.length && !price.seconds.includes(Number(seconds))))
++        const allowed = videoDurations(meta.name, price.seconds);
++        const { resolution, seconds } = videoQuoteSpec(config, { ...price, seconds: allowed });
++        if (!resolution || (allowed?.length && !allowed.includes(Number(seconds))) || (Number(config.videoSeconds) > 30 && Number(config.videoSeconds) !== Number(seconds)))
+             return { label: "请选规格", title: "请先选择此模型支持的清晰度和时长。" };
+         spec = resolution;
+         if (bySecond) count = Number(seconds);
+diff --git a/packages/workbench/src/lib/canvas/video-route-defaults.ts b/packages/workbench/src/lib/canvas/video-route-defaults.ts
+index 16a9fb9..15a46b1 100644
+--- a/packages/workbench/src/lib/canvas/video-route-defaults.ts
++++ b/packages/workbench/src/lib/canvas/video-route-defaults.ts
+@@ -1,3 +1,5 @@
++import { happyWan45 } from "@infinite-canvas/shared/cger-duration";
++
+ // Offline fallback for catalogs predating canvas.max_prompt_chars.
+ // The active channel catalog takes precedence, including for newly registered routes.
+ export type VideoLimits = {
+@@ -33,3 +35,10 @@ export const videoRoutes: Record<string, VideoLimits> = {
+     "sec-wan3.0-1080p-d9e14f78be2c": {"low":4,"high":30,"limit":7000,"ratios":["16:9","9:16"],"media":{},"cap":0,"durations":[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30],"resolutions":["1080p"]},
+     "magi2-01": {"low":4,"high":30,"limit":15000,"ratios":["16:9","9:16","1:1","4:3","3:4","21:9"],"media":{"images":9},"cap":9,"resolutions":["1080p"]},
+ };
++
++export function videoDurations(name: string, catalog?: number[]) {
++    if (!happyWan45.includes(name)) return catalog;
++    const { low, high } = videoRoutes[name];
++    return catalog?.length ? catalog.filter(s => s >= low && s <= high)
++        : Array.from({ length: high - low + 1 }, (_, i) => low + i);
++}
+diff --git a/packages/workbench/src/pages/create/components/create-agent-generation-card.tsx b/packages/workbench/src/pages/create/components/create-agent-generation-card.tsx
+index 8e99beb..3c571bc 100644
+--- a/packages/workbench/src/pages/create/components/create-agent-generation-card.tsx
++++ b/packages/workbench/src/pages/create/components/create-agent-generation-card.tsx
+@@ -57,7 +57,7 @@ function draftValues(kind: GenerationKind | null, input: unknown, config: AiConf
+         const resolution = typeof raw.resolution === "string" ? raw.resolution : undefined;
+         if (resolution) values.vquality = resolution;
+         if (typeof raw.ratio === "string" && raw.ratio) values.videoSize = computeVideoSize(resolution ?? "720", raw.ratio);
+-        if (typeof raw.seconds === "number" && Number.isFinite(raw.seconds)) values.videoSeconds = clampVideoSeconds(String(raw.seconds));
++        if (typeof raw.seconds === "number" && Number.isFinite(raw.seconds)) values.videoSeconds = raw.seconds > 30 ? String(raw.seconds) : clampVideoSeconds(String(raw.seconds));
+         if (typeof raw.generateAudio === "boolean") values.videoGenerateAudio = String(raw.generateAudio);
+         if (typeof raw.watermark === "boolean") values.videoWatermark = String(raw.watermark);
+         if (raw.mode === "frames" || raw.mode === "reference") values.videoMode = raw.mode;
+diff --git a/packages/workbench/src/pages/create/use-create-generation.ts b/packages/workbench/src/pages/create/use-create-generation.ts
+index 8c9878c..3f707d8 100644
+--- a/packages/workbench/src/pages/create/use-create-generation.ts
++++ b/packages/workbench/src/pages/create/use-create-generation.ts
+@@ -45,7 +45,7 @@ function buildVideoConfig(config: AiConfig, model: string): AiConfig {
+     return {
+         ...config, model, videoModel: model,
+         size: normalizeVideoSizeValue(config.size),
+-        videoSeconds: normalizeVideoSeconds(config.videoSeconds),
++        videoSeconds: Number(config.videoSeconds) > 30 ? config.videoSeconds : normalizeVideoSeconds(config.videoSeconds),
+         vquality: normalizeResolution(config.vquality),
+         videoGenerateAudio: String(boolConfig(config.videoGenerateAudio, true)),
+         videoWatermark: String(boolConfig(config.videoWatermark, false)),
+diff --git a/packages/workbench/src/services/api/video.ts b/packages/workbench/src/services/api/video.ts
+index 99779fd..0848c6e 100644
+--- a/packages/workbench/src/services/api/video.ts
++++ b/packages/workbench/src/services/api/video.ts
+@@ -1,5 +1,5 @@
+ import { sha256Hex } from "@infinite-canvas/shared/utils/crypto-hash";
+-import { videoRoutes } from "@workbench/lib/canvas/video-route-defaults";
++import { videoDurations, videoRoutes } from "@workbench/lib/canvas/video-route-defaults";
+ import { modelOptionName } from "@workbench/stores/use-config-store";
+ import type { CatalogLabel } from "@workbench/lib/cger-catalog";
+ import { nanoid } from "nanoid";
+@@ -263,7 +263,7 @@ export function videoRequestPlan(config: AiConfig, prompt: string, images: Refer
+     const cap = catalog?.mediaCap ?? route?.cap;
+     const limit = catalog?.maxPromptChars ?? route?.limit;
+     const byteLimit = catalog?.maxPromptBytes ?? (name === "tm-seedance2.5-480p" && cger ? 30000 : undefined);
+-    const durations = catalog?.seconds ?? route?.durations;
++    const durations = cger ? videoDurations(name, catalog?.seconds) ?? route?.durations : undefined;
+     const resolutions = catalog?.resolutions ?? route?.resolutions;
+     const ratios = catalog?.ratios ?? route?.ratios;
+     const requested = inferVideoRatio(config.size);
+@@ -282,13 +282,14 @@ export function videoRequestPlan(config: AiConfig, prompt: string, images: Refer
+     const chars = Array.from(prompt).length;
+     const duration = Number(seconds);
+     const total = counts.reduce((a,b) => a + b, 0);
++    if (!cger && Number(config.videoSeconds) > 30) errors.push("请为当前线路重新选择时长，未自动截短。");
+     if (cger) {
+         if (!prompt.trim()) errors.push("此线路需要提示词。");
+         if (new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes) !== prompt) errors.push("正文含不完整字符，请重新粘贴。");
+         if (limit && chars > limit) errors.push("提示词超出 " + (chars - limit) + " 个字符，不会自动截断。");
+         if (byteLimit && bytes.length > byteLimit) errors.push("正文超过 " + byteLimit + " 个 UTF-8 字节。");
+         if (!limit || !media) warnings.push("目录规格不完整，请刷新模型目录。未知限额尚未验证。");
+-        if (!Number.isInteger(duration) || duration < 1 || (durations?.length ? !durations.includes(duration) :
++        if (!Number.isInteger(duration) || duration < 1 || (duration > 30 && route?.high !== 45) || (durations?.length ? !durations.includes(duration) :
+             route && (duration < route.low || duration > route.high))) errors.push("此线路不支持当前时长，请重新选择。");
+         if (!resolution || (resolutions?.length && !resolutions.includes(resolution))) errors.push("请选择支持的清晰度。");
+         if (ratios?.length && !ratios.includes(ratio)) errors.push("请选择支持的画幅。");
+diff --git a/packages/workbench/tests/call-scripts.test.ts b/packages/workbench/tests/call-scripts.test.ts
+index 1f009f9..90ddb50 100644
+--- a/packages/workbench/tests/call-scripts.test.ts
++++ b/packages/workbench/tests/call-scripts.test.ts
+@@ -941,6 +941,14 @@ fixtures.push(
+         { name: "拒绝媒体", input: { images: [imageUrl] }, steps: [], error: /CGER_TEXT_ONLY/ },
+     ] },
+     { id: "cger-video", cases: [
++        ...["g7-happywan-flat", "g7-happywan-second", "qz-happywan-second", "nv-happywan", "happywan-01"].map(model => ({
++            name: model + " 保留 45 秒", input: { model, options: { seconds: "45" } },
++            steps: [cgerPost("videos", { model, prompt: "测试提示词", seconds: 45, ratio: "16:9", resolution: "720p",
++                ...(["nv-happywan","happywan-01"].includes(model) ? {audio: true} : {}) }, {id:"job_aa"})], result:{id:"job_aa"}
++        })),
++        ...[["g7-happywan-flat","46"],["g7-seedance2.5","31"],["nv-happywan-extra","45"]].map(([model,seconds]) => ({
++            name: model + " 拒绝 " + seconds + " 秒", input: {model,options:{seconds}}, steps:[], error:/VIDEO_DURATION_OUT_OF_RANGE/
++        })),
+         { name: "按目录协商正文及素材完整性核验", input: { ...mixed, options: { fidelity } },
+             steps: [cgerPost("videos", { ...videoDataCger, canvas_check: proof }, { id: "job_aa" })], result: { id: "job_aa" } },
+         { name: "旧中转不附加核验字段", input: { ...mixed, options: { fidelity: { ...fidelity, remote: false } } },
