@@ -61,6 +61,9 @@ test("CGER 视频提交遇到网关 524 超时 + 回执 502 + 轮询 HTML 非 JS
     const submissionId = randomUUID();
     let postOrderCount = 0;
     let receiptQueryCount = 0;
+    let downloads = 0;
+    const pendingPost = Promise.withResolvers<void>();
+    let restartKey = "";
     const seenIdempotencyKeys: string[] = [];
     let upstreamBase = "";
 
@@ -68,6 +71,11 @@ test("CGER 视频提交遇到网关 524 超时 + 回执 502 + 轮询 HTML 非 JS
         if (req.method === "POST" && req.url === "/v1/videos") {
             postOrderCount += 1;
             seenIdempotencyKeys.push(String(req.headers["idempotency-key"]));
+            if (postOrderCount === 2) {
+                restartKey = seenIdempotencyKeys.at(-1)!;
+                pendingPost.resolve();
+                return; // App closes after acceptance, before the first response.
+            }
             // 模拟 Cloudflare 524 源站超时（上游其实已接单扣费，但响应丢失）
             res.writeHead(524, { "Content-Type": "text/html" }).end("<html>524 A Timeout Occurred</html>");
             return;
@@ -78,6 +86,10 @@ test("CGER 视频提交遇到网关 524 超时 + 回执 502 + 轮询 HTML 非 JS
             if (receiptQueryCount === 1) {
                 // 提交当刻立即查回执也遭遇 502 网关抖动 -> cger-video 保存 receipt:<submissionId> 进入后台轮询
                 res.writeHead(502, { "Content-Type": "text/html" }).end("<html>502 Bad Gateway</html>");
+                return;
+            }
+            if (receiptQueryCount >= 3 && receiptQueryCount <= 64) {
+                res.writeHead(502).end("offline");
                 return;
             }
             if (receiptQueryCount === 2) {
@@ -94,6 +106,10 @@ test("CGER 视频提交遇到网关 524 超时 + 回执 502 + 轮询 HTML 非 JS
             return;
         }
         if (req.method === "GET" && req.url === "/cdn/result.bin") {
+            if (++downloads <= 4) {
+                res.writeHead(503).end("offline");
+                return;
+            }
             res.writeHead(200, { "Content-Type": "application/octet-stream" }).end(MP4_SAMPLE);
             return;
         }
@@ -117,7 +133,7 @@ test("CGER 视频提交遇到网关 524 超时 + 回执 502 + 轮询 HTML 非 JS
         }],
     }], "test");
 
-    const tasks = new ModelTasks(storage, { pollScale: 0.02 });
+    let tasks = new ModelTasks(storage, { pollScale: 0.0001 });
     t.after(async () => {
         await tasks.close();
         await storage.close();
@@ -126,7 +142,7 @@ test("CGER 视频提交遇到网关 524 超时 + 回执 502 + 轮询 HTML 非 JS
         await rm(dir, { recursive: true, force: true });
     });
 
-    const submitted = await tasks.submit("task-cger-1", {
+    const request = {
         action: "video",
         call: {
             groupId: "grp-cger",
@@ -143,7 +159,8 @@ test("CGER 视频提交遇到网关 524 超时 + 回执 502 + 轮询 HTML 非 JS
             ratio: "16:9",
             resolution: "720p",
         },
-    });
+    } as const;
+    const submitted = await tasks.submit("task-cger-1", request);
     assert.equal(submitted.status, "running");
 
     // 等待轮询恢复并完成
@@ -154,11 +171,28 @@ test("CGER 视频提交遇到网关 524 超时 + 回执 502 + 轮询 HTML 非 JS
 
     assert.equal(current.status, "completed");
     assert.equal(postOrderCount, 1, "严禁重复发送 POST 创建新订单！");
-    assert.ok(receiptQueryCount >= 3);
+    assert.ok(receiptQueryCount >= 69);
+    assert.equal(downloads, 5);
     assert.ok(seenIdempotencyKeys.every((key) => key === submissionId), "全程必须使用同一原单 Idempotency-Key");
     const asset = current.result as { collection: string; key: string; mimeType: string };
     assert.equal(asset.collection, "media");
     assert.equal(asset.mimeType, "video/mp4");
+
+    const second = { ...request, options: { ...request.options, cgerSubmissionId: undefined } };
+    const initial = await tasks.submit("task-cger-2", second);
+    await pendingPost.promise;
+    await tasks.close();
+    assert.match(restartKey, /^[a-f0-9-]{36}$/);
+    assert.notEqual(restartKey, submissionId);
+    const start = seenIdempotencyKeys.length;
+    tasks = new ModelTasks(storage, { pollScale: 0.001 });
+    let resumed = initial;
+    while (resumed.status === "running") resumed = await tasks.read("task-cger-2", resumed.revision, AbortSignal.timeout(5000));
+    assert.equal(resumed.status, "completed");
+    assert.deepEqual(seenIdempotencyKeys.slice(start), [restartKey]);
+    assert.equal(postOrderCount, 2);
+    assert.equal((await tasks.submit("task-cger-2", second)).status, "completed");
+    assert.equal(postOrderCount, 2);
 });
 
 test("MiniMax (hailuo-video) 查单遭遇 HTML 网关页与 1002 限流码时不作废原单，且成片下载失败自动重试 3 次后转 paused 支持免重发续下", async (t) => {

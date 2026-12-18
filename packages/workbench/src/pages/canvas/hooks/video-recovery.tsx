@@ -22,7 +22,6 @@ type AutoAttempt = { run: string; count: number; lastAt: number };
 const key = (session: CanvasSession, node: string) => "cger:video-order:" + JSON.stringify([session.projectId, node]);
 const video = builtinCallScripts.find(s => s.id === "cger-video")!;
 const states: Record<string, string> = { completed: "已完成", processing: "生成中", checking: "查询中", queued: "排队中", submitting: "提交中", failed: "已失败", uncertain: "待核对" };
-const MAX_AUTO_RECOVERY_ATTEMPTS = 6;
 
 // Write the receipt before POST. Only the original device, project, node and channel can resume automatically.
 export async function reserveOrder(session: CanvasSession, node: string, config: AiConfig, run: string, fingerprint: string) {
@@ -50,7 +49,7 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
             await Promise.all([callScriptsReady, channelWrites.flush()]);
             const proof = await storage.preferences.getItem<Proof>(key(session, node.id));
             const exact = !!proof && proof.run === node.metadata?.cgerRecoveryId;
-            if (automatic && !exact) return false;
+            if (automatic && (!exact || !/^[a-f0-9-]{36}$/i.test(proof.run))) return false;
             const config = useConfigStore.getState().config;
             const selected = exact ? proof.model : node.metadata?.model;
             if (!selected) throw new Error("请先选定原来的 CGER 视频模型和 Key。");
@@ -98,12 +97,11 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
         for (const node of session.getSnapshot().nodes) {
             if (targetNodeId && node.id !== targetNodeId) continue;
             const recoveryId = typeof node.metadata?.cgerRecoveryId === "string" ? node.metadata.cgerRecoveryId : "";
-            if (!missingOrder(node) || !recoveryId || active.current.has(node.id)) continue;
+            if (node.metadata?.webVideoTask || !missingOrder(node) || !recoveryId || active.current.has(node.id)) continue;
             const record = autoAttempts.current.get(node.id);
             if (!force && record && record.run === recoveryId) {
-                if (record.count >= MAX_AUTO_RECOVERY_ATTEMPTS) continue;
                 const cooldownMs = Math.min(60_000, 5_000 * 2 ** Math.max(0, record.count - 1));
-                if (now - record.lastAt < cooldownMs) continue;
+                if (now >= record.lastAt && now - record.lastAt < cooldownMs) continue;
             }
             const nextCount = record && record.run === recoveryId ? (force ? 1 : record.count + 1) : 1;
             autoAttempts.current.set(node.id, { run: recoveryId, count: nextCount, lastAt: now });
@@ -121,7 +119,7 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
             void recoverAllMissing(false);
         });
         const unsubscribeWake = subscribeRuntimeWake((reason) => {
-            void recoverAllMissing(reason === "manual-sync" || reason === "online");
+            void recoverAllMissing(reason === "manual-sync" || reason === "online" || reason === "system-resume" || reason === "clock-jump");
         });
         return () => {
             unsubscribeSession();
@@ -131,7 +129,7 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
 
     const dialog = choice && <CanvasDialog open title="找回原单" width={540} onClose={() => setChoice(null)}>
         <p className="mb-3 text-sm">当前 Key · {choice.title} · 近 48 小时</p>
-        <p className="mb-3 text-xs text-muted-foreground">按本地时间和任务号核对。选中后只查原任务，结果会回到当前节点，不会重复扣费。</p>
+        <p className="mb-3 text-xs text-muted-foreground">多人共用 Key 时会看到其他人的订单。请核对完整任务号，勿仅凭时间或模型选择。取回只查询原单，不重新扣费。</p>
         <div className="thin-scrollbar max-h-[52vh] overflow-y-auto">
             {choice.rows.length === 0 && <p className="py-4 text-sm">未找到同模型记录，请检查原 Key、提交时间和线路。</p>}
             {choice.rows.map(r => <div key={r.id} className="flex items-center justify-between gap-3 border-t py-3 text-sm">

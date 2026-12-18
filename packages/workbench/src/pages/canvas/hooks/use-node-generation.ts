@@ -468,16 +468,17 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             for (const node of session.getSnapshot().nodes) {
                 if (!hasResumableVideoTask(projectId, node, false)) continue;
                 const details = node.metadata?.errorDetails;
-                const manualOnlyDownload = node.metadata?.status === NODE_STATUS_ERROR && (details === videoDownloadPending || details === videoStorageFull);
+                const cger = node.metadata?.webVideoTask?.scriptId === "cger-video";
+                const manualOnlyDownload = node.metadata?.status === NODE_STATUS_ERROR && (details === videoStorageFull || (!cger && details === videoDownloadPending));
                 if (manualOnlyDownload && !includePausedDownload) continue;
                 const legacyIncompleteDownload = node.metadata?.status === NODE_STATUS_ERROR && Boolean(details?.includes("视频已生成，但下载未完成"));
-                if (legacyIncompleteDownload && !bypassCooldown && !includePausedDownload) continue;
+                if (!cger && legacyIncompleteDownload && !bypassCooldown && !includePausedDownload) continue;
                 const active = generationRequestsRef.current.get(node.id);
                 if (active && !active.controller.signal.aborted) continue;
                 const backoff = webWatchdogBackoffRef.current.get(node.id);
                 if (!bypassCooldown && backoff) {
                     const waitMs = Math.min(60_000, 10_000 * 2 ** Math.max(0, backoff.count - 1));
-                    if (now - backoff.lastAt < waitMs) continue;
+                    if (now >= backoff.lastAt && now - backoff.lastAt < waitMs) continue;
                 }
                 webWatchdogBackoffRef.current.set(node.id, { lastAt: now, count: bypassCooldown ? 1 : (backoff?.count ?? 0) + 1 });
                 void handlers.current.pollVideoNodeTask(node, true).then(() => {
@@ -498,6 +499,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             );
             if (needsWatch && webWatchdogTimer === undefined) {
                 webWatchdogTimer = setInterval(() => {
+                    // No graph edits or online event are required to resume a lost receipt.
+                    void recovery.recoverAllMissing(false);
                     recoverWebVideos(false);
                 }, 9_000);
                 (webWatchdogTimer as unknown as { unref?: () => void }).unref?.();
@@ -509,7 +512,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         syncWebWatchdogTimer();
         const unsubscribeGraph = session.subscribe(syncWebWatchdogTimer);
         const unsubscribeWake = subscribeRuntimeWake((reason) => {
-            recoverWebVideos(reason === "online" || reason === "manual-sync" || reason === "system-resume", reason === "manual-sync");
+            recoverWebVideos(reason === "online" || reason === "manual-sync" || reason === "system-resume" || reason === "clock-jump", reason === "manual-sync");
         });
         const unsubscribe = session.on("document.committed", ({ operation }) => {
             if (operation !== "undo" && operation !== "redo") return;
@@ -541,9 +544,9 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             if (sourceNode.type === CanvasNodeType.Audio && sourceNode.metadata?.googleMusic) throw new PluginError("CANVAS_MUSIC_MANUAL");
             const definition = getNodeDefinition(sourceNode.type);
             if ((definition?.useBuiltinPanel && definition.useBuiltinPanel.mode !== mode) || sourceNode.type === CanvasNodeType.Group) throw new PluginError("PLUGIN_OPERATION_FAILED");
-            if (mode === "video" && !models.tasks && missingOrder(sourceNode) &&
+            if (mode === "video" && !models.tasks && missingOrder(sourceNode) && !sourceNode.metadata?.webVideoTask &&
                 !window.confirm("这个节点有一笔未确认的订单。继续会重新提交并可能再次扣费。要另付费生成吗？取消后可点「找回原单」。")) return;
-            if (mode === "video" && !models.tasks && sourceNode.metadata?.webVideoTask && !missingOrder(sourceNode)) {
+            if (mode === "video" && !models.tasks && sourceNode.metadata?.webVideoTask) {
                 if (!generationRequestsRef.current.has(nodeId)) await pollVideoNodeTask(sourceNode, false, session.signal);
                 return;
             }
@@ -856,7 +859,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         async (node: CanvasNodeData, commandContext: CommandContext, imageId?: string) => {
             const commitCanvas = (ops: CanvasDocumentOp[]) => commitHostTransaction(commandContext.canvas!, ops);
             if (node.type === CanvasNodeType.Audio && node.metadata?.googleMusic) throw new PluginError("CANVAS_MUSIC_MANUAL");
-            if (!models.tasks && missingOrder(node)) return recovery.find(node);
+            if (!models.tasks && missingOrder(node) && !node.metadata?.webVideoTask) return recovery.find(node);
             const retryTarget = resolveNodeRetryTarget(projectId, node, imageId, Boolean(models.tasks));
             if (retryTarget.kind === "tasks") {
                 if (generationRequestsRef.current.has(node.id)) throw new PluginError("PLUGIN_INACTIVE");

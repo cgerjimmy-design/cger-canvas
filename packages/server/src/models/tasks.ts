@@ -153,6 +153,7 @@ export class ModelTasks {
         };
         const started = request ? Promise.resolve() : save({ status: "running", code: undefined, message: undefined });
         const run = async () => {
+            let reserved: RemoteVideo | undefined;
             let pendingWrite = Promise.resolve();
             let latestText = record.snapshot.text;
             // 只保存提交阶段的请求；后续查询按计划间隔重复，不写入任务记录。
@@ -167,7 +168,18 @@ export class ModelTasks {
             try {
                 await started;
                 if (request) {
-                    const result = await executeModel(this.storage, request, signal, onText, { taskId, onUpstream: (entry) => upstream.push(entry) });
+                    const result = await executeModel(this.storage, request, signal, onText, {
+                        taskId, onUpstream: (entry) => upstream.push(entry),
+                        reserveReceipt: async receipt => {
+                            await this.storage.save("task", taskId, { ...record, remote: receipt }, "models");
+                            reserved = receipt;
+                        },
+                    }).catch(error => {
+                        signal.throwIfAborted();
+                        // Only a transport failure can switch submission to the saved receipt.
+                        if (reserved && isTransientVideoQueryError(reserved.call.scriptId, error)) return reserved;
+                        throw error;
+                    });
                     await pendingWrite;
                     if (typeof result === "object" && "upstreamId" in result) {
                         record.remote = result;
@@ -195,16 +207,16 @@ export class ModelTasks {
                         signal.throwIfAborted();
                         if (error instanceof VideoDownloadRetryableError) {
                             downloadFailures += 1;
-                            if (downloadFailures >= MAX_VIDEO_DOWNLOAD_RETRIES) {
+                            if (remote.call.scriptId !== "cger-video" && downloadFailures >= MAX_VIDEO_DOWNLOAD_RETRIES) {
                                 await save({ status: "paused", code: "MODEL_TASK_PAUSED", message: videoDownloadPending });
                                 return;
                             }
-                            await delay(Math.max(10, Math.round(2_500 * downloadFailures * this.pollScale)), undefined, { signal });
+                            await delay(Math.max(10, Math.round(Math.min(300_000, 2_500 * downloadFailures) * this.pollScale)), undefined, { signal });
                             continue;
                         }
                         if (!isRecoverableVideoQueryError(remote.call.scriptId, error)) throw error;
                         consecutiveTransientErrors += 1;
-                        if (consecutiveTransientErrors >= MAX_CONSECUTIVE_TRANSIENT_ERRORS) {
+                        if (remote.call.scriptId !== "cger-video" && consecutiveTransientErrors >= MAX_CONSECUTIVE_TRANSIENT_ERRORS) {
                             await save({ status: "paused", code: "MODEL_TASK_PAUSED" });
                             return;
                         }
@@ -225,7 +237,7 @@ export class ModelTasks {
             } catch (error) {
                 await pendingWrite.catch(() => {});
                 if (signal.aborted) {
-                    if (this.closing && record.remote) return;
+                    if (this.closing && (record.remote || reserved)) return;
                     await save(this.closing ? { status: "interrupted", code: "MODEL_TASK_INTERRUPTED" } : { status: "cancelled", code: "MODEL_TASK_CANCELLED" });
                 } else {
                     const { code, message } = modelErrorInfo(error);

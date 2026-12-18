@@ -491,3 +491,35 @@ test("纯 Web 模式上游 CDN -> VPS fallbackUrl 无缝切换下载、刚落盘
     const healedBlob = await readImageBlob(undefined, expiredSignedUrl, { nodeId: "node-with-expired-url" });
     assert.equal(healedBlob.size, validPngBytes.byteLength);
 });
+
+test("CGER 下载连续中断，联网、休眠、时钟跳变后串行刷新原单链接，取消后停止", async (t) => {
+    const { receiveVideo } = await import("../src/services/api/video");
+    let queries = 0;
+    const calls: string[] = [];
+    const fetch = t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+        assert.equal(init?.method ?? "GET", "GET");
+        calls.push(String(input));
+        if (calls.length !== 6) throw new TypeError("offline");
+        return new Response(new Uint8Array([0,0,0,24,102,116,121,112]), { headers: { "content-type": "video/mp4" } });
+    });
+    t.after(() => fetch.mock.restore());
+    const query = async () => ({ url: "https://relay.example/original.mp4?revision=" + ++queries });
+    const controller = new AbortController();
+    const result = receiveVideo(query, controller.signal, () => {}, true);
+    const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+    for (const reason of ["online","system-resume","clock-jump","online","system-resume"] as const) {
+        await tick();
+        notifyRuntimeWake(reason);
+        notifyRuntimeWake(reason);
+    }
+    assert.ok("input" in await result);
+    assert.equal(queries, 6);
+    assert.equal(new Set(calls).size, 6);
+    const stopped = receiveVideo(query, controller.signal, () => {}, true);
+    await tick();
+    controller.abort();
+    await assert.rejects(stopped, { name: "AbortError" });
+    notifyRuntimeWake("online");
+    await tick();
+    assert.equal(queries, 7);
+});

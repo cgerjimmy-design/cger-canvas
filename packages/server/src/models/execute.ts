@@ -1,3 +1,4 @@
+import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { executeModel as runModel, type SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
@@ -12,7 +13,7 @@ import { logger } from "../utils/logger.js";
 import { findChannelGroup } from "./channels.js";
 
 export type RemoteVideo = { upstreamId: string; channelFingerprint: string; call: LocalModelRequest["call"] };
-type TaskOptions = { taskId?: string; remote?: RemoteVideo; onUpstream?: (entry: ModelCallUpstream) => void };
+type TaskOptions = { taskId?: string; remote?: RemoteVideo; reserveReceipt?: (receipt: RemoteVideo) => Promise<void>; onUpstream?: (entry: ModelCallUpstream) => void };
 type DownloadCandidate = string | Blob | { source: string | Blob; fallbackUrl?: string };
 
 const MEDIA_DOWNLOAD_STALL_MS = 40_000;
@@ -137,7 +138,7 @@ async function fetchRemoteBlobWithStallGuard(url: string, signal: AbortSignal, s
     }
 }
 
-export async function executeModel(storage: FsStorage, request: LocalModelRequest, signal: AbortSignal, onText: (text: string) => void, { taskId, remote, onUpstream }: TaskOptions = {}): Promise<ModelAsset | ModelAsset[] | string | RemoteVideo | { pending: true }> {
+export async function executeModel(storage: FsStorage, request: LocalModelRequest, signal: AbortSignal, onText: (text: string) => void, { taskId, remote, reserveReceipt, onUpstream }: TaskOptions = {}): Promise<ModelAsset | ModelAsset[] | string | RemoteVideo | { pending: true }> {
     if (remote && (!taskId || !remote.channelFingerprint)) throw new ModelExecutionError("MODEL_LOCAL_VIDEO_CONNECTION_UNVERIFIED");
     const { channel, group } = await findChannelGroup(storage, request.call.groupId);
     if (remote && remote.channelFingerprint !== await modelConnectionFingerprint(taskId!, channel, group)) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
@@ -267,6 +268,16 @@ export async function executeModel(storage: FsStorage, request: LocalModelReques
     if (request.action === "audio") {
         const [file] = await saveMedia([await runModel({ ...generation, action: "audio" }, host)], "media", "audio");
         return file;
+    }
+    // Persist the original lookup key before the only paid request. A restart only queries it.
+    if (reserveReceipt && request.call.scriptId === "cger-video" &&
+        request.call.script === builtinCallScripts.find(s => s.id === "cger-video")?.source) {
+        const id = request.options?.cgerSubmissionId ?? randomUUID();
+        if (typeof id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))
+            throw new ModelExecutionError("MODEL_TASK_CONFLICT");
+        generation.options = { ...generation.options, cgerSubmissionId: id };
+        await reserveReceipt({ upstreamId: "receipt:" + id, channelFingerprint: await modelConnectionFingerprint(taskId!, channel, group), call: request.call });
+        signal.throwIfAborted();
     }
     const video = await runModel({ ...generation, action: "video" }, host);
     if ("id" in video) return { upstreamId: video.id, channelFingerprint: await modelConnectionFingerprint(taskId!, channel, group), call: request.call } satisfies RemoteVideo;

@@ -124,7 +124,13 @@ export async function receiveVideo(query: () => Promise<VideoGenerationResult>, 
             return await resolveGeneratedVideo(result, signal, show, true, cger);
         } catch (error) {
             signal.throwIfAborted();
-            if (!(error instanceof InterruptedDownload) || retries >= 3) throw error;
+            if (!(error instanceof InterruptedDownload)) throw error;
+            if (cger && retries >= 3) {
+                const backoff = Math.min(300_000, 15_000 * 2 ** Math.min(retries - 3, 5));
+                await delay(backoff, signal, refresh => show("已生成 · 等待恢复后自动下载原视频", refresh), true);
+                continue;
+            }
+            if (retries >= 3) throw error;
             await delay(2500, signal, refresh => show("已生成 · 正在补下载 " + (retries + 1) + "/3", refresh));
         }
     }
