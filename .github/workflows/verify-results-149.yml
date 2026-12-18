@@ -7,8 +7,8 @@ permissions:
   contents: read
 env:
   BASE: eb54539d3b034adb0f8d190a2ecbd5fd5eff4e7f
-  TREE: 56fb0d8d8a43f099ceae00d211a2cbdd70b092e6
-  PATCH_SHA: 19101f8c1a2dd9f726771b69747ab3a7f43fac2a89df2feaf2f1a70a410c3da2
+  TREE: 3b27621838d837ccbecb077cb348dbf8f6fe969a
+  PATCH_SHA: 6a69e7193134e161fd31cb16d5a6a303174f675012bbe0e3464eeccfa34a3a4a
 jobs:
   desktop:
     strategy:
