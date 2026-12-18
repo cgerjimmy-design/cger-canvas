@@ -1,0 +1,456 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 8d5a052..222d3ba 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,12 @@
+ 
+ ## Unreleased
+ 
++## v1.4.9
++
++- 画布跟进 CGER 视频原单，断网、休眠唤醒和下载中断后自动续查。重开原项目时保留已保存的订单与节点绑定。
++- 本地任务服务在提交前保存查单凭据。恢复只查原单，不发起新的生成。保留手动暂停和磁盘空间不足提示。
++- 多人共用一把 Key 时各自独立生成。手动找回请核对完整任务编号。
++
+ ## v1.4.8
+ 
+ - HappyWan 的五条在售线路支持最长 45 秒，画布、创作页、分镜和 MCP 预览、报价与提交使用相同的时长。
+diff --git a/README.md b/README.md
+index ed91aa5..d3bd343 100644
+--- a/README.md
++++ b/README.md
+@@ -3,7 +3,7 @@
+ <h1 align="center">CGER 无限画布</h1>
+ <p align="center">把文字、参考图、分镜和视频连成一张可编辑的画布。</p>
+ 
+-## 下载 v1.4.8
++## 下载 v1.4.9
+ 
+ | 平台 | 下载 | 打开方式 |
+ | --- | --- | --- |
+diff --git a/VERSION b/VERSION
+index e98f499..3684352 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-v1.4.8
+\ No newline at end of file
++v1.4.9
+\ No newline at end of file
+diff --git a/apps/web/mac/subscriptions.cjs b/apps/web/mac/subscriptions.cjs
+index ccf2cc0..8655abd 100644
+--- a/apps/web/mac/subscriptions.cjs
++++ b/apps/web/mac/subscriptions.cjs
+@@ -202,7 +202,7 @@ async function codexCatalog() {
+     });
+ 
+     try {
+-        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.8" } });
++        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.4.9" } });
+         send({ method: "initialized", params: {} });
+         const { account } = await rpc("account/read", { refreshToken: false });
+         if (!account) refuse("未登录 Codex。请在官方桌面版用 ChatGPT 登录。" + (windows ? "使用 WSL 时还需在 Windows 端登录。" : ""));
+@@ -419,7 +419,7 @@ async function miniCatalog() {
+     const call = (id, method, params) => proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+     proc.once("error", () => lines.close());
+     try {
+-        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.8" } });
++        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.4.9" } });
+         for await (const line of lines) {
+             if (!line.startsWith("{")) continue;
+             const res = JSON.parse(line);
+diff --git a/apps/web/windows/package.json b/apps/web/windows/package.json
+index f55c516..759635c 100644
+--- a/apps/web/windows/package.json
++++ b/apps/web/windows/package.json
+@@ -1 +1 @@
+-{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.4.8","main":"main.cjs"}
++{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.4.9","main":"main.cjs"}
+diff --git a/packages/server/src/models/execute.ts b/packages/server/src/models/execute.ts
+index ff0d0e3..abb4825 100644
+--- a/packages/server/src/models/execute.ts
++++ b/packages/server/src/models/execute.ts
+@@ -1,3 +1,4 @@
++import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
+ import { randomUUID } from "node:crypto";
+ import { Readable } from "node:stream";
+ import { executeModel as runModel, type SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
+@@ -12,7 +13,7 @@ import { logger } from "../utils/logger.js";
+ import { findChannelGroup } from "./channels.js";
+ 
+ export type RemoteVideo = { upstreamId: string; channelFingerprint: string; call: LocalModelRequest["call"] };
+-type TaskOptions = { taskId?: string; remote?: RemoteVideo; onUpstream?: (entry: ModelCallUpstream) => void };
++type TaskOptions = { taskId?: string; remote?: RemoteVideo; reserveReceipt?: (receipt: RemoteVideo) => Promise<void>; onUpstream?: (entry: ModelCallUpstream) => void };
+ type DownloadCandidate = string | Blob | { source: string | Blob; fallbackUrl?: string };
+ 
+ const MEDIA_DOWNLOAD_STALL_MS = 40_000;
+@@ -137,7 +138,7 @@ async function fetchRemoteBlobWithStallGuard(url: string, signal: AbortSignal, s
+     }
+ }
+ 
+-export async function executeModel(storage: FsStorage, request: LocalModelRequest, signal: AbortSignal, onText: (text: string) => void, { taskId, remote, onUpstream }: TaskOptions = {}): Promise<ModelAsset | ModelAsset[] | string | RemoteVideo | { pending: true }> {
++export async function executeModel(storage: FsStorage, request: LocalModelRequest, signal: AbortSignal, onText: (text: string) => void, { taskId, remote, reserveReceipt, onUpstream }: TaskOptions = {}): Promise<ModelAsset | ModelAsset[] | string | RemoteVideo | { pending: true }> {
+     if (remote && (!taskId || !remote.channelFingerprint)) throw new ModelExecutionError("MODEL_LOCAL_VIDEO_CONNECTION_UNVERIFIED");
+     const { channel, group } = await findChannelGroup(storage, request.call.groupId);
+     if (remote && remote.channelFingerprint !== await modelConnectionFingerprint(taskId!, channel, group)) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
+@@ -268,6 +269,16 @@ export async function executeModel(storage: FsStorage, request: LocalModelReques
+         const [file] = await saveMedia([await runModel({ ...generation, action: "audio" }, host)], "media", "audio");
+         return file;
+     }
++    // Persist the original lookup key before the only paid request. A restart only queries it.
++    if (reserveReceipt && request.call.scriptId === "cger-video" &&
++        request.call.script === builtinCallScripts.find(s => s.id === "cger-video")?.source) {
++        const id = request.options?.cgerSubmissionId ?? randomUUID();
++        if (typeof id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))
++            throw new ModelExecutionError("MODEL_TASK_CONFLICT");
++        generation.options = { ...generation.options, cgerSubmissionId: id };
++        await reserveReceipt({ upstreamId: "receipt:" + id, channelFingerprint: await modelConnectionFingerprint(taskId!, channel, group), call: request.call });
++        signal.throwIfAborted();
++    }
+     const video = await runModel({ ...generation, action: "video" }, host);
+     if ("id" in video) return { upstreamId: video.id, channelFingerprint: await modelConnectionFingerprint(taskId!, channel, group), call: request.call } satisfies RemoteVideo;
+     const [file] = await saveMedia([{ source: video.result.blob || video.result.url!, fallbackUrl: video.result.fallbackUrl }], "media", "video");
+diff --git a/packages/server/src/models/tasks-runtime.test.ts b/packages/server/src/models/tasks-runtime.test.ts
+index 413a76b..7a9e6eb 100644
+--- a/packages/server/src/models/tasks-runtime.test.ts
++++ b/packages/server/src/models/tasks-runtime.test.ts
+@@ -61,6 +61,9 @@ test("CGER 视频提交遇到网关 524 超时 + 回执 502 + 轮询 HTML 非 JS
+     const submissionId = randomUUID();
+     let postOrderCount = 0;
+     let receiptQueryCount = 0;
++    let downloads = 0;
++    const pendingPost = Promise.withResolvers<void>();
++    let restartKey = "";
+     const seenIdempotencyKeys: string[] = [];
+     let upstreamBase = "";
+ 
+@@ -68,6 +71,11 @@ test("CGER 视频提交遇到网关 524 超时 + 回执 502 + 轮询 HTML 非 JS
+         if (req.method === "POST" && req.url === "/v1/videos") {
+             postOrderCount += 1;
+             seenIdempotencyKeys.push(String(req.headers["idempotency-key"]));
++            if (postOrderCount === 2) {
++                restartKey = seenIdempotencyKeys.at(-1)!;
++                pendingPost.resolve();
++                return; // App closes after acceptance, before the first response.
++            }
+             // 模拟 Cloudflare 524 源站超时（上游其实已接单扣费，但响应丢失）
+             res.writeHead(524, { "Content-Type": "text/html" }).end("<html>524 A Timeout Occurred</html>");
+             return;
+@@ -80,6 +88,10 @@ test("CGER 视频提交遇到网关 524 超时 + 回执 502 + 轮询 HTML 非 JS
+                 res.writeHead(502, { "Content-Type": "text/html" }).end("<html>502 Bad Gateway</html>");
+                 return;
+             }
++            if (receiptQueryCount >= 3 && receiptQueryCount <= 64) {
++                res.writeHead(502).end("offline");
++                return;
++            }
+             if (receiptQueryCount === 2) {
+                 // 轮询期间上游反代竟返回 HTTP 200 + HTML 维护页（验证非 JSON 响应绝不会误判为终态失败！）
+                 res.writeHead(200, { "Content-Type": "text/html" }).end("<!DOCTYPE html><html>Gateway Jitter</html>");
+@@ -94,6 +106,10 @@ test("CGER 视频提交遇到网关 524 超时 + 回执 502 + 轮询 HTML 非 JS
+             return;
+         }
+         if (req.method === "GET" && req.url === "/cdn/result.bin") {
++            if (++downloads <= 4) {
++                res.writeHead(503).end("offline");
++                return;
++            }
+             res.writeHead(200, { "Content-Type": "application/octet-stream" }).end(MP4_SAMPLE);
+             return;
+         }
+@@ -117,7 +133,7 @@ test("CGER 视频提交遇到网关 524 超时 + 回执 502 + 轮询 HTML 非 JS
+         }],
+     }], "test");
+ 
+-    const tasks = new ModelTasks(storage, { pollScale: 0.02 });
++    let tasks = new ModelTasks(storage, { pollScale: 0.0001 });
+     t.after(async () => {
+         await tasks.close();
+         await storage.close();
+@@ -126,7 +142,7 @@ test("CGER 视频提交遇到网关 524 超时 + 回执 502 + 轮询 HTML 非 JS
+         await rm(dir, { recursive: true, force: true });
+     });
+ 
+-    const submitted = await tasks.submit("task-cger-1", {
++    const request = {
+         action: "video",
+         call: {
+             groupId: "grp-cger",
+@@ -143,7 +159,8 @@ test("CGER 视频提交遇到网关 524 超时 + 回执 502 + 轮询 HTML 非 JS
+             ratio: "16:9",
+             resolution: "720p",
+         },
+-    });
++    } as const;
++    const submitted = await tasks.submit("task-cger-1", request);
+     assert.equal(submitted.status, "running");
+ 
+     // 等待轮询恢复并完成
+@@ -154,11 +171,28 @@ test("CGER 视频提交遇到网关 524 超时 + 回执 502 + 轮询 HTML 非 JS
+ 
+     assert.equal(current.status, "completed");
+     assert.equal(postOrderCount, 1, "严禁重复发送 POST 创建新订单！");
+-    assert.ok(receiptQueryCount >= 3);
++    assert.ok(receiptQueryCount >= 69);
++    assert.equal(downloads, 5);
+     assert.ok(seenIdempotencyKeys.every((key) => key === submissionId), "全程必须使用同一原单 Idempotency-Key");
+     const asset = current.result as { collection: string; key: string; mimeType: string };
+     assert.equal(asset.collection, "media");
+     assert.equal(asset.mimeType, "video/mp4");
++
++    const second = { ...request, options: { ...request.options, cgerSubmissionId: undefined } };
++    const initial = await tasks.submit("task-cger-2", second);
++    await pendingPost.promise;
++    await tasks.close();
++    assert.match(restartKey, /^[a-f0-9-]{36}$/);
++    assert.notEqual(restartKey, submissionId);
++    const start = seenIdempotencyKeys.length;
++    tasks = new ModelTasks(storage, { pollScale: 0.001 });
++    let resumed = initial;
++    while (resumed.status === "running") resumed = await tasks.read("task-cger-2", resumed.revision, AbortSignal.timeout(5000));
++    assert.equal(resumed.status, "completed");
++    assert.deepEqual(seenIdempotencyKeys.slice(start), [restartKey]);
++    assert.equal(postOrderCount, 2);
++    assert.equal((await tasks.submit("task-cger-2", second)).status, "completed");
++    assert.equal(postOrderCount, 2);
+ });
+ 
+ test("MiniMax (hailuo-video) 查单遭遇 HTML 网关页与 1002 限流码时不作废原单，且成片下载失败自动重试 3 次后转 paused 支持免重发续下", async (t) => {
+diff --git a/packages/server/src/models/tasks.ts b/packages/server/src/models/tasks.ts
+index a185c1a..585639e 100644
+--- a/packages/server/src/models/tasks.ts
++++ b/packages/server/src/models/tasks.ts
+@@ -153,6 +153,7 @@ export class ModelTasks {
+         };
+         const started = request ? Promise.resolve() : save({ status: "running", code: undefined, message: undefined });
+         const run = async () => {
++            let reserved: RemoteVideo | undefined;
+             let pendingWrite = Promise.resolve();
+             let latestText = record.snapshot.text;
+             // 只保存提交阶段的请求；后续查询按计划间隔重复，不写入任务记录。
+@@ -167,7 +168,18 @@ export class ModelTasks {
+             try {
+                 await started;
+                 if (request) {
+-                    const result = await executeModel(this.storage, request, signal, onText, { taskId, onUpstream: (entry) => upstream.push(entry) });
++                    const result = await executeModel(this.storage, request, signal, onText, {
++                        taskId, onUpstream: (entry) => upstream.push(entry),
++                        reserveReceipt: async receipt => {
++                            await this.storage.save("task", taskId, { ...record, remote: receipt }, "models");
++                            reserved = receipt;
++                        },
++                    }).catch(error => {
++                        signal.throwIfAborted();
++                        // Only a transport failure can switch submission to the saved receipt.
++                        if (reserved && isTransientVideoQueryError(reserved.call.scriptId, error)) return reserved;
++                        throw error;
++                    });
+                     await pendingWrite;
+                     if (typeof result === "object" && "upstreamId" in result) {
+                         record.remote = result;
+@@ -195,16 +207,16 @@ export class ModelTasks {
+                         signal.throwIfAborted();
+                         if (error instanceof VideoDownloadRetryableError) {
+                             downloadFailures += 1;
+-                            if (downloadFailures >= MAX_VIDEO_DOWNLOAD_RETRIES) {
++                            if (remote.call.scriptId !== "cger-video" && downloadFailures >= MAX_VIDEO_DOWNLOAD_RETRIES) {
+                                 await save({ status: "paused", code: "MODEL_TASK_PAUSED", message: videoDownloadPending });
+                                 return;
+                             }
+-                            await delay(Math.max(10, Math.round(2_500 * downloadFailures * this.pollScale)), undefined, { signal });
++                            await delay(Math.max(10, Math.round(Math.min(300_000, 2_500 * downloadFailures) * this.pollScale)), undefined, { signal });
+                             continue;
+                         }
+                         if (!isRecoverableVideoQueryError(remote.call.scriptId, error)) throw error;
+                         consecutiveTransientErrors += 1;
+-                        if (consecutiveTransientErrors >= MAX_CONSECUTIVE_TRANSIENT_ERRORS) {
++                        if (remote.call.scriptId !== "cger-video" && consecutiveTransientErrors >= MAX_CONSECUTIVE_TRANSIENT_ERRORS) {
+                             await save({ status: "paused", code: "MODEL_TASK_PAUSED" });
+                             return;
+                         }
+@@ -225,7 +237,7 @@ export class ModelTasks {
+             } catch (error) {
+                 await pendingWrite.catch(() => {});
+                 if (signal.aborted) {
+-                    if (this.closing && record.remote) return;
++                    if (this.closing && (record.remote || reserved)) return;
+                     await save(this.closing ? { status: "interrupted", code: "MODEL_TASK_INTERRUPTED" } : { status: "cancelled", code: "MODEL_TASK_CANCELLED" });
+                 } else {
+                     const { code, message } = modelErrorInfo(error);
+diff --git a/packages/workbench/src/pages/canvas/hooks/use-node-generation.ts b/packages/workbench/src/pages/canvas/hooks/use-node-generation.ts
+index d9d8b1f..3edf926 100644
+--- a/packages/workbench/src/pages/canvas/hooks/use-node-generation.ts
++++ b/packages/workbench/src/pages/canvas/hooks/use-node-generation.ts
+@@ -468,16 +468,17 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+             for (const node of session.getSnapshot().nodes) {
+                 if (!hasResumableVideoTask(projectId, node, false)) continue;
+                 const details = node.metadata?.errorDetails;
+-                const manualOnlyDownload = node.metadata?.status === NODE_STATUS_ERROR && (details === videoDownloadPending || details === videoStorageFull);
++                const cger = node.metadata?.webVideoTask?.scriptId === "cger-video";
++                const manualOnlyDownload = node.metadata?.status === NODE_STATUS_ERROR && (details === videoStorageFull || (!cger && details === videoDownloadPending));
+                 if (manualOnlyDownload && !includePausedDownload) continue;
+                 const legacyIncompleteDownload = node.metadata?.status === NODE_STATUS_ERROR && Boolean(details?.includes("视频已生成，但下载未完成"));
+-                if (legacyIncompleteDownload && !bypassCooldown && !includePausedDownload) continue;
++                if (!cger && legacyIncompleteDownload && !bypassCooldown && !includePausedDownload) continue;
+                 const active = generationRequestsRef.current.get(node.id);
+                 if (active && !active.controller.signal.aborted) continue;
+                 const backoff = webWatchdogBackoffRef.current.get(node.id);
+                 if (!bypassCooldown && backoff) {
+                     const waitMs = Math.min(60_000, 10_000 * 2 ** Math.max(0, backoff.count - 1));
+-                    if (now - backoff.lastAt < waitMs) continue;
++                    if (now >= backoff.lastAt && now - backoff.lastAt < waitMs) continue;
+                 }
+                 webWatchdogBackoffRef.current.set(node.id, { lastAt: now, count: bypassCooldown ? 1 : (backoff?.count ?? 0) + 1 });
+                 void handlers.current.pollVideoNodeTask(node, true).then(() => {
+@@ -498,6 +499,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+             );
+             if (needsWatch && webWatchdogTimer === undefined) {
+                 webWatchdogTimer = setInterval(() => {
++                    // No graph edits or online event are required to resume a lost receipt.
++                    void recovery.recoverAllMissing(false);
+                     recoverWebVideos(false);
+                 }, 9_000);
+                 (webWatchdogTimer as unknown as { unref?: () => void }).unref?.();
+@@ -509,7 +512,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+         syncWebWatchdogTimer();
+         const unsubscribeGraph = session.subscribe(syncWebWatchdogTimer);
+         const unsubscribeWake = subscribeRuntimeWake((reason) => {
+-            recoverWebVideos(reason === "online" || reason === "manual-sync" || reason === "system-resume", reason === "manual-sync");
++            recoverWebVideos(reason === "online" || reason === "manual-sync" || reason === "system-resume" || reason === "clock-jump", reason === "manual-sync");
+         });
+         const unsubscribe = session.on("document.committed", ({ operation }) => {
+             if (operation !== "undo" && operation !== "redo") return;
+@@ -541,9 +544,9 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+             if (sourceNode.type === CanvasNodeType.Audio && sourceNode.metadata?.googleMusic) throw new PluginError("CANVAS_MUSIC_MANUAL");
+             const definition = getNodeDefinition(sourceNode.type);
+             if ((definition?.useBuiltinPanel && definition.useBuiltinPanel.mode !== mode) || sourceNode.type === CanvasNodeType.Group) throw new PluginError("PLUGIN_OPERATION_FAILED");
+-            if (mode === "video" && !models.tasks && missingOrder(sourceNode) &&
++            if (mode === "video" && !models.tasks && missingOrder(sourceNode) && !sourceNode.metadata?.webVideoTask &&
+                 !window.confirm("这个节点有一笔未确认的订单。继续会重新提交并可能再次扣费。要另付费生成吗？取消后可点「找回原单」。")) return;
+-            if (mode === "video" && !models.tasks && sourceNode.metadata?.webVideoTask && !missingOrder(sourceNode)) {
++            if (mode === "video" && !models.tasks && sourceNode.metadata?.webVideoTask) {
+                 if (!generationRequestsRef.current.has(nodeId)) await pollVideoNodeTask(sourceNode, false, session.signal);
+                 return;
+             }
+@@ -856,7 +859,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
+         async (node: CanvasNodeData, commandContext: CommandContext, imageId?: string) => {
+             const commitCanvas = (ops: CanvasDocumentOp[]) => commitHostTransaction(commandContext.canvas!, ops);
+             if (node.type === CanvasNodeType.Audio && node.metadata?.googleMusic) throw new PluginError("CANVAS_MUSIC_MANUAL");
+-            if (!models.tasks && missingOrder(node)) return recovery.find(node);
++            if (!models.tasks && missingOrder(node) && !node.metadata?.webVideoTask) return recovery.find(node);
+             const retryTarget = resolveNodeRetryTarget(projectId, node, imageId, Boolean(models.tasks));
+             if (retryTarget.kind === "tasks") {
+                 if (generationRequestsRef.current.has(node.id)) throw new PluginError("PLUGIN_INACTIVE");
+diff --git a/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx b/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx
+index 1cf7ba6..da4f3ec 100644
+--- a/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx
++++ b/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx
+@@ -22,7 +22,6 @@ type AutoAttempt = { run: string; count: number; lastAt: number };
+ const key = (session: CanvasSession, node: string) => "cger:video-order:" + JSON.stringify([session.projectId, node]);
+ const video = builtinCallScripts.find(s => s.id === "cger-video")!;
+ const states: Record<string, string> = { completed: "已完成", processing: "生成中", checking: "查询中", queued: "排队中", submitting: "提交中", failed: "已失败", uncertain: "待核对" };
+-const MAX_AUTO_RECOVERY_ATTEMPTS = 6;
+ 
+ // Write the receipt before POST. Only the original device, project, node and channel can resume automatically.
+ export async function reserveOrder(session: CanvasSession, node: string, config: AiConfig, run: string, fingerprint: string) {
+@@ -50,7 +49,7 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
+             await Promise.all([callScriptsReady, channelWrites.flush()]);
+             const proof = await storage.preferences.getItem<Proof>(key(session, node.id));
+             const exact = !!proof && proof.run === node.metadata?.cgerRecoveryId;
+-            if (automatic && !exact) return false;
++            if (automatic && (!exact || !/^[a-f0-9-]{36}$/i.test(proof.run))) return false;
+             const config = useConfigStore.getState().config;
+             const selected = exact ? proof.model : node.metadata?.model;
+             if (!selected) throw new Error("请先选定原来的 CGER 视频模型和 Key。");
+@@ -98,12 +97,11 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
+         for (const node of session.getSnapshot().nodes) {
+             if (targetNodeId && node.id !== targetNodeId) continue;
+             const recoveryId = typeof node.metadata?.cgerRecoveryId === "string" ? node.metadata.cgerRecoveryId : "";
+-            if (!missingOrder(node) || !recoveryId || active.current.has(node.id)) continue;
++            if (node.metadata?.webVideoTask || !missingOrder(node) || !recoveryId || active.current.has(node.id)) continue;
+             const record = autoAttempts.current.get(node.id);
+             if (!force && record && record.run === recoveryId) {
+-                if (record.count >= MAX_AUTO_RECOVERY_ATTEMPTS) continue;
+                 const cooldownMs = Math.min(60_000, 5_000 * 2 ** Math.max(0, record.count - 1));
+-                if (now - record.lastAt < cooldownMs) continue;
++                if (now >= record.lastAt && now - record.lastAt < cooldownMs) continue;
+             }
+             const nextCount = record && record.run === recoveryId ? (force ? 1 : record.count + 1) : 1;
+             autoAttempts.current.set(node.id, { run: recoveryId, count: nextCount, lastAt: now });
+@@ -121,7 +119,7 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
+             void recoverAllMissing(false);
+         });
+         const unsubscribeWake = subscribeRuntimeWake((reason) => {
+-            void recoverAllMissing(reason === "manual-sync" || reason === "online");
++            void recoverAllMissing(reason === "manual-sync" || reason === "online" || reason === "system-resume" || reason === "clock-jump");
+         });
+         return () => {
+             unsubscribeSession();
+@@ -131,7 +129,7 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
+ 
+     const dialog = choice && <CanvasDialog open title="找回原单" width={540} onClose={() => setChoice(null)}>
+         <p className="mb-3 text-sm">当前 Key · {choice.title} · 近 48 小时</p>
+-        <p className="mb-3 text-xs text-muted-foreground">按本地时间和任务号核对。选中后只查原任务，结果会回到当前节点，不会重复扣费。</p>
++        <p className="mb-3 text-xs text-muted-foreground">多人共用 Key 时会看到其他人的订单。请核对完整任务号，勿仅凭时间或模型选择。取回只查询原单，不重新扣费。</p>
+         <div className="thin-scrollbar max-h-[52vh] overflow-y-auto">
+             {choice.rows.length === 0 && <p className="py-4 text-sm">未找到同模型记录，请检查原 Key、提交时间和线路。</p>}
+             {choice.rows.map(r => <div key={r.id} className="flex items-center justify-between gap-3 border-t py-3 text-sm">
+diff --git a/packages/workbench/src/services/api/video.ts b/packages/workbench/src/services/api/video.ts
+index 0848c6e..53f1f1d 100644
+--- a/packages/workbench/src/services/api/video.ts
++++ b/packages/workbench/src/services/api/video.ts
+@@ -124,7 +124,13 @@ export async function receiveVideo(query: () => Promise<VideoGenerationResult>,
+             return await resolveGeneratedVideo(result, signal, show, true, cger);
+         } catch (error) {
+             signal.throwIfAborted();
+-            if (!(error instanceof InterruptedDownload) || retries >= 3) throw error;
++            if (!(error instanceof InterruptedDownload)) throw error;
++            if (cger && retries >= 3) {
++                const backoff = Math.min(300_000, 15_000 * 2 ** Math.min(retries - 3, 5));
++                await delay(backoff, signal, refresh => show("已生成 · 等待恢复后自动下载原视频", refresh), true);
++                continue;
++            }
++            if (retries >= 3) throw error;
+             await delay(2500, signal, refresh => show("已生成 · 正在补下载 " + (retries + 1) + "/3", refresh));
+         }
+     }
+diff --git a/packages/workbench/tests/canvas-resilience.test.ts b/packages/workbench/tests/canvas-resilience.test.ts
+index 1bd2b63..16c4927 100644
+--- a/packages/workbench/tests/canvas-resilience.test.ts
++++ b/packages/workbench/tests/canvas-resilience.test.ts
+@@ -491,3 +491,35 @@ test("纯 Web 模式上游 CDN -> VPS fallbackUrl 无缝切换下载、刚落盘
+     const healedBlob = await readImageBlob(undefined, expiredSignedUrl, { nodeId: "node-with-expired-url" });
+     assert.equal(healedBlob.size, validPngBytes.byteLength);
+ });
++
++test("CGER 下载连续中断，联网、休眠、时钟跳变后串行刷新原单链接，取消后停止", async (t) => {
++    const { receiveVideo } = await import("../src/services/api/video");
++    let queries = 0;
++    const calls: string[] = [];
++    const fetch = t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
++        assert.equal(init?.method ?? "GET", "GET");
++        calls.push(String(input));
++        if (calls.length !== 6) throw new TypeError("offline");
++        return new Response(new Uint8Array([0,0,0,24,102,116,121,112]), { headers: { "content-type": "video/mp4" } });
++    });
++    t.after(() => fetch.mock.restore());
++    const query = async () => ({ url: "https://relay.example/original.mp4?revision=" + ++queries });
++    const controller = new AbortController();
++    const result = receiveVideo(query, controller.signal, () => {}, true);
++    const tick = () => new Promise<void>(resolve => setImmediate(resolve));
++    for (const reason of ["online","system-resume","clock-jump","online","system-resume"] as const) {
++        await tick();
++        notifyRuntimeWake(reason);
++        notifyRuntimeWake(reason);
++    }
++    assert.ok("input" in await result);
++    assert.equal(queries, 6);
++    assert.equal(new Set(calls).size, 6);
++    const stopped = receiveVideo(query, controller.signal, () => {}, true);
++    await tick();
++    controller.abort();
++    await assert.rejects(stopped, { name: "AbortError" });
++    notifyRuntimeWake("online");
++    await tick();
++    assert.equal(queries, 7);
++});
