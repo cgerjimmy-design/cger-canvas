@@ -21,7 +21,8 @@ export const cgerScripts: CallScript[] = [
 ${references}
 ${submit}
 const data = { model, prompt, n: options.count };
-if (model === "gpt-image-2.6-sunburst-02") {
+if (model === "g7-gpt-image-2.6" && options.count !== 1) throw new Error("g7-gpt-image-2.6 每次只生成 1 张。");
+if (model === "gpt-image-2.6-sunburst-02" || model === "g7-gpt-image-2.6") {
     data.size = options.size || "1024x1024";
     data.response_format = "b64_json";
 } else {

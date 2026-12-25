@@ -925,6 +925,12 @@ const proof = { v: 1, prompt_sha256: fidelity.promptSha,
 const videoDataCger = { ...mixed, prompt: "测试提示词", seconds: 6, resolution: "720p", ratio: "16:9" };
 fixtures.push(
     { id: "cger-image", cases: [
+        { name: "G7 4K 单张", input: { model: "g7-gpt-image-2.6", options: { size: "3840x2160", ratio: "16:9", resolution: "4K", quality: "auto" } }, steps: [
+            cgerPost("images/generations", { model: "g7-gpt-image-2.6", prompt: "测试提示词", n: 1, size: "3840x2160", response_format: "b64_json" }, { data: [{ b64_json: "AA==" }] }),
+        ], result: [{ b64_json: "AA==" }] },
+        { name: "G7 4K 引用图片", input: { model: "g7-gpt-image-2.6", images: [imageUrl], options: { size: "3840x2160", ratio: "16:9", resolution: "4K", quality: "auto" } }, steps: [
+            cgerPost("images/edits", { model: "g7-gpt-image-2.6", prompt: "测试提示词", n: 1, size: "3840x2160", response_format: "b64_json", images: [imageUrl] }, { data: [{ b64_json: "AA==" }] }),
+        ], result: [{ b64_json: "AA==" }] },
         { name: "文字生成", input: { model: cgerImage }, steps: [
             cgerPost("images/generations", { model: cgerImage, prompt: "测试提示词", n: 1, size: "1024x1024", response_format: "b64_json" }, { data: [{ b64_json: "AA==" }] }),
         ], result: [{ b64_json: "AA==" }] },
