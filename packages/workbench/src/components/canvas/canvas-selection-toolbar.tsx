@@ -1,8 +1,11 @@
+import { useMemo } from "react";
 import { Puzzle, SplitSquareHorizontal } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@infinite-canvas/plugin-sdk/ui/tooltip";
 import type { PluginMenuItem } from "@infinite-canvas/plugin-sdk";
 
 import { nodeBounds } from "@infinite-canvas/shared/canvas/ops/groups";
+import { canvasThemes } from "@workbench/lib/canvas-theme";
+import { useThemeStore } from "@workbench/stores/use-theme-store";
 import { usePluginMenu } from "@workbench/hooks/use-plugin-menu";
 import type { CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
 import type { ViewportTransform } from "@workbench/types/canvas";
@@ -10,17 +13,13 @@ import type { ViewportTransform } from "@workbench/types/canvas";
 const SELECTION_PAD = 14;
 
 export function CanvasSelectionToolbar({ nodes, viewport, showToolbar, onCompare }: { onCompare: () => void; nodes: CanvasNodeData[]; viewport: ViewportTransform; showToolbar: boolean }) {
-    const { items, theme, execute, renderItemContent } = usePluginMenu({ location: "canvas.selectionToolbar", nodeIds: nodes.map((node) => node.id) }, []);
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const bounds = useMemo(() => nodeBounds(nodes), [nodes]);
     if (nodes.length < 2) return null;
-
-    const bounds = nodeBounds(nodes);
     const left = viewport.x + bounds.left * viewport.k - SELECTION_PAD;
     const top = viewport.y + bounds.top * viewport.k - SELECTION_PAD;
     const width = (bounds.right - bounds.left) * viewport.k + SELECTION_PAD * 2;
     const height = (bounds.bottom - bounds.top) * viewport.k + SELECTION_PAD * 2;
-    const compare = ["image","video"].some(kind => nodes.filter(n => n.type===kind && (n.metadata?.content || n.metadata?.storageKey)).length>=2);
-    const showActions = showToolbar && (items.length > 0 || compare);
-
     return (
         <>
             <svg className="pointer-events-none absolute z-[65] overflow-visible" style={{ left, top, width, height }}>
@@ -39,22 +38,30 @@ export function CanvasSelectionToolbar({ nodes, viewport, showToolbar, onCompare
                     strokeLinecap="round"
                 />
             </svg>
-            {showActions ? (
-                <div
-                    className="absolute z-[70] flex h-12 -translate-x-1/2 -translate-y-full items-center overflow-visible rounded-[18px] border text-[15px] shadow-[0_8px_28px_rgba(15,23,42,.12)]"
-                    style={{ left: left + width / 2, top: top - 8, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
-                    onMouseDown={(event) => event.stopPropagation()}
-                    onPointerDown={(event) => event.stopPropagation()}
-                >
-                    <TooltipProvider delayDuration={200} skipDelayDuration={0}>
-                    {compare && <SelectionAction item={{type:"action",id:"builtin:compare",icon:<SplitSquareHorizontal/>,title:"对比",run:onCompare}} onClick={onCompare}/>}
-                    {items.map((item) => item.type === "separator"
-                        ? <div key={item.id} role="separator" className="mx-1 h-5 border-l" style={{ borderColor: theme.toolbar.border }} />
-                        : item.type === "content" ? <div key={item.id} className="inline-flex min-w-0 items-center" data-canvas-content={item.id}>{renderItemContent(item)}</div>
-                        : <SelectionAction key={item.id} item={item} onClick={() => execute(item)} />)}</TooltipProvider>
-                </div>
-            ) : null}
+            {showToolbar ? <SelectionActions nodes={nodes} left={left + width / 2} top={top - 8} onCompare={onCompare} /> : null}
         </>
+    );
+}
+
+// Selection bounds still follow the drag. Build plugin actions only when the menu is visible.
+function SelectionActions({ nodes, left, top, onCompare }: { nodes: CanvasNodeData[]; left: number; top: number; onCompare: () => void }) {
+    const { items, theme, execute, renderItemContent } = usePluginMenu({ location: "canvas.selectionToolbar", nodeIds: nodes.map((node) => node.id) }, []);
+    const compare = ["image","video"].some(kind => nodes.filter(n => n.type===kind && (n.metadata?.content || n.metadata?.storageKey)).length>=2);
+    if (!items.length && !compare) return null;
+    return (
+        <div
+            className="absolute z-[70] flex h-12 -translate-x-1/2 -translate-y-full items-center overflow-visible rounded-[18px] border text-[15px] shadow-[0_8px_28px_rgba(15,23,42,.12)]"
+            style={{ left, top, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
+            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+        >
+            <TooltipProvider delayDuration={200} skipDelayDuration={0}>
+            {compare && <SelectionAction item={{type:"action",id:"builtin:compare",icon:<SplitSquareHorizontal/>,title:"对比",run:onCompare}} onClick={onCompare}/>}
+            {items.map((item) => item.type === "separator"
+                ? <div key={item.id} role="separator" className="mx-1 h-5 border-l" style={{ borderColor: theme.toolbar.border }} />
+                : item.type === "content" ? <div key={item.id} className="inline-flex min-w-0 items-center" data-canvas-content={item.id}>{renderItemContent(item)}</div>
+                : <SelectionAction key={item.id} item={item} onClick={() => execute(item)} />)}</TooltipProvider>
+        </div>
     );
 }
 

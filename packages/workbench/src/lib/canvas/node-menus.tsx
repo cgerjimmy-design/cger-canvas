@@ -25,7 +25,7 @@ import { PluginError } from "@infinite-canvas/shared/plugins";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { builtinPlugin } from "@workbench/lib/plugins/registry";
 import { alignCanvasNodes, autoArrangeCanvasNodes, distributeCanvasNodes, resolveMovableUnits, type AlignMode, type DistributeAxis } from "./canvas-layout";
-import { buildLinkSortedMediaOps, buildReorderNodeReferencesOps, resolveMediaLinkingPlan } from "./media-sort-link";
+import { buildLinkSortedMediaOps, buildReorderNodeReferencesOps, classifyMediaLinking, resolveMediaLinkingPlan } from "./media-sort-link";
 import type { CanvasSession } from "./canvas-session";
 
 export function registerCanvasNodeMenus(session: CanvasSession) {
@@ -48,7 +48,7 @@ export function registerCanvasNodeMenus(session: CanvasSession) {
                 const actions: PluginMenuItem[] = [];
 
                 // 智能素材按命名自然排序一键连线 & 引用重排动作
-                const linkingPlan = resolveMediaLinkingPlan(snapshot.nodes, snapshot.connections, selected);
+                const linkingPlan = classifyMediaLinking(snapshot.nodes, snapshot.connections, selected);
                 const mediaLinkActions: PluginMenuItem[] = [];
 
                 if (linkingPlan.mode === "link-existing") {

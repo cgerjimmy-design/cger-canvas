@@ -1,7 +1,8 @@
+import { readerFor } from "./canvas-read-index";
 import type { MediaTransfer } from "./personal-transfer";
 import localforage from "localforage";
 import { nanoid } from "nanoid";
-import { catalog } from "@infinite-canvas/shared/canvas/tools/personal";
+import { catalog, type BatchRead } from "@infinite-canvas/shared/canvas/tools/personal";
 import { compactCanvasState, nextCanvasX, readCanvasNodes, summarizeCanvasChanges } from "@infinite-canvas/shared/canvas/tools/tools";
 import type { CanvasAgentOp } from "@infinite-canvas/shared/canvas/tools/types";
 import { useAgentStore } from "@workbench/stores/use-agent-store";
@@ -19,7 +20,7 @@ import { handleRun, models, checkGraph } from "./personal-runs";
 type Args = Record<string, any>; // Validated at both ends against personal.ts.
 const transferring = new Set<string>();
 type Receipt = { status: string; projectId?: string; viewVersion?: string; commandId: string; [key: string]: unknown };
-type RecordEntry = { hash: string; receipt: Receipt; ops?: CanvasAgentOp[] };
+type RecordEntry = { hash: string; receipt: Receipt; ops?: CanvasAgentOp[]; attempt?: string };
 const journal = localforage.createInstance({ name: "cger-personal-mcp", storeName: "commands", driver: localforage.INDEXEDDB });
 const epochs = new WeakMap<CanvasSession, string>();
 const active = () => useAgentStore.getState().canvasContext?.session;
@@ -41,20 +42,37 @@ function snapshot(s: CanvasSession): CanvasAgentSnapshot {
 }
 async function navigate(id: string | null, guard: () => void) {
     if (id !== null && !projects().some((p) => p.id === id)) throw Error("PROJECT_NOT_FOUND");
-    await active()?.flush();
+    const previous = active();
+    if (previous?.hasActivePreview()) throw Error("CANVAS_BUSY");
+    await previous?.flush();
     guard();
+    if (active() !== previous) throw Error("STALE_VIEW");
+    if (previous?.hasActivePreview()) throw Error("CANVAS_BUSY");
     location.hash = id ? "/canvas/" + encodeURIComponent(id) : "/canvas";
-    for (let i = 0; i < 120; i++) {
-        const s = active();
-        if (!id && !s) return { projectId: null };
-        if (s && s.projectId === id && !s.signal.aborted) return { projectId: id, viewVersion: version(s) };
-        await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    throw Error("PROJECT_SWITCH_UNCONFIRMED");
+    // React publishes the live session through the agent store. Subscribe before
+    // checking it so switching projects costs no extra 50 ms polling interval.
+    return new Promise<{ projectId: string | null; viewVersion?: string }>((resolve, reject) => {
+        const timeout = setTimeout(() => {
+            unsubscribe();
+            reject(Error("PROJECT_SWITCH_UNCONFIRMED"));
+        }, 6000);
+        const check = () => {
+            const s = active();
+            if (id === null ? !!s : !s || s.projectId !== id || s.signal.aborted) return;
+            clearTimeout(timeout);
+            unsubscribe();
+            try {
+                guard();
+                resolve(s ? { projectId: s.projectId, viewVersion: version(s) } : { projectId: null });
+            } catch (err) { reject(err); }
+        };
+        const unsubscribe = useAgentStore.subscribe(check);
+        check();
+    });
 }
 function page<T>(items: T[], a: Args) {
     const start = a.offset ?? 0;
-    const matches = items.filter((i) => !a.keyword || JSON.stringify(i).toLowerCase().includes(a.keyword.toLowerCase()));
+    const matches = a.keyword ? items.filter(i => JSON.stringify(i).toLowerCase().includes(a.keyword.toLowerCase())) : items;
     return { total: matches.length, items: matches.slice(start, start + (a.limit ?? 100)) };
 }
 async function fingerprint(value: unknown) {
@@ -164,8 +182,30 @@ function edits(name: string, a: Args, b: CanvasAgentSnapshot): CanvasAgentOp[] {
 }
 function normalize(ops: CanvasAgentOp[], b: CanvasAgentSnapshot) {
     if (ops.length > 200) throw Error("TOO_MANY_ACTIONS");
-    const types = new Map(b.nodes.map((n) => [n.id, n.type]));
-    const links = new Map(b.connections.map((c) => [c.id, [c.fromNodeId, c.toNodeId]]));
+    // 只有写入正文时需要追踪节点类型，只有增删连线时需要追踪边。
+    const types = ops.some(op => op.type === "update_node" && op.patch?.metadata?.content !== undefined)
+        ? new Map(b.nodes.map(n => [n.id, n.type]))
+        : new Map<string, CanvasAgentSnapshot["nodes"][number]["type"]>();
+    // Keep both views in step as the batch deletes and reconnects edges.
+    // No concatenated string keys: node identifiers may contain separators.
+    const links = new Map<string, [string, string]>();
+    const destinations = new Map<string, Set<string>>();
+    function unlink(id: string) {
+        const pair = links.get(id);
+        if (!pair) return false;
+        destinations.get(pair[0])?.delete(pair[1]);
+        return links.delete(id);
+    }
+    function connect(id: string, from: string, to: string) {
+        if (links.has(id)) unlink(id);
+        links.set(id, [from, to]);
+        let targets = destinations.get(from);
+        if (!targets) destinations.set(from, targets = new Set());
+        targets.add(to);
+    }
+    if (ops.some(op => op.type === "connect_nodes" || op.type === "delete_connections")) {
+        for (const edge of b.connections) connect(edge.id, edge.fromNodeId, edge.toNodeId);
+    }
     for (const op of ops) {
         if (op.type === "add_node" || op.type === "connect_nodes" || op.type === "group_nodes") op.id ??= nanoid();
         if (op.type === "add_node") types.set(op.id!, op.nodeType!);
@@ -175,16 +215,17 @@ function normalize(ops: CanvasAgentOp[], b: CanvasAgentSnapshot) {
             if (m?.prompt !== undefined) m.composerContent = m.prompt;
         }
         if (op.type === "delete_node") {
-            for (const id of op.ids ?? []) {
-                types.delete(id);
-                for (const [key, pair] of links) if (pair.includes(id)) links.delete(key);
+            const removed = new Set(op.ids ?? (op.id ? [op.id] : []));
+            for (const id of removed) types.delete(id);
+            for (const [key, [from, to]] of links) {
+                if (removed.has(from) || removed.has(to)) unlink(key);
             }
         }
-        if (op.type === "delete_connections") for (const id of op.ids ?? []) if (!links.delete(id)) throw Error("EDGE_NOT_FOUND");
+        if (op.type === "delete_connections") for (const id of op.ids ?? []) if (!unlink(id)) throw Error("EDGE_NOT_FOUND");
         if (op.type === "connect_nodes") {
-            if (op.fromNodeId === op.toNodeId || [...links.values()].some(([f, t]) => f === op.fromNodeId && t === op.toNodeId))
+            if (op.fromNodeId === op.toNodeId || destinations.get(op.fromNodeId)?.has(op.toNodeId))
                 throw Error("INVALID_CONNECTION");
-            links.set(op.id!, [op.fromNodeId, op.toNodeId]);
+            connect(op.id!, op.fromNodeId, op.toNodeId);
         }
     }
     return ops;
@@ -234,6 +275,8 @@ export async function dispatch(name: string, a: Args, transfer: MediaTransfer, g
                 toolCount: Object.keys(catalog).length,
                 transport: "stdio",
                 requiresGenerationConfirmation: true,
+                batchReadLimit: 12,
+                supportsEditDraft: true,
             },
         };
     if (name === "canvas_project_list")
@@ -264,15 +307,46 @@ export async function dispatch(name: string, a: Args, transfer: MediaTransfer, g
         await journal.setItem(id, { hash, receipt, ...(ops ? { ops } : {}) });
         return { result: receipt };
     };
-    const begin = async () => {
-        await remember("unknown", { projectId: a.projectId });
-        guard();
+    // Only roll back our own provisional marker, and only before any side effect.
+    // After starting a change, an unknown receipt must continue to block a replay.
+    const begin = async (check: () => void, transferInfo?: { bytes?: number }) => {
+        const status = transferInfo ? "transferring" : "unknown";
+        const receipt = { commandId: id, status, projectId: a.projectId, ...transferInfo };
+        const attempt = nanoid();
+        await journal.setItem(id, { hash, receipt, attempt });
+        try {
+            check();
+        } catch (error) {
+            if (error instanceof Error && (error.message === "CANVAS_BUSY" || error.message === "STALE_VIEW")) {
+                const pending = await journal.getItem<RecordEntry>(id);
+                if (pending?.attempt === attempt) {
+                    if (prev) await journal.setItem(id, prev);
+                    else await journal.removeItem(id);
+                }
+            }
+            throw error;
+        }
+        return { result: receipt };
     };
     if (name === "canvas_project_create") {
-        await begin();
+        const canCreate = () => {
+            guard();
+            if (s !== active() || s?.signal.aborted) throw Error("STALE_VIEW");
+            if (s?.hasActivePreview()) throw Error("CANVAS_BUSY");
+        };
+        canCreate();
+        await begin(canCreate);
         const projectId = await createProject(a.title);
-        await remember("created", { projectId });
-        return remember("applied", await navigate(projectId, guard));
+        const created = await remember("created", { projectId });
+        // Creation is durable. If the user started editing or switched projects,
+        // leave the new canvas in the library without stealing focus.
+        try {
+            canCreate();
+            return remember("applied", await navigate(projectId, guard));
+        } catch (error) {
+            if (error instanceof Error && (error.message === "CANVAS_BUSY" || error.message === "STALE_VIEW")) return created;
+            throw error;
+        }
     }
     if (!s || s.signal.aborted || s !== active() || (a.projectId && s.projectId !== a.projectId)) throw Error("PROJECT_CONTEXT_REQUIRED");
     const v = version(s);
@@ -287,6 +361,7 @@ export async function dispatch(name: string, a: Args, transfer: MediaTransfer, g
             (apply && prev?.receipt.viewVersion !== v)
         )
             throw Error("STALE_VIEW");
+        if (s.hasActivePreview()) throw Error("CANVAS_BUSY");
     }
     if (!a.runRequestId) current();
     const b = snapshot(s),
@@ -294,17 +369,54 @@ export async function dispatch(name: string, a: Args, transfer: MediaTransfer, g
     const finish = (details: object) => remember("applied", { ...details, projectId: s.projectId, viewVersion: version(s) });
     const result = (details: object) => ({ result: { ...details, projectId: s.projectId, viewVersion: v } });
     if (!a.runRequestId && a.groupId && !b.nodes.some((n) => n.id === a.groupId && n.type === "group")) throw Error("GROUP_NOT_FOUND");
+    // Keep the same compact, whitelisted data as each existing read. No recursive
+    // dispatch, network, storage, or interleaved mutation during a read batch.
+    const readView = (kind: BatchRead["kind"], filter: Args) => {
+        const index = readerFor(s, b);
+        if (filter.groupId && !(index ? index.pick(new Set([filter.groupId])) : b.nodes).some(n => n.id === filter.groupId && n.type === "group"))
+            throw Error("GROUP_NOT_FOUND");
+        switch (kind) {
+            case "query":
+                return { ...compactCanvasState(b, filter, index), canUndo: s.getSnapshot().canUndo, canRedo: s.getSnapshot().canRedo };
+            case "nodes":
+                return readCanvasNodes(b, filter.ids, index);
+            case "edges":
+                return page(!filter.nodeId ? b.connections : index ? index.edges(new Set([filter.nodeId]))
+                    : b.connections.filter(c => c.fromNodeId === filter.nodeId || c.toNodeId === filter.nodeId), filter);
+            case "group":
+                return readCanvasNodes(b, [filter.groupId, ...(index ? index.group(filter.groupId)
+                    : b.nodes.filter(n => n.metadata?.groupId === filter.groupId)).map(n => n.id)], index);
+            default: throw Error("UNKNOWN_READ");
+        }
+    };
     switch (name) {
+        case "canvas_propose_edits": {
+            const { storeDraft } = await import("@workbench/components/canvas/shots/production-edits");
+            current();
+            const draft = await storeDraft(s, a.changes, id, "AI", current);
+            return remember("draft", { projectId: s.projectId, viewVersion: v, count: draft.changes.length,
+                review: "分镜表 → 制作工作单 → AI 批改。须由用户核对应用，未改画布，未生成。" });
+        }
+        case "canvas_read_batch": {
+            const results = [];
+            let bytes = 0;
+            for (const read of a.reads as BatchRead[]) {
+                const item = result(readView(read.kind, read)).result;
+                bytes += new TextEncoder().encode(JSON.stringify(item)).byteLength;
+                if (bytes > 4 * 1024 * 1024) throw Error("BATCH_RESULT_TOO_LARGE");
+                results.push(item);
+            }
+            return result({ results });
+        }
         case "canvas_project_unuse":
             return { result: await navigate(null, guard) };
         case "canvas_project_update":
-            await begin();
-            current();
+            await begin(current);
             await renameProject(s.projectId, a.title);
             return finish({ title: a.title });
         case "canvas_query":
         case "canvas_node_list":
-            return result({ ...compactCanvasState(b, a), canUndo: s.getSnapshot().canUndo, canRedo: s.getSnapshot().canRedo });
+            return result(readView("query", a));
         case "canvas_group_list":
             return result(
                 page(
@@ -316,14 +428,9 @@ export async function dispatch(name: string, a: Args, transfer: MediaTransfer, g
                 ),
             );
         case "canvas_group_get":
-            return result(readCanvasNodes(b, [a.groupId, ...b.nodes.filter((n) => n.metadata?.groupId === a.groupId).map((n) => n.id)]));
+            return result(readView("group", a));
         case "canvas_edge_list":
-            return result(
-                page(
-                    b.connections.filter((c) => !a.nodeId || [c.fromNodeId, c.toNodeId].includes(a.nodeId)),
-                    a,
-                ),
-            );
+            return result(readView("edges", a));
         case "canvas_edge_get":
             return result({ edge: b.connections.find((c) => c.id === a.id) ?? null });
         case "canvas_script_content_get":
@@ -333,6 +440,7 @@ export async function dispatch(name: string, a: Args, transfer: MediaTransfer, g
                     .map((n) => ({ id: n.id, title: n.title, content: n.metadata?.content })),
             });
         case "canvas_node_get":
+            return result(readView("nodes", a));
         case "canvas_results":
         case "canvas_node_outputs":
             return result(
@@ -345,8 +453,7 @@ export async function dispatch(name: string, a: Args, transfer: MediaTransfer, g
             return mediaRead(name, a, b, transfer);
         case "canvas_media_upload":
         case "canvas_media_download": {
-            const start = await remember("transferring", { projectId: b.projectId, bytes: transfer.info?.bytes });
-            current();
+            const start = await begin(current, { bytes: transfer.info?.bytes });
             transferring.add(id);
             let committing = false;
             const check = () => {
@@ -363,6 +470,7 @@ export async function dispatch(name: string, a: Args, transfer: MediaTransfer, g
                 check();
                 const op = await mediaOp(a, blob, b);
                 check();
+                if (s.hasActivePreview()) throw Error("CANVAS_BUSY");
                 const before = snapshot(s);
                 const prepared = prepareCanvasAgentOps(before, [op]);
                 const changes = summarizeCanvasChanges(before, prepared.snapshot, [op]);
@@ -386,8 +494,7 @@ export async function dispatch(name: string, a: Args, transfer: MediaTransfer, g
             return start;
         }
         case "canvas_insert_media":
-            await begin();
-            current();
+            await begin(current);
             return finish((await runSiteTool(name, a, site)) as object);
         case "canvas_list_references":
             return result({ items: await runSiteTool(name, a, site) });
@@ -398,8 +505,7 @@ export async function dispatch(name: string, a: Args, transfer: MediaTransfer, g
             return result(checkGraph(b));
         case "canvas_undo":
         case "canvas_redo":
-            await begin();
-            current();
+            await begin(current);
             if (name === "canvas_undo" ? s.getSnapshot().canUndo : s.getSnapshot().canRedo) {
                 if (name === "canvas_undo") s.undo({ kind: "agent" });
                 else s.redo({ kind: "agent" });
@@ -422,8 +528,7 @@ export async function dispatch(name: string, a: Args, transfer: MediaTransfer, g
     ) {
         return remember("preview", { ...changes, viewVersion: v }, ops);
     }
-    await begin();
-    current();
+    await begin(current);
     s.transact(prepared.documentOps, {
         source: { kind: "agent" },
         selection: { nodeIds: prepared.snapshot.selectedNodeIds, connectionId: null },

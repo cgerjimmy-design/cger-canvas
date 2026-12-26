@@ -25,7 +25,54 @@ const useLink = create<{ connected: boolean; readonly: boolean; message: string;
     }),
 );
 const note = (message: string) => useLink.setState({ message });
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+// File changes only wake the serial reader. They never dispatch operations directly.
+type FolderObserver = { observe: (folder: Folder) => Promise<void>; disconnect: () => void };
+function inboxSignal(dir?: Folder) {
+    let observer: FolderObserver | undefined;
+    let waiting: (() => void) | undefined;
+    let dirty = false;
+    let interval = 450;
+    const notify = () => {
+        dirty = true;
+        waiting?.();
+    };
+    if (dir) window.addEventListener("focus", notify);
+    const Observer = (window as unknown as { FileSystemObserver?: new (fn: () => void) => FolderObserver }).FileSystemObserver;
+    if (dir && Observer) {
+        try {
+            observer = new Observer(notify);
+            void observer.observe(dir).then(notify, () => observer?.disconnect());
+        } catch {
+            observer?.disconnect();
+        }
+    }
+    return {
+        active() { interval = 8; },
+        wait() {
+            if (dirty) {
+                dirty = false;
+                return;
+            }
+            const ms = dir ? interval : 260;
+            interval = Math.min(450, interval * 2);
+            return new Promise<void>((resolve) => {
+                const timer = setTimeout(done, ms);
+                function done() {
+                    clearTimeout(timer);
+                    waiting = undefined;
+                    dirty = false;
+                    resolve();
+                }
+                waiting = done;
+            });
+        },
+        close() {
+            if (dir) window.removeEventListener("focus", notify);
+            observer?.disconnect();
+            waiting?.();
+        },
+    };
+}
 let current = "";
 let folder: Folder | undefined;
 const valid = /^[qr]-[a-f0-9-]{36}\.json$/;
@@ -36,7 +83,7 @@ async function write(dir: Folder, name: string, data: string) {
     await output.close();
 }
 async function poll(dir: Folder | undefined, instance: string) {
-    if (native) return native.postMessage({ op: "poll", instance }) as Promise<{ id: string; text: string } | false>;
+    if (native) return native.postMessage({ op: "poll", instance, wait: true }) as Promise<{ id: string; text: string } | { idle: true } | false>;
     if (!dir) throw Error();
     const ready = JSON.parse(await (await (await dir.getFileHandle("ready.json")).getFile()).text());
     if (ready.instance !== instance) throw Error();
@@ -59,12 +106,23 @@ async function poll(dir: Folder | undefined, instance: string) {
     return false;
 }
 async function serve(instance: string, dir?: Folder) {
+    const signal = inboxSignal(dir);
+    try {
+        await processInbox(instance, dir, signal);
+    } finally {
+        signal.close();
+    }
+}
+async function processInbox(instance: string, dir: Folder | undefined, signal: ReturnType<typeof inboxSignal>) {
     while (current === instance) {
         const item = await poll(dir, instance);
-        if (!item || current !== instance) {
-            await pause(native ? 260 : 450);
+        if (current !== instance) return;
+        if (!item) {
+            await signal.wait();
             continue;
         }
+        if ("idle" in item) continue; // Native long poll already waited.
+        signal.active();
         let request;
         try {
             request = JSON.parse(item.text);

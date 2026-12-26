@@ -24,7 +24,6 @@ export function TextContent({ ctx }: CanvasNodeContentProps) {
     const fontSize = node.metadata?.fontSize || 14;
     const textStyle: CSSProperties = { fontSize, lineHeight: `${Math.round(fontSize * 1.65)}px`, color: theme.node.text, boxSizing: "border-box" };
     const padding = texts.length > 1 ? "px-4 pb-4 pt-14" : "p-4";
-    const references = buildNodeMentionReferences(node, ctx.getNodes(), ctx.getConnections(), ctx.scope);
 
     useEffect(() => {
         if (!editing) return;
@@ -63,7 +62,7 @@ export function TextContent({ ctx }: CanvasNodeContentProps) {
                 ref={textarea}
                 data-canvas-no-zoom
                 className={`thin-scrollbar m-0 block h-full w-full resize-none appearance-none overflow-y-auto whitespace-pre-wrap break-words border-none bg-transparent font-mono outline-none select-text ${padding}`}
-                style={textStyle} value={content} references={references} highlightLabels={false} onChange={update}
+                style={textStyle} value={content} references={buildNodeMentionReferences(node, ctx.getNodes(), ctx.getConnections(), ctx.scope)} highlightLabels={false} onChange={update}
                 onBlur={() => setEditing(false)} onKeyDown={(event) => { if (!isImeComposing(event) && event.key === "Escape") setEditing(false); }}
                 onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()}
             /> : content ? <>

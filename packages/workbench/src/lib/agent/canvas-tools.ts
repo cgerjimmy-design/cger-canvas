@@ -1,4 +1,6 @@
+import { readerFor } from "./canvas-read-index";
 import { nanoid } from "nanoid";
+import { proposalSchema } from "@infinite-canvas/shared/canvas/tools/personal";
 import { tool, zodSchema, type ToolSet } from "ai";
 import { useAgentStore } from "@workbench/stores/use-agent-store";
 import { buildCanvasToolRequest } from "@infinite-canvas/shared/canvas/tools/operations";
@@ -16,8 +18,8 @@ export async function executeCanvasTool(name: ToolName, input: unknown, projectI
     if (context?.snapshot.projectId !== projectId) throw new Error("CANVAS_CHANGED");
     const args = parseToolInput(name, input) as Record<string, unknown>;
     const { snapshot } = context;
-    if (name === "canvas_get_state") return compactCanvasState(snapshot, args);
-    if (name === "canvas_get_nodes") return readCanvasNodes(snapshot, (args as { ids: string[] }).ids);
+    if (name === "canvas_get_state") return compactCanvasState(snapshot, args, readerFor(context.session ?? context, snapshot));
+    if (name === "canvas_get_nodes") return readCanvasNodes(snapshot, (args as { ids: string[] }).ids, readerFor(context.session ?? context, snapshot));
     if (isSiteTool(name)) return runSiteTool(name, args, { canvasSnapshot: snapshot, signal });
     const request = buildCanvasToolRequest(name, args, snapshot, nanoid);
     const ops = request.input.ops as CanvasAgentOp[];
@@ -49,7 +51,27 @@ export async function createCanvasTools(projectId: string, signal?: AbortSignal)
         },
     })]));
     const plugins = await discoverAgentTools(pluginProjectBinding?.projectId === projectId ? projectId : undefined, signal);
-    return { ...builtins, ...Object.fromEntries(plugins.map(({ descriptor, inputSchema, execute }) => [descriptor.name, tool({
+    const propose = tool({
+        description: "用户要求批量改镜头时优先使用。逐项传 id、field、before 原文、after 新文，仅生成待审草稿。用户在分镜表的制作工作单里确认后才修改。禁止用生成工具替代。",
+        inputSchema: zodSchema(proposalSchema),
+        execute: async ({ changes }, { abortSignal }) => {
+            try {
+                const session = useAgentStore.getState().canvasContext?.session;
+                if (!session || session.projectId !== projectId) throw Error("CANVAS_CHANGED");
+                const revision = session.getSnapshot().revision;
+                const { storeDraft } = await import("@workbench/components/canvas/shots/production-edits");
+                const guard = () => {
+                    abortSignal?.throwIfAborted();
+                    signal?.throwIfAborted();
+                    if (useAgentStore.getState().canvasContext?.session !== session || session.getSnapshot().revision !== revision)
+                        throw Error("CANVAS_CHANGED");
+                };
+                const draft = await storeDraft(session, changes, nanoid(), "AI", guard);
+                return { ok: true, result: { status: "draft", count: draft.changes.length, review: "分镜表 → 制作工作单 → AI 批改" } };
+            } catch (error) { return { ok: false, error: canvasToolError(error) }; }
+        },
+    });
+    return { ...builtins, canvas_propose_edits: propose, ...Object.fromEntries(plugins.map(({ descriptor, inputSchema, execute }) => [descriptor.name, tool({
         description: descriptor.description, inputSchema: zodSchema(inputSchema),
         execute: async (input, { abortSignal }) => {
             try { return { ok: true, result: await execute(input, abortSignal) }; }

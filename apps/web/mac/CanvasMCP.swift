@@ -76,12 +76,53 @@ private final class MCPFile {
     private func write(_ text:String,_ name:String) throws {
         try Data(text.utf8).write(to:url(name),options:.atomic)
     }
+    private var monitor: DispatchSourceFileSystemObject?
+    private var pending: (() -> Void)?
+
+    private func wake() {
+        let callback = pending
+        pending = nil
+        callback?()
+    }
+    private func startMonitor() {
+        let fd = Darwin.open(box.path, O_EVTONLY | O_CLOEXEC | O_NOFOLLOW)
+        guard fd >= 0 else {return}
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor:fd, eventMask:[.write,.rename,.delete,.revoke], queue:.main)
+        source.setEventHandler { [weak self] in self?.wake() }
+        source.setCancelHandler { Darwin.close(fd) }
+        monitor = source
+        source.resume()
+    }
+    private func stopMonitor() {
+        monitor?.cancel()
+        monitor = nil
+        nonce = ""
+        wake()
+    }
+    private func takeRequest(_ instance: String) throws -> [String:String]? {
+        guard !instance.isEmpty, instance == nonce,
+              let identity = try JSONSerialization.jsonObject(with:Data(contentsOf:url("ready.json"))) as? [String:Any],
+              identity["instance"] as? String == instance else {throw CocoaError(.fileReadNoPermission)}
+        let files = try fm.contentsOfDirectory(atPath:box.path)
+        for name in files where name.range(of:"^[qr]-[a-f0-9-]{36}\\.json$",options:.regularExpression) != nil {
+            let file = url(name)
+            guard let attrs = try? fm.attributesOfItem(atPath:file.path),attrs[.type] as? FileAttributeType == .typeRegular,
+                  (attrs[.referenceCount] as? NSNumber)?.intValue == 1,
+                  let size = attrs[.size] as? NSNumber, size.intValue <= 50*1024*1024 else {continue}
+            if let date = attrs[.modificationDate] as? Date, date.timeIntervalSinceNow < -120 {try? fm.removeItem(at:file);continue}
+            if name.hasPrefix("q-"), let data = try? String(contentsOf:file,encoding:.utf8) {
+                try fm.removeItem(at:file)
+                return ["id":String(name.dropFirst(2).dropLast(5)),"text":data]
+            }
+        }
+        return nil
+    }
     func disconnect() {
         if !nonce.isEmpty, let text = try? String(contentsOf:url("ready.json"),encoding:.utf8), text.contains(nonce) {
             try? fm.removeItem(at:url("ready.json"))
         }
         streams.removeAll()
-        nonce = ""
+        stopMonitor()
     }
     private func install(_ client:String, _ name:String, _ reply:@escaping(Any?,String?)->Void) {
         #if VERIFY
@@ -132,7 +173,9 @@ private final class MCPFile {
                     try fm.createDirectory(at:url(name),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
                 }
                 streams.removeAll()
+                stopMonitor()
                 nonce = instance
+                startMonitor()
                 try write("{\"instance\":\"" + nonce + "\"}","ready.json")
                 return reply(true,nil)
             }
@@ -165,20 +208,30 @@ private final class MCPFile {
                 }catch{streams.removeValue(forKey:id);return reply(nil,"TRANSFER_FAILED")}
             }
             if op == "poll" {
-                guard let data = try? String(contentsOf:url("ready.json"),encoding:.utf8),data.contains(nonce) else {return reply(nil,"已有其他窗口连接")}
-                let files = try fm.contentsOfDirectory(atPath:box.path)
-                for name in files where name.range(of:"^[qr]-[a-f0-9-]{36}\\.json$",options:.regularExpression) != nil {
-                    let file = url(name)
-                    guard let attrs = try? fm.attributesOfItem(atPath:file.path),attrs[.type] as? FileAttributeType == .typeRegular,
-                          (attrs[.referenceCount] as? NSNumber)?.intValue == 1,
-                          let size = attrs[.size] as? NSNumber, size.intValue <= 50*1024*1024 else {continue}
-                    if let date = attrs[.modificationDate] as? Date, date.timeIntervalSinceNow < -120 {try? fm.removeItem(at:file);continue}
-                    if name.hasPrefix("q-"), let data = try? String(contentsOf:file,encoding:.utf8) {
-                        try fm.removeItem(at:file)
-                        return reply(["id":String(name.dropFirst(2).dropLast(5)),"text":data],nil)
+                let instance = nonce
+                // WebKit can defer message replies and IndexedDB completions when
+                // the window is occluded. Wake only for a validated mailbox request.
+                // The isolated script sees no request data and never changes the page.
+                let deliver: ([String:String]) -> Void = { [weak view = message.webView] item in
+                    if let view, let window = view.window, !window.occlusionState.contains(.visible) {
+                        view.evaluateJavaScript("void 0", in: nil, in: .defaultClient, completionHandler: nil)
                     }
+                    reply(item, nil)
                 }
-                return reply(false,nil)
+                if let item = try takeRequest(instance) {return deliver(item)}
+                guard body["wait"] as? Bool == true, monitor != nil, pending == nil else {return reply(false,nil)}
+                // The monitor is armed before the scan. Both callbacks run on the main queue.
+                let timer = DispatchWorkItem { [weak self] in self?.wake() }
+                pending = { [weak self] in
+                    timer.cancel()
+                    guard let self, self.nonce == instance else {return reply(nil,"连接已失效")}
+                    do {
+                        if let item = try self.takeRequest(instance) {return deliver(item)}
+                        reply(["idle":true],nil)
+                    } catch {reply(nil,"无法访问 MCP 文件夹")}
+                }
+                DispatchQueue.main.asyncAfter(deadline:.now() + .milliseconds(260),execute:timer)
+                return
             }
             if op == "result", let id = body["id"] as? String,id.range(of:pattern,options:.regularExpression) != nil,
                let text = body["text"] as? String, text.utf8.count <= 50*1024*1024 {

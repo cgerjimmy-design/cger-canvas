@@ -14,13 +14,25 @@ export function directory(path: string) {
     }
     return path;
 }
+// The command file belongs to a particular live session and is removed
+// after its reply. It cannot be resumed by another instance. Keep the atomic
+// publish boundary separate from durable configuration and project writes.
+export function publishRequest(dir: string, id: string, payload: string) {
+    if (!/^[a-f0-9-]{36}$/.test(id)) throw Error("Invalid request id");
+    publish(join(dir, "q-" + id + ".json"), payload, false);
+}
+
 export function atomic(file: string, value: string) {
+    publish(file, value, true);
+}
+
+function publish(file: string, value: string, durable: boolean) {
     const temp = file + "." + randomUUID() + ".tmp";
     let fd: number | undefined;
     try {
         fd = openSync(temp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
         writeFileSync(fd, value, "utf8");
-        fsyncSync(fd);
+        if (durable) fsyncSync(fd);
         closeSync(fd);
         fd = undefined;
         renameSyncWithWin32Retry(temp, file);

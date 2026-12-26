@@ -88,6 +88,20 @@ export const nodeMetadataSchema = z.object({
     tasks: z.array(z.object({ taskId: z.string(), projectId: z.string(), nodeId: z.string(), slotId: z.string().optional(), sourceId: z.string() })).optional(),
     generationSubmittedAt: z.number().optional(),
     lastVideoCheckId: z.string().optional(),
+    versionOf: z.string().optional(),
+    productionLock: z.string().optional(),
+    productionLockMembers: z.array(z.string()).optional(),
+    productionAttempt: z.string().optional(),
+    productionRefs: z.object({
+        projectId: z.string(), nodeId: z.string(),
+        sources: z.array(z.object({ id: z.string(), kind: z.string(), title: z.string(), digest: z.string().regex(/^[0-9a-f]{64}$/) }).strict()),
+    }).strict().optional(),
+    productionResult: z.object({
+        projectId: z.string(), nodeId: z.string(), reusedFrom: z.string().optional(),
+        input: z.string().regex(/^[0-9a-f]{64}$/), output: z.string().regex(/^[0-9a-f]{64}$/),
+    }).strict().optional(),
+    productionEpisode: z.string().max(100).optional(),
+    productionAdopted: z.object({ projectId: z.string(), nodeId: z.string(), storageKey: z.string() }).strict().optional(),
     webVideoSubmissionId: z.string().min(1).optional(),
     webVideoTask: webVideoTaskSchema.optional(),
     groupId: z.string().optional(),
@@ -107,6 +121,33 @@ export const canvasNodeSchema = z.object({
 export type CanvasNodeData = z.infer<typeof canvasNodeSchema>;
 export const connectionSchema = z.object({ id: z.string(), fromNodeId: z.string(), toNodeId: z.string() });
 export type CanvasConnection = z.infer<typeof connectionSchema>;
+// Fast acceptance for JSON snapshots. An unrecognized shape always falls back
+// to the complete schema. JSON objects cannot contain getters or inherited data.
+export function isSimpleSnapshotNode(node: CanvasNodeData): boolean {
+    if (!node || Array.isArray(node) || typeof node.id !== "string" ||
+        typeof node.type !== "string" || typeof node.title !== "string" ||
+        !Number.isFinite(node.width) || node.width <= 0 ||
+        !Number.isFinite(node.height) || node.height <= 0 ||
+        !node.position || Array.isArray(node.position) ||
+        !Number.isFinite(node.position.x) || !Number.isFinite(node.position.y)) return false;
+    const metadata = node.metadata;
+    if (metadata === undefined) return true;
+    if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return false;
+    for (const key in metadata) {
+        if (key === "content" && typeof metadata.content === "string") continue;
+        if (key === "status" && typeof metadata.status === "string" && nodeStatusSchema.options.includes(metadata.status)) continue;
+        if ((key === "naturalWidth" || key === "naturalHeight") && Number.isFinite(metadata[key])) continue;
+        if (key === "mimeType" && typeof metadata.mimeType === "string") continue;
+        return false;
+    }
+    return true;
+}
+
+export function isSimpleSnapshotConnection(edge: CanvasConnection): boolean {
+    return !!edge && !Array.isArray(edge) && typeof edge.id === "string" &&
+        typeof edge.fromNodeId === "string" && typeof edge.toNodeId === "string";
+}
+
 export const canvasGraphSchema = z.object({ nodes: z.array(canvasNodeSchema), connections: z.array(connectionSchema) });
 export type CanvasGraph = z.infer<typeof canvasGraphSchema>;
 // 校验 JSON 形状，但保留插件的原始键，包括 JSON 中合法的 __proto__。

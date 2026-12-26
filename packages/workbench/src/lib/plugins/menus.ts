@@ -31,7 +31,8 @@ export function resolvePluginMenu(target: PluginMenuTarget, defaults: readonly P
     const assertTargetActive = () => {
         if (!selectionCanvas) return;
         const current = selectionCanvas.getSelectedIds();
-        if (current.length !== selectedIds!.length || selectedIds!.some((id) => !current.includes(id))) throw new PluginError("PLUGIN_INACTIVE");
+        const currentIds = new Set(current);
+        if (current.length !== selectedIds!.length || selectedIds!.some((id) => !currentIds.has(id))) throw new PluginError("PLUGIN_INACTIVE");
     };
     let items = [...defaults];
     let contentOwners = new Map<PluginMenuItem, MenuViewOwner>();

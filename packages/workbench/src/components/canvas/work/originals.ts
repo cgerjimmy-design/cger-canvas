@@ -143,6 +143,19 @@ async function restore(session: CanvasSession, link: External, manual: boolean) 
     await session.flush();
 }
 
+// A scoped manual recovery never posts a generation or silently changes a route.
+export async function recoverOriginal(session: CanvasSession, nodeId: string) {
+    const target = session.getSnapshot().nodes.find(n => n.id === nodeId);
+    const url = target?.metadata?.content;
+    if (!target || target.type !== "video" || target.metadata?.status !== "success" ||
+        target.metadata.storageKey || !url || !/^https:\/\//.test(url)) throw Error("NO_RECOVERABLE_LINK");
+    if (new URL(url).username || new URL(url).password) throw Error("INVALID_LINK");
+    await restore(session, { url, kind: "video", nodeId, model: target.metadata.model }, true);
+    session.signal.throwIfAborted();
+    if (!session.getSnapshot().nodes.find(n => n.id === nodeId)?.metadata?.storageKey) throw Error("FILE_NOT_SAVED");
+    await session.flush();
+}
+
 export function rememberText(project: string, text: string) {
     if (text) changed.dispatchEvent(new CustomEvent(project, { detail: text }));
 }

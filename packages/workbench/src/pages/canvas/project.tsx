@@ -25,6 +25,8 @@ import { CloudCopyDialog, type CloudCopy } from "@workbench/components/canvas/cl
 import { CanvasDialog } from "@workbench/components/canvas/canvas-dialog";
 import { toast } from "sonner";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
+import { positionedSnapshot } from "@infinite-canvas/plugin-sdk/readonly-snapshot";
+import { createVisibleScene } from "@workbench/components/canvas/visible-scene";
 import { ActiveConnectionPath, ConnectionPath } from "@workbench/components/canvas/canvas-connections";
 import { CanvasNodeContextMenu } from "@workbench/components/canvas/canvas-context-menu";
 import { CanvasNodeHoverToolbar, CanvasNodeInfoModal } from "@workbench/components/canvas/canvas-node-hover-toolbar";
@@ -41,7 +43,7 @@ import { CanvasChrome } from "@workbench/components/canvas/canvas-chrome";
 import { useCanvasStore, type CanvasProject } from "@workbench/stores/canvas/use-canvas-store";
 import { useCanvasSidePanelStore } from "@workbench/stores/use-canvas-side-panel-store";
 import { useCanvasProjectActions } from "@workbench/hooks/use-canvas-project-actions";
-import { CanvasSession, sanitizeViewport } from "@workbench/lib/canvas/canvas-session";
+import { CanvasSession, type DragOrigin, sanitizeViewport } from "@workbench/lib/canvas/canvas-session";
 import { isEditableEventTarget, isImeComposing, resolveHistoryShortcut } from "@workbench/lib/keyboard-event";
 import { canvasFocusSearchEvent } from "@workbench/components/canvas/side-panel/search";
 import { canvasApply, canvasUndo, canvasRedo, canvasSelect, canvasViewport, canvasFocusNode, canvasDeleteNodes, canvasGroupNodes, canvasUngroupNodes, commands, nodePreviewImage, canvasImportMedia, canvasInsertAsset, nodeOpenPanel } from "@infinite-canvas/plugin-sdk/builtin";
@@ -186,8 +188,9 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
         startX: number;
         startY: number;
         // Keyed by node id so drag frames look positions up in O(1) instead of scanning the array per node.
-        initialSelectedNodes: Map<string, { x: number; y: number }>;
+        initialSelectedNodes: Map<string, DragOrigin>;
         movedIds: Set<string>;
+        translate: boolean;
     }>({
         isDraggingNode: false,
         hasMoved: false,
@@ -195,11 +198,14 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
         startY: 0,
         initialSelectedNodes: new Map(),
         movedIds: new Set(),
+        translate: false,
     });
 
     const currentProject = useCanvasStore((state) => state.projects.find((project) => project.id === projectId));
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
+    const frame = useSyncExternalStore(session.subscribe, session.getRenderFrame);
+    const translation = "read" in frame ? frame : null;
+    const snapshot = "read" in frame ? frame.base : frame;
     const { nodes, connections } = snapshot;
     const viewport = useMemo(() => sanitizeViewport(snapshot.viewport), [snapshot.viewport]);
     const setNodes = useCallback((value: SetStateAction<CanvasNodeData[]>) => {
@@ -248,7 +254,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
     const [isNodeResizing, setIsNodeResizing] = useState(false);
     const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(null);
     const [referencePickerNodeId, setReferencePickerNodeId] = useState<string | null>(null);
-    const { recoveryDialog, stopConfirmation, setRunningNodeId, isGenerating, generationRequestsRef } = useNodeGeneration(session, { setDialogNodeId, capturePanel, setReferencePickerNodeId, setExpandedBatchNodeIds });
+    const { recoveryDialog, recoverOrderOnly, productionDialog, stopConfirmation, setRunningNodeId, isGenerating, generationRequestsRef } = useNodeGeneration(session, { setDialogNodeId, capturePanel, setReferencePickerNodeId, setExpandedBatchNodeIds });
     const imageEditors = useImageNodeEdits(session, setDialogNodeId);
     useImageNodeActions(session);
     useLayoutEffect(() => registerCanvasMediaImport(session, generationRequestsRef.current), [session, generationRequestsRef]);
@@ -362,7 +368,10 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
 
     const connectionsRef = useMemo(() => ({ get current() { return session.getSnapshot().connections; } }), [session]);
     const selectedNodeIdsRef = useMemo(() => ({ get current() { return new Set(session.getSnapshot().selection.nodeIds); } }), [session]);
-    const viewportRef = useMemo(() => ({ get current() { return sanitizeViewport(session.getSnapshot().viewport); } }), [session]);
+    const viewportRef = useMemo(() => ({ get current() {
+        const frame = session.getRenderFrame();
+        return sanitizeViewport(("read" in frame ? frame.base : frame).viewport);
+    } }), [session]);
     const connectingParamsRef = useRef(connectingParams);
     const connectionTargetNodeIdRef = useRef(connectionTargetNodeId);
     const selectionBoxRef = useRef(selectionBox);
@@ -519,41 +528,49 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
 
     const viewBounds = useMemo(() => {
         const padding = 280;
-        const rect = containerRef.current?.getBoundingClientRect();
-        const width = rect?.width || size.width;
-        const height = rect?.height || size.height;
         const left = -viewport.x / viewport.k - padding;
         const top = -viewport.y / viewport.k - padding;
-        return { left, top, right: left + width / viewport.k + padding * 2, bottom: top + height / viewport.k + padding * 2 };
-        // `nodes` keeps the container rect re-read on node changes, matching the previous behaviour when the container resizes without a size update.
-    }, [nodes, size.height, size.width, viewport.k, viewport.x, viewport.y]);
+        return { left, top, right: left + size.width / viewport.k + padding * 2, bottom: top + size.height / viewport.k + padding * 2 };
+    }, [size.height, size.width, viewport.k, viewport.x, viewport.y]);
 
-    const visibleNodes = useMemo(
-        () => nodes.filter((node) => node.position.x + node.width > viewBounds.left && node.position.x < viewBounds.right && node.position.y + node.height > viewBounds.top && node.position.y < viewBounds.bottom),
-        [nodes, viewBounds],
-    );
-
-    const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+    const nodeById = useMemo(() => {
+        const byId = new Map<string, CanvasNodeData>();
+        for (const node of nodes) byId.set(node.id, node);
+        return byId;
+    }, [nodes]);
     const bindingNode = binding && nodeById.get(binding.id);
+    const editing = (isNodeDragging && !dragRef.current.translate) || isNodeResizing;
+    const queryScene = useMemo(() => createVisibleScene(nodes, connections, nodeById, editing), [nodes, connections, nodeById, editing]);
+    const { visibleNodes, visibleConnections } = useMemo(() => {
+        if (!translation) return queryScene(viewBounds);
+        const { dx, dy, moves } = translation;
+        if (moves) return queryScene(viewBounds, { dx, dy, moves });
+        const visible = queryScene({
+            left: viewBounds.left - dx, right: viewBounds.right - dx,
+            top: viewBounds.top - dy, bottom: viewBounds.bottom - dy,
+        });
+        const shifted = new Map<string, CanvasNodeData>();
+        const move = (node: CanvasNodeData) => {
+            const cached = shifted.get(node.id);
+            if (cached) return cached;
+            const next = positionedSnapshot(node, node.position.x + dx, node.position.y + dy);
+            shifted.set(node.id, next);
+            return next;
+        };
+        return {
+            visibleNodes: visible.visibleNodes.map(move),
+            visibleConnections: visible.visibleConnections.map(({ connection, from, to }) => ({
+                connection, from: move(from), to: move(to),
+            })),
+        };
+    }, [queryScene, viewBounds, translation]);
 
-    // Connections are culled like nodes; a cubic curve stays inside its control-point hull, so endpoint bounds widened by the curvature is a safe test.
-    const visibleConnections = useMemo(
-        () =>
-            connections.flatMap((connection) => {
-                const from = nodeById.get(connection.fromNodeId);
-                const to = nodeById.get(connection.toNodeId);
-                if (!from || !to) return [];
-                const startX = from.position.x + from.width;
-                const startY = from.position.y + from.height / 2;
-                const endX = to.position.x;
-                const endY = to.position.y + to.height / 2;
-                const curvature = Math.max(Math.abs(endX - startX) * 0.5, 50);
-                const inView =
-                    Math.max(startX + curvature, endX) > viewBounds.left && Math.min(startX, endX - curvature) < viewBounds.right && Math.max(startY, endY) > viewBounds.top && Math.min(startY, endY) < viewBounds.bottom;
-                return inView ? [{ connection, from, to }] : [];
-            }),
-        [connections, nodeById, viewBounds],
-    );
+    const selectConnection = useCallback((connectionId: string, event?: ReactMouseEvent<SVGPathElement>) => {
+        setSelectedConnectionId(connectionId);
+        setSelectedNodeIds(new Set());
+        setContextMenu(event ? { type: "connection", x: event.clientX, y: event.clientY, connectionId } : null);
+    }, [setSelectedConnectionId, setSelectedNodeIds]);
+
     // The toolbar follows a single selected node selected by click, creation, marquee, or keyboard.
     // It stays hidden for multi-selection and while isNodeDragging is true.
     const singleSelectedNodeId = selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null;
@@ -563,7 +580,9 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
     const fullscreenNode = panelNode && getNodeDefinition(panelNode.type)?.panelPresentation === "fullscreen" ? panelNode : null;
     const infoNode = nodeInfo ? nodeById.get(nodeInfo.nodeId) || null : null;
     const hasMultipleSelectedNodes = selectedNodeIds.size > 1;
-    const selectedNodes = useMemo(() => nodes.filter((node) => selectedNodeIds.has(node.id)), [nodes, selectedNodeIds]);
+    const selectedNodes = useMemo(() => selectedNodeIds.size === nodes.length
+        ? nodes
+        : nodes.filter((node) => selectedNodeIds.has(node.id)), [nodes, selectedNodeIds]);
     const activeNodeId = hasMultipleSelectedNodes ? null : hoveredNodeId || (selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null);
     const relatedHighlight = useMemo(() => {
         const nodeIds = new Set<string>();
@@ -802,16 +821,16 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
         const currentNodes = nodesRef.current;
         const nextSelected = pendingSelectionRef.current ?? selectNodeByEvent(event, nodeId).nextSelected;
         pendingSelectionRef.current = null;
-        const dragIds = new Set(nextSelected);
-        currentNodes.forEach((node) => {
-            if (!nextSelected.has(node.id)) return;
-            if (node.type === CanvasNodeType.Group) {
-                currentNodes.forEach((child) => {
-                    if (child.metadata?.groupId === node.id) dragIds.add(child.id);
-                });
+        const groups = new Set<string>();
+        for (const node of currentNodes) {
+            if (node.type === CanvasNodeType.Group && nextSelected.has(node.id)) groups.add(node.id);
+        }
+        const initialSelectedNodes = new Map<string, DragOrigin>();
+        for (const node of currentNodes) {
+            if (nextSelected.has(node.id) || (node.metadata?.groupId && groups.has(node.metadata.groupId))) {
+                initialSelectedNodes.set(node.id, { ...node.position, width: node.width, height: node.height });
             }
-        });
-        const initialSelectedNodes = new Map(currentNodes.filter((node) => dragIds.has(node.id)).map((node): [string, { x: number; y: number }] => [node.id, { x: node.position.x, y: node.position.y }]));
+        }
         dragRef.current = {
             isDraggingNode: true,
             hasMoved: false,
@@ -819,6 +838,9 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
             startY: event.clientY,
             initialSelectedNodes,
             movedIds: new Set(initialSelectedNodes.keys()),
+            // Moving a group rules out a drop target. Membership is still
+            // checked against the exact final positions on release.
+            translate: groups.size > 0 || !currentNodes.some((node) => node.type === CanvasNodeType.Group),
         };
         previewRef.current = session.beginPreview();
         nodeDraggingRef.current = true;
@@ -843,24 +865,46 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
         nodeDraggingRef.current = false;
         setIsNodeDragging(false);
         setDropTargetGroupId(null);
-        if (dragRef.current.hasMoved && clientX != null && clientY != null) {
+        // Moving back to the starting point has no document change. Cancel only
+        // the gesture so a concurrent generation result and the undo stack survive.
+        if (dragRef.current.hasMoved && clientX != null && clientY != null && (dx !== 0 || dy !== 0)) {
             try {
-                previewRef.current!.update((document) => {
-                    const moved = document.nodes.map((node) => {
-                        const initial = initialPositions.get(node.id);
-                        return initial ? { ...node, position: { x: initial.x + dx, y: initial.y + dy } } : node;
-                    });
-                    const targetGroup = findGroupDropTarget(movedIds, moved);
-                    if (targetGroup) return { ...document, nodes: snapNodesIntoGroup(movedIds, moved, targetGroup) };
-                    return { ...document, nodes: moved.map((node) => {
-                        if (!movedIds.has(node.id) || node.type === CanvasNodeType.Group) return node;
-                        const groupId = findContainingGroupId(node, moved);
-                        if (node.metadata?.groupId === groupId) return node;
-                        return { ...node, metadata: { ...node.metadata, groupId } };
-                    }) };
-                });
+                const frame = session.getRenderFrame();
+                const preview = previewRef.current!;
+                // A pending mousemove may not have reached its animation frame.
+                if (!dragRef.current.translate || !("read" in frame) || frame.dx !== dx || frame.dy !== dy) {
+                    preview.move(initialPositions, dx, dy);
+                }
+                if (session.getMetadataNodes().some(node => node.type === CanvasNodeType.Group || (node.metadata?.groupId && movedIds.has(node.id)))) {
+                    const { nodes } = session.getSnapshot();
+                    const targetGroup = findGroupDropTarget(movedIds, nodes);
+                    if (targetGroup) {
+                        preview.update(document => ({
+                            ...document, nodes: snapNodesIntoGroup(movedIds, nodes, targetGroup),
+                        }));
+                    } else {
+                        const groups = nodes.filter(node => node.type === CanvasNodeType.Group);
+                        let regrouped: CanvasNodeData[] | undefined;
+                        for (let index = 0; index < nodes.length; index++) {
+                            const node = nodes[index];
+                            if (!movedIds.has(node.id) || node.type === CanvasNodeType.Group) continue;
+                            const groupId = findContainingGroupId(node, groups);
+                            if (node.metadata?.groupId === groupId) continue;
+                            regrouped ??= nodes.slice();
+                            regrouped[index] = { ...node, metadata: { ...node.metadata, groupId } };
+                        }
+                        // Only membership changes need full topology validation.
+                        if (regrouped) preview.update(document => ({ ...document, nodes: regrouped! }));
+                    }
+                }
                 previewRef.current!.commit({ kind: "ui" });
-            } catch (error) { if (!session.signal.aborted) console.error("[canvas] drag cancelled", error); }
+            } catch (error) {
+                if (!session.signal.aborted) {
+                    try { previewRef.current?.cancel(); }
+                    catch { /* Another transaction has already replaced this preview. */ }
+                    console.error("[canvas] drag cancelled", error);
+                }
+            }
         } else {
             try { previewRef.current?.cancel(); }
             catch (error) { if (!session.signal.aborted) console.error("[canvas] drag cancelled", error); }
@@ -903,18 +947,20 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
                 // Drop-target detection and node updates both run once per frame; mousemove can fire far more often than the display refreshes.
                 if (rafRef.current) cancelAnimationFrame(rafRef.current);
                 rafRef.current = requestAnimationFrame(() => {
-                    const previewNodes = nodesRef.current.map((node) => {
-                        const initial = initialPositions.get(node.id);
-                        return initial ? { ...node, position: { x: initial.x + dx, y: initial.y + dy } } : node;
-                    });
-                    setDropTargetGroupId(findGroupDropTarget(movedIds, previewNodes)?.id || null);
-                    try { previewRef.current!.update((document) => ({ ...document, nodes:
-                        document.nodes.map((node) => {
-                            const initial = initialPositions.get(node.id);
-                            return initial ? { ...node, position: { x: initial.x + dx, y: initial.y + dy } } : node;
-                        }),
-                    })); } catch (error) { console.error("[canvas] drag cancelled", error); }
-                    rafRef.current = null;
+                    try {
+                        if (dragRef.current.translate) {
+                            const preview = previewRef.current!;
+                            const translated = initialPositions.size === session.getMetadataNodes().length
+                                ? preview.translateAll(dx, dy)
+                                : preview.translateSelection(movedIds, dx, dy);
+                            if (translated) return;
+                        }
+                        dragRef.current.translate = false;
+                        const preview = previewRef.current!.move(initialPositions, dx, dy);
+                        const hasGroup = preview.nodes.some((node) => node.type === CanvasNodeType.Group);
+                        setDropTargetGroupId(hasGroup ? findGroupDropTarget(movedIds, preview.nodes)?.id || null : null);
+                    } catch (error) { console.error("[canvas] drag cancelled", error); }
+                    finally { rafRef.current = null; }
                 });
                 return;
             }
@@ -962,12 +1008,16 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
         [screenToCanvas],
     );
 
+    const finishSelectionBox = useCallback(() => {
+        if (!selectionBoxRef.current) return;
+        selectionBoxRef.current = null;
+        setSelectionBox(null);
+    }, []);
+
     const handleGlobalMouseUp = useCallback(
         (event: MouseEvent) => {
             finishNodeDrag(event.clientX, event.clientY);
-
-            selectionBoxRef.current = null;
-            setSelectionBox(null);
+            finishSelectionBox();
 
             if (pendingConnectionCreateRef.current) return;
 
@@ -985,12 +1035,19 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
                 }
             }
         },
-        [connectNodes, finishNodeDrag, getConnectionDropTarget, screenToCanvas, setConnecting],
+        [connectNodes, finishNodeDrag, finishSelectionBox, getConnectionDropTarget, screenToCanvas, setConnecting],
     );
 
     useEffect(() => {
-        const handlePointerUp = (event: PointerEvent) => finishNodeDrag(event.clientX, event.clientY);
-        const cancelNodeDrag = () => finishNodeDrag();
+        // Capturing the pointer and preventing pointerdown can suppress mouseup.
+        const handlePointerUp = (event: PointerEvent) => {
+            finishNodeDrag(event.clientX, event.clientY);
+            finishSelectionBox();
+        };
+        const cancelNodeDrag = () => {
+            finishNodeDrag();
+            finishSelectionBox();
+        };
         window.addEventListener("mousemove", handleGlobalMouseMove);
         window.addEventListener("mouseup", handleGlobalMouseUp);
         window.addEventListener("pointerup", handlePointerUp);
@@ -1005,7 +1062,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
             window.removeEventListener("blur", cancelNodeDrag);
             window.removeEventListener("pointermove", handleGlobalPointerMove);
         };
-    }, [finishNodeDrag, handleGlobalMouseMove, handleGlobalMouseUp, handleGlobalPointerMove]);
+    }, [finishNodeDrag, finishSelectionBox, handleGlobalMouseMove, handleGlobalMouseUp, handleGlobalPointerMove]);
 
     useEffect(() => {
         const handleKeyDown = (event: KeyboardEvent) => {
@@ -1286,16 +1343,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
                                 from={from}
                                 to={to}
                                 active={selectedConnectionId === connection.id || relatedHighlight.connectionIds.has(connection.id)}
-                                onSelect={() => {
-                                    setSelectedConnectionId(connection.id);
-                                    setSelectedNodeIds(new Set());
-                                    setContextMenu(null);
-                                }}
-                                onContextMenu={(event) => {
-                                    setSelectedConnectionId(connection.id);
-                                    setSelectedNodeIds(new Set());
-                                    setContextMenu({ type: "connection", x: event.clientX, y: event.clientY, connectionId: connection.id });
-                                }}
+                                onSelect={selectConnection}
                             />
                         ))}
                         {connectingParams ? <ActiveConnectionPath node={nodeById.get(connectingParams.nodeId)} handle={connectingParams} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} /> : null}
@@ -1369,7 +1417,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
                         return snapshot.nodes.find(n=>!before.some(old=>old.id===n.id))?.id;
                     }}
                 />}
-                {shots && getCanvasCenter && <Shots session={session} center={getCanvasCenter} start={shots} close={()=>showShots(null)}
+                {shots && getCanvasCenter && <Shots key={session.projectId} session={session} recoverOrderOnly={recoverOrderOnly} center={getCanvasCenter} start={shots} close={()=>showShots(null)}
                     locate={locateShot}
                     append={ids=>{showShots(null);openTimeline({append:ids});}}
                 />}
@@ -1405,7 +1453,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
                     <CanvasSelectionToolbar
                         onCompare={() => showShots("compare")}
                         nodes={selectedNodes}
-                        viewport={viewport}
+                        viewport={translation ? { ...viewport, x: viewport.x + translation.dx * viewport.k, y: viewport.y + translation.dy * viewport.k } : viewport}
                         showToolbar={!isNodeDragging && !isNodeResizing}
                     />
                 ) : null}
@@ -1414,7 +1462,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
                 <PluginPanels />
                 {view ? <CanvasToolbar session={session} view={view} onWork={()=>showWork(true)} onShots={()=>showShots("auto")} onEdit={() => openTimeline({})} /> : null}
 
-                {isMiniMapOpen ? <Minimap nodes={nodes} selectedNodeIds={selectedNodeIds} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
+                {isMiniMapOpen ? <Minimap nodes={nodes} translation={translation} selectedNodeIds={selectedNodeIds} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
 
                 {contextMenu ? (
                     <CanvasNodeContextMenu
@@ -1434,6 +1482,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
                     </div>
                 </CanvasDialog>
 
+                {productionDialog}
                 {recoveryDialog}
                 {stopConfirmation && <CanvasDialog key={stopConfirmation.id} title="停止生成？" description="当前生成请求会被中断，已经生成完成的内容会保留。" open onClose={stopConfirmation.cancel}>
                     <footer className="mt-3 flex justify-end gap-2">

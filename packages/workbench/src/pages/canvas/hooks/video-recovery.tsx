@@ -94,7 +94,7 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
         if (session.signal.aborted) return 0;
         const now = Date.now();
         let started = 0;
-        for (const node of session.getSnapshot().nodes) {
+        for (const node of session.getMetadataNodes()) {
             if (targetNodeId && node.id !== targetNodeId) continue;
             const recoveryId = typeof node.metadata?.cgerRecoveryId === "string" ? node.metadata.cgerRecoveryId : "";
             if (node.metadata?.webVideoTask || !missingOrder(node) || !recoveryId || active.current.has(node.id)) continue;

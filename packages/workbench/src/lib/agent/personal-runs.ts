@@ -1,3 +1,7 @@
+import { paymentFor } from "../canvas/generation-reservation";
+import { quote as verifiedVideoQuote } from "@workbench/components/canvas/shots/production-cost-data";
+import { lockedIds } from "@workbench/components/canvas/shots/production-lock";
+import { episodeOf, uncertain } from "@workbench/components/canvas/shots/production-data";
 import { videoContext } from "@workbench/components/canvas/canvas-node-generation";
 import { validExtendedDuration } from "@infinite-canvas/shared/cger-duration";
 import { videoRequestPlan } from "@workbench/services/api/video";
@@ -50,7 +54,7 @@ async function pricing(id: string) {
             condition: String(row.condition),
             prices: row.prices.map((q: Args) => ({ meter: String(q.meter), amount: Number(q.amount), unit_quantity: Number(q.unit_quantity) })),
         }));
-        return { currency: "CNY", disabled: !!p.call_disabled, specs };
+        return { currency: "CNY", disabled: !!p.call_disabled, specs, videoQuote: (resolution: string, seconds: number, reference: boolean) => verifiedVideoQuote(p, resolution, seconds, reference) };
     } catch {
         return null;
     }
@@ -76,47 +80,91 @@ export async function models(name: string, a: Args) {
             groupId: f.group.id,
             capability: f.model.capability,
             ready: !getModelConfigIssue(settings(), a.id),
-            pricing: await pricing(a.id),
+            pricing: await pricing(a.id).then(value=>value && {currency:value.currency,disabled:value.disabled,specs:value.specs}),
         };
     }
     const data = (await runSiteTool("canvas_list_models", a)) as { models: { id: string }[] };
     return { models: data.models.map((m) => ({ ...m, ready: !getModelConfigIssue(settings(), m.id) })) };
 }
-function dependencies(b: CanvasAgentSnapshot, id: string) {
-    return b.connections
-        .filter((c) => c.toNodeId === id)
-        .flatMap((c) => {
-            const n = b.nodes.find((n) => n.id === c.fromNodeId);
-            return n?.type === "group" ? b.nodes.filter((n) => n.metadata?.groupId === c.fromNodeId) : n ? [n] : [];
-        });
-}
+// Build only for this operation. Group expansion follows document order and
+// incoming references retain connection order, including repeated references.
 function order(b: CanvasAgentSnapshot, targets: string[]) {
-    const visited = new Set<string>(),
-        path = new Set<string>(),
-        out: Node[] = [],
-        cycles = new Set<string>();
-    function visit(id: string) {
-        if (path.has(id)) {
-            cycles.add(id);
-            return;
-        }
-        if (visited.has(id)) return;
-        const n = b.nodes.find((n) => n.id === id);
-        if (!n) throw Error("NODE_NOT_FOUND");
-        path.add(id);
-        for (const ref of dependencies(b, id)) visit(ref.id);
-        path.delete(id);
-        visited.add(id);
-        if (targets.includes(id)) out.push(n);
+    const nodesById = new Map<string, Node>();
+    const members = new Map<string, Node[]>();
+    const incoming = new Map<string, Node[]>();
+    const connected = new Set<string>();
+    const wanted = new Set(targets);
+    function append(map: Map<string, Node[]>, id: string, node: Node) {
+        const list = map.get(id);
+        if (list) list.push(node);
+        else map.set(id, [node]);
     }
-    targets.forEach(visit);
-    return { nodes: out, cycles: [...cycles] };
+    for (const node of b.nodes) {
+        nodesById.set(node.id, node);
+        if (node.metadata?.groupId !== undefined) append(members, node.metadata.groupId, node);
+    }
+    for (const {fromNodeId, toNodeId} of b.connections) {
+        connected.add(fromNodeId);
+        connected.add(toNodeId);
+        const from = nodesById.get(fromNodeId);
+        if (from) append(incoming, toNodeId, from);
+    }
+    function* references(id: string): Generator<Node> {
+        for (const from of incoming.get(id) ?? []) {
+            if (from.type === "group") yield* members.get(from.id) ?? [];
+            else yield from;
+        }
+    }
+
+    // Iterative postorder traversal also works for a long chain of linked shots.
+    const visited = new Set<string>(), path = new Set<string>(), cycles = new Set<string>();
+    const out: Node[] = [];
+    const stack: { node: Node; inputs: Generator<Node> }[] = [];
+    const push = (node: Node) => {
+        if (path.has(node.id)) cycles.add(node.id);
+        else if (!visited.has(node.id)) {
+            path.add(node.id);
+            stack.push({ node, inputs: references(node.id) });
+        }
+    };
+    for (const id of targets) {
+        const root = nodesById.get(id);
+        if (!root) throw Error("NODE_NOT_FOUND");
+        push(root);
+        while (stack.length) {
+            const frame = stack[stack.length - 1];
+            const next = frame.inputs.next();
+            if (!next.done) {
+                push(next.value);
+                continue;
+            }
+            stack.pop();
+            path.delete(frame.node.id);
+            visited.add(frame.node.id);
+            if (wanted.has(frame.node.id)) out.push(frame.node);
+        }
+    }
+    return { nodes: out, cycles: [...cycles], references, connected, wanted };
 }
+
 export function checkGraph(b: CanvasAgentSnapshot) {
-    const { cycles } = order(
-        b,
-        b.nodes.map((n) => n.id),
-    );
+    const { cycles, references, connected } = order(b, b.nodes.map(n => n.id));
+    // Resolve a repeated model once within one synchronous audit only.
+    const config = settings();
+    const issuesByType = new Map<string, Map<string | undefined, boolean>>();
+    function modelUnavailable(node: Node) {
+        let models = issuesByType.get(node.type);
+        if (!models) {
+            models = new Map();
+            issuesByType.set(node.type, models);
+        }
+        const id = node.metadata?.model;
+        if (!models.has(id)) {
+            const model = buildGenerationConfig(config, node, node.type as Mode).model;
+            models.set(id, !!getModelConfigIssue(config, model));
+        }
+        return models.get(id);
+    }
     const issues: { id: string; reason: string }[] = [];
     const seen = new Set<string>();
     for (const n of b.nodes) {
@@ -125,11 +173,11 @@ export function checkGraph(b: CanvasAgentSnapshot) {
             seen.add(n.title);
             continue;
         }
-        if (!b.connections.some((c) => c.fromNodeId === n.id || c.toNodeId === n.id)) issues.push({ id: n.id, reason: "ISOLATED" });
+        if (!connected.has(n.id)) issues.push({ id: n.id, reason: "ISOLATED" });
         if (!promptOf(n) && !content(n)) issues.push({ id: n.id, reason: "EMPTY_INPUT" });
-        if (promptOf(n) && modes.includes(n.type) && getModelConfigIssue(settings(), buildGenerationConfig(settings(), n, n.type as Mode).model))
+        if (promptOf(n) && modes.includes(n.type) && modelUnavailable(n))
             issues.push({ id: n.id, reason: "MODEL_NOT_READY" });
-        for (const ref of dependencies(b, n.id)) if (!content(ref)) issues.push({ id: ref.id, reason: "EMPTY_REFERENCE" });
+        for (const ref of references(n.id)) if (!content(ref)) issues.push({ id: ref.id, reason: "EMPTY_REFERENCE" });
     }
     return { cycles, issues };
 }
@@ -141,8 +189,9 @@ async function estimate(b: CanvasAgentSnapshot, a: Args) {
           ? [a.nodeId]
           : (a.nodeIds ?? b.selectedNodeIds);
     if (!ids.length) throw Error("NO_PENDING_TARGETS");
-    const { nodes, cycles } = order(b, ids);
+    const { nodes, cycles, references, wanted } = order(b, ids);
     if (cycles.length) throw Error("CYCLIC_REFERENCE");
+    const locked = lockedIds(b);
     const cache = new Map<string, ReturnType<typeof pricing>>();
     const rows = await Promise.all(
         nodes.map(async (n) => {
@@ -158,10 +207,22 @@ async function estimate(b: CanvasAgentSnapshot, a: Args) {
             const blocked: string[] = [];
             if (plan && Number(c.videoSeconds) > 30 && (!plan.cger || !validExtendedDuration(plan.name, Number(c.videoSeconds)) || (plan.durations?.length && !plan.durations.includes(Number(c.videoSeconds)))))
                 blocked.push("VIDEO_DURATION_OUT_OF_RANGE");
-            if (n.metadata?.status === "loading" || n.metadata?.webVideoTask) blocked.push("TASK_PENDING");
+            if (uncertain(n)) blocked.push("TASK_PENDING");
+            if (locked.has(n.id)) blocked.push("SHOT_LOCKED");
             if (!promptOf(n)) blocked.push("NO_PROMPT");
             if (getModelConfigIssue(settings(), model) || (n.metadata?.model && n.metadata.model !== model)) blocked.push("MODEL_NOT_READY");
-            if (dependencies(b, n.id).some((ref) => !ids.includes(ref.id) && !content(ref))) blocked.push("MISSING_REFERENCE");
+            let upstreamTarget = false, missing = false;
+            for (const ref of references(n.id)) {
+                if (wanted.has(ref.id)) {
+                    upstreamTarget = true;
+                    // A new upstream video can change downstream reference-video pricing.
+                    // The consumer needs a new estimate after that asset has been accepted.
+                    if (video && ref.type === "video" && !blocked.includes("REQUOTE_AFTER_UPSTREAM_VIDEO"))
+                        blocked.push("REQUOTE_AFTER_UPSTREAM_VIDEO");
+                }
+                else if (!content(ref)) missing = true;
+            }
+            if (missing) blocked.push("MISSING_REFERENCE");
             if (!cache.has(model)) cache.set(model, pricing(model));
             const price = await cache.get(model);
             if (price?.disabled) blocked.push("MODEL_DISABLED");
@@ -169,17 +230,30 @@ async function estimate(b: CanvasAgentSnapshot, a: Args) {
             const matches = price?.specs.filter(
                 (r) =>
                     r.condition === "true" &&
-                    (r.resolution === "*" || r.resolution.toLowerCase() === res || (price.specs.length === 1 && mode === "video")),
+                    (r.resolution === "*" || r.resolution.toLowerCase() === res),
             );
             const line = matches?.length === 1 && matches[0].prices.length === 1 ? matches[0].prices[0] : null;
             const qty = line?.meter === "videos" ? 1 : line?.meter === "image_count" ? count : line?.meter === "seconds" ? seconds : null;
-            const amount =
+            const videoCost = video && plan && seconds && price
+                ? price.videoQuote(plan.options.resolution, seconds, video.referenceVideos.length > 0) : null;
+            let reservation: string | undefined;
+            let reservedCost: number | undefined;
+            if (plan) {
+                try {
+                    const payment = paymentFor(b.projectId, n.id, c, plan);
+                    if (payment) {
+                        reservedCost = payment.hold.amountMilli / 1000;
+                        reservation = payment.hold.itemId;
+                    }
+                } catch { blocked.push("CGER_RESERVATION_INVALID"); }
+            }
+            const amount = mode === "video" ? reservedCost ?? (videoCost ? videoCost.amount / 1000 : null) :
                 line && qty && line.unit_quantity > 0 && Number.isFinite(line.amount) && line.amount >= 0
                     ? Number(((qty * line.amount) / line.unit_quantity).toFixed(6))
                     : null;
-            if (video && plan && !dependencies(b, n.id).some(ref => ids.includes(ref.id))) blocked.push(...video.errors, ...plan.errors);
+            if (video && plan && !upstreamTarget) blocked.push(...video.errors, ...plan.errors);
             const videoPreview = video && plan && { prompt: video.prompt, references: video.rows, options: plan.options, warnings: plan.warnings };
-            return { nodeId: n.id, mode, model, count, seconds, amount, blocked, ...(videoPreview && {videoPreview}) };
+            return { nodeId: n.id, mode, model, count, seconds, amount, blocked, ...(reservation && { reservation }), ...(videoPreview && {videoPreview}) };
         }),
     );
     return {
@@ -217,6 +291,23 @@ const context = (s: CanvasSession) => ({
     signal: s.signal,
     source: { kind: "agent" as const },
 });
+async function budgetIssue(b:CanvasAgentSnapshot,plan:Awaited<ReturnType<typeof estimate>>) {
+    const byId = new Map(b.nodes.map(n=>[n.id,n]));
+    const sums = new Map<string,number|null>();
+    for (const row of plan.rows) {
+        const n = byId.get(row.nodeId);
+        const ep = episodeOf(n?.metadata?.versionOf ? byId.get(n.metadata.versionOf) ?? n : n);
+        const subtotal=sums.get(ep);
+        sums.set(ep, subtotal===null||row.amount===null?null:(subtotal??0)+Math.ceil(row.amount*1000-1e-8));
+    }
+    const {checkEpisodeBudget} = await import("@workbench/components/canvas/shots/production-pricing");
+    for (const [ep,amount] of sums) {
+        const reason=await checkEpisodeBudget(b.projectId,ep,amount);
+        if(reason)return reason;
+    }
+    return null;
+}
+
 async function launch(
     j: Job,
     plan: Awaited<ReturnType<typeof estimate>>,
@@ -224,17 +315,17 @@ async function launch(
     b: CanvasAgentSnapshot,
     current: () => void,
     allowed: () => void,
+    cfg: ReturnType<typeof settings>,
 ) {
-    const cfg = settings();
     try {
         current();
-        if (j.status !== "confirm") {
+        if (j.status !== "confirm" || settings() !== cfg) {
             j.status = "cancelled";
             return;
         }
         const revision = s.getSnapshot().revision;
         const amount = plan.total === null ? "费用待定，以实际计费为准" : "预估 ¥" + plan.total;
-        const detail = plan.rows.map((r) => r.model + " × " + r.count + (r.seconds ? " · " + r.seconds + " 秒" : "")).join("\n");
+        const detail = plan.rows.map((r) => r.model + " × " + r.count + (r.reservation ? " · 已预留 ¥" + r.amount : "") + (r.seconds ? " · " + r.seconds + " 秒" : "")).join("\n");
         if (
             !window.confirm(
                 "AI 助手申请在「" +
@@ -258,6 +349,13 @@ async function launch(
             j.status = "cancelled";
             return;
         }
+        const fresh = await estimate(b, { nodeIds: plan.rows.map(row=>row.nodeId) });
+        if (!fresh.ready || JSON.stringify(fresh.rows)!==JSON.stringify(plan.rows) || await budgetIssue(b,fresh)) {
+            j.status="stopped";
+            return;
+        }
+        current();
+        if(j.status!=="confirm" || cfg!==settings()) {j.status="cancelled";return;}
         j.status = "running";
         for (const row of plan.rows) {
             if (j.status !== "running") break;
@@ -268,7 +366,7 @@ async function launch(
                 const latest = s.getSnapshot();
                 const node = latest.nodes.find((i) => i.id === n.id);
                 if (
-                    !node ||
+                    !node || s.hasActivePreview() || lockedIds(latest).has(n.id) ||
                     JSON.stringify(n.metadata) !== JSON.stringify(node.metadata) ||
                     JSON.stringify(b.connections) !== JSON.stringify(latest.connections) ||
                     settings() !== cfg
@@ -276,6 +374,19 @@ async function launch(
                     throw Error("STALE_VIEW");
             };
             check();
+            const currentNode = s.getSnapshot().nodes.find(item => item.id === row.nodeId);
+            const currentGroup = currentNode && findGroupModel(cfg, row.model);
+            if (row.mode === "video" && currentGroup && isCgerUrl(currentGroup.channel.baseUrl)) {
+                const checkPlan = await estimate({ ...b, nodes: s.getSnapshot().nodes }, { nodeId: row.nodeId });
+                const checked = checkPlan.rows[0];
+                if (!checkPlan.ready || !checked || checked.amount === null || checked.amount !== row.amount ||
+                    checked.model !== row.model || checked.seconds !== row.seconds || checked.reservation !== row.reservation || await budgetIssue(b, plan)) {
+                    j.status = "stopped";
+                    break;
+                }
+                check();
+                if(j.status !== "running")break;
+            }
             j.attempted = row.nodeId;
             j.remaining.shift();
             await save(j);
@@ -339,9 +450,15 @@ export async function handleRun(name: string, a: Args, s: CanvasSession, b: Canv
         (!prev || prev.projectId !== s.projectId || prev.resumedBy || !["cancelled", "stopped"].includes(prev.status) || !prev.remaining.length)
     )
         throw Error("UNSAFE_TO_RESUME");
+    const initialConfig = settings();
     const plan = await estimate(b, prev ? { nodeIds: prev.remaining } : a);
+    if (initialConfig !== settings()) throw Error("STALE_VIEW");
     current();
     if (!plan.ready) return { status: "blocked", ...plan };
+    const budgetError = await budgetIssue(b,plan);
+    if (budgetError) return { status: "blocked", reason: budgetError, ...plan, ready: false };
+    current();
+    if (settings() !== initialConfig || live.size) throw Error("STALE_VIEW");
     const j: Job = {
         projectId: b.projectId,
         runRequestId: id,
@@ -351,12 +468,18 @@ export async function handleRun(name: string, a: Args, s: CanvasSession, b: Canv
         done: [],
         updated: Date.now(),
     };
-    if (prev) {
-        prev.resumedBy = id;
-        await save(prev);
-    }
-    await save(j);
+    // Reserve the in-process slot before yielding to IndexedDB.
     live.set(id, j);
-    setTimeout(() => void launch(j, plan, s, b, current, allowed).catch(() => {}), 350);
+    try {
+        if (prev) {
+            prev.resumedBy = id;
+            await save(prev);
+        }
+        await save(j);
+    } catch (error) {
+        live.delete(id);
+        throw error;
+    }
+    setTimeout(() => void launch(j, plan, s, b, current, allowed, initialConfig).catch(() => {}), 350);
     return { ...describe(j), ...plan };
 }

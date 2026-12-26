@@ -100,22 +100,25 @@ export function normalizeNaturalSortKey(name: string): string {
     return withArabic.replace(/0+(\d+)/g, "$1");
 }
 
+function naturalNameKey(name: string) {
+    const base = extractFileBaseName(name);
+    return { base, normalized: normalizeNaturalSortKey(base), stem: stripMediaExtension(base) };
+}
+
+function compareNaturalKeys(a: ReturnType<typeof naturalNameKey>, b: ReturnType<typeof naturalNameKey>) {
+    return zhNaturalCollator.compare(a.normalized, b.normalized)
+        || zhNaturalCollator.compare(a.stem, b.stem)
+        || zhNaturalCollator.compare(a.base, b.base);
+}
+
 export function compareNaturalNames(a: string, b: string): number {
-    const baseA = extractFileBaseName(a);
-    const baseB = extractFileBaseName(b);
-    const keyA = normalizeNaturalSortKey(baseA);
-    const keyB = normalizeNaturalSortKey(baseB);
-    const primary = zhNaturalCollator.compare(keyA, keyB);
-    if (primary !== 0) return primary;
-    const stemCmp = zhNaturalCollator.compare(stripMediaExtension(baseA), stripMediaExtension(baseB));
-    if (stemCmp !== 0) return stemCmp;
-    return zhNaturalCollator.compare(baseA, baseB);
+    return compareNaturalKeys(naturalNameKey(a), naturalNameKey(b));
 }
 
 export function sortFilesNaturally<T extends { name: string }>(files: readonly T[]): T[] {
     return files
-        .map((file, index) => ({ file, index }))
-        .sort((a, b) => compareNaturalNames(a.file.name, b.file.name) || a.index - b.index)
+        .map((file, index) => ({ file, index, key: naturalNameKey(file.name) }))
+        .sort((a, b) => compareNaturalKeys(a.key, b.key) || a.index - b.index)
         .map((entry) => entry.file);
 }
 
@@ -147,14 +150,16 @@ export type SortableNodeLike = {
     readonly position: { readonly x: number; readonly y: number };
 };
 
-export function compareCanvasMediaNodes(a: SortableNodeLike, b: SortableNodeLike): number {
-    const genericA = isGenericNodeTitle(a.title);
-    const genericB = isGenericNodeTitle(b.title);
-    if (!genericA && !genericB) {
-        const byName = compareNaturalNames(a.title ?? "", b.title ?? "");
+function mediaNameKey(node: SortableNodeLike) {
+    return isGenericNodeTitle(node.title) ? null : naturalNameKey(node.title ?? "");
+}
+
+function compareMediaKeys(a: SortableNodeLike, b: SortableNodeLike, keyA: ReturnType<typeof mediaNameKey>, keyB: ReturnType<typeof mediaNameKey>) {
+    if (keyA && keyB) {
+        const byName = compareNaturalKeys(keyA, keyB);
         if (byName !== 0) return byName;
-    } else if (!genericA || !genericB) {
-        return genericA ? 1 : -1;
+    } else if (keyA || keyB) {
+        return keyA ? -1 : 1;
     }
     // 标题相同或均为默认无标题节点时，回退画布阅读序（上→下，同行 24px 容差内左→右）
     const dy = a.position.y - b.position.y;
@@ -164,10 +169,14 @@ export function compareCanvasMediaNodes(a: SortableNodeLike, b: SortableNodeLike
     return a.id.localeCompare(b.id);
 }
 
+export function compareCanvasMediaNodes(a: SortableNodeLike, b: SortableNodeLike): number {
+    return compareMediaKeys(a, b, mediaNameKey(a), mediaNameKey(b));
+}
+
 export function sortCanvasMediaNodes<T extends SortableNodeLike>(nodes: readonly T[]): T[] {
     return nodes
-        .map((node, index) => ({ node, index }))
-        .sort((a, b) => compareCanvasMediaNodes(a.node, b.node) || a.index - b.index)
+        .map((node, index) => ({ node, index, key: mediaNameKey(node) }))
+        .sort((a, b) => compareMediaKeys(a.node, b.node, a.key, b.key) || a.index - b.index)
         .map((entry) => entry.node);
 }
 
@@ -210,7 +219,9 @@ export type MediaLinkingPlan =
  * 2. 若全部已有内容，但选区同时包含图片/音频素材与具有草稿提示词/已有入边或唯一的视频生成节点，则将该生成节点识别为目标；
  * 3. 若选区纯粹为若干媒体素材节点，则支持一键新建视频/图片节点并按命名排序连入。
  */
-export function resolveMediaLinkingPlan(
+// Menu availability and counts depend only on membership. Resolve the
+// same candidates as execution without sorting the entire selection on render.
+export function classifyMediaLinking(
     allNodes: readonly ReadonlyCanvasNode[],
     connections: readonly ReadonlyCanvasConnection[],
     selectedIds: ReadonlySet<string>,
@@ -218,13 +229,32 @@ export function resolveMediaLinkingPlan(
     const selected = allNodes.filter((n) => selectedIds.has(n.id));
     if (!selected.length) return { mode: "none" };
 
-    const emptyTargets = selected.filter((n) => isGenerationCapableNode(n) && !isMediaResourceNode(n, allNodes));
-    const mediaCandidates = selected.filter((n) => isMediaResourceNode(n, allNodes));
+    // A valid canvas has no nested groups. Resolve selected groups' media once,
+    // preserving the original order of the selection.
+    const selectedGroups = new Set(selected.filter((n) => n.type === CanvasNodeType.Group).map((n) => n.id));
+    const groupsWithMedia = new Set<string>();
+    if (selectedGroups.size) {
+        for (const child of allNodes) {
+            const id = child.metadata?.groupId;
+            if (id !== undefined && selectedGroups.has(id) && !groupsWithMedia.has(id) && isMediaResourceNode(child, allNodes)) {
+                groupsWithMedia.add(id);
+            }
+        }
+    }
+    const emptyTargets: ReadonlyCanvasNode[] = [];
+    const mediaCandidates: ReadonlyCanvasNode[] = [];
+    for (const node of selected) {
+        const hasMedia = node.type === CanvasNodeType.Group
+            ? node.metadata?.status !== "loading" && groupsWithMedia.has(node.id)
+            : isMediaResourceNode(node, allNodes);
+        if (hasMedia) mediaCandidates.push(node);
+        else if (isGenerationCapableNode(node)) emptyTargets.push(node);
+    }
 
     if (emptyTargets.length > 0 && mediaCandidates.length > 0) {
         return {
             mode: "link-existing",
-            sources: sortCanvasMediaNodes(mediaCandidates),
+            sources: mediaCandidates,
             targets: emptyTargets,
         };
     }
@@ -244,21 +274,30 @@ export function resolveMediaLinkingPlan(
             const target = explicitTargets[0];
             const sources = mediaCandidates.filter((n) => n.id !== target.id);
             if (sources.length > 0) {
-                return { mode: "link-existing", sources: sortCanvasMediaNodes(sources), targets: [target] };
+                return { mode: "link-existing", sources: sources, targets: [target] };
             }
         }
         const videoNodes = mediaCandidates.filter((n) => n.type === CanvasNodeType.Video);
         const nonVideoMedia = mediaCandidates.filter((n) => n.type !== CanvasNodeType.Video);
         if (videoNodes.length === 1 && nonVideoMedia.length >= 1 && isGenericNodeTitle(videoNodes[0].title)) {
-            return { mode: "link-existing", sources: sortCanvasMediaNodes(nonVideoMedia), targets: videoNodes };
+            return { mode: "link-existing", sources: nonVideoMedia, targets: videoNodes };
         }
     }
 
     if (mediaCandidates.length >= 1 && emptyTargets.length === 0) {
-        return { mode: "create-target", sources: sortCanvasMediaNodes(mediaCandidates) };
+        return { mode: "create-target", sources: mediaCandidates };
     }
 
     return { mode: "none" };
+}
+
+export function resolveMediaLinkingPlan(
+    allNodes: readonly ReadonlyCanvasNode[],
+    connections: readonly ReadonlyCanvasConnection[],
+    selectedIds: ReadonlySet<string>,
+): MediaLinkingPlan {
+    const plan = classifyMediaLinking(allNodes, connections, selectedIds);
+    return plan.mode === "none" ? plan : { ...plan, sources: sortCanvasMediaNodes(plan.sources) };
 }
 
 function inferNodeResourceKind(node: ReadonlyCanvasNode): MentionMediaKind | null {

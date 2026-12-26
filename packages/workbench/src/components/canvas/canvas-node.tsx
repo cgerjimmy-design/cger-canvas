@@ -402,8 +402,8 @@ export const CanvasNode = React.memo(function CanvasNode({
                 {!referenceSelectionState ? <ResizeHandle visible={data.type === "text" && (isSelected || hovered)} corner="bottom-right" onMouseDown={handleResizeMouseDown} /> : null}
             </div>
 
-            {!referenceSelectionState && !isGroup ? <ConnectionHandleDot side="left" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "target")} /> : null}
-            {!referenceSelectionState && (definition?.hasSourceHandle ?? true) ? <ConnectionHandleDot side="right" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "source")} /> : null}
+            {!referenceSelectionState && !isGroup ? <ConnectionHandleDot theme={theme} side="left" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "target")} /> : null}
+            {!referenceSelectionState && (definition?.hasSourceHandle ?? true) ? <ConnectionHandleDot theme={theme} side="right" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "source")} /> : null}
 
             {!isGroup && data.metadata?.generationSubmittedAt != null && (
                 <SubmissionTime value={data.metadata.generationSubmittedAt} scale={scale} color={theme.node.muted} loading={data.metadata?.status === "loading"} />
@@ -452,9 +452,12 @@ function ResizeHandle({ corner, onMouseDown, visible }: { visible?:boolean; corn
     </div>;
 }
 
-function ConnectionHandleDot({ side, visible, onMouseDown }: { side: "left" | "right"; visible: boolean; onMouseDown: (event: React.MouseEvent) => void }) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
-
+function ConnectionHandleDot({ side, visible, onMouseDown, theme }: {
+    side: "left" | "right";
+    visible: boolean;
+    onMouseDown: (event: React.MouseEvent) => void;
+    theme: (typeof canvasThemes)[keyof typeof canvasThemes];
+}) {
     return (
         <div
             className={`absolute top-1/2 z-30 flex size-12 -translate-y-1/2 cursor-crosshair items-center justify-center transition-opacity duration-150 ${

@@ -1,9 +1,10 @@
 import { type Direction, videoSize } from "./drama";
+import { episodeOf } from "./production-data";
 import { nanoid } from "nanoid";
 import type { ReadonlyCanvasNode } from "@infinite-canvas/plugin-sdk";
 import type { CanvasDocumentOp } from "@infinite-canvas/shared/canvas/ops/apply";
 import { CanvasNodeType as Type, type CanvasNodeData, type Position } from "@infinite-canvas/shared/canvas/schema/canvas";
-import { formatConfigReference } from "@infinite-canvas/shared/canvas/config-references";
+import { formatConfigReference, parseComposerTokens } from "@infinite-canvas/shared/canvas/config-references";
 import { applyNodeConfigPatch, createCanvasNode } from "@workbench/lib/canvas/canvas-node-factory";
 import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
 import { readNodeResource } from "@workbench/lib/canvas/node-registry";
@@ -163,13 +164,32 @@ export function addShots(session: CanvasSession, center: Position, shots: Shot[]
 }
 
 // Only copy generation inputs. The previous output, tasks and outgoing wires stay on the original.
-export function branch(session: CanvasSession, id: string) {
+export function branch(session: CanvasSession, id: string, options: {
+    replace?: { from: string; to: string };
+    metadata?: CanvasNodeData["metadata"];
+    finalize?: (id: string) => CanvasNodeData["metadata"];
+} = {}) {
     const { nodes, connections } = session.getSnapshot();
     const n = nodes.find((n) => n.id === id);
     if (!n || !["video", "image"].includes(n.type)) throw Error("原节点已不存在。");
     const m = n.metadata;
+    const { replace } = options;
+    // A version may outlive the original. Keep its budget binding even if the
+    // root node disappears, without inheriting adoption, order or lock state.
+    const parent = m?.versionOf && nodes.find(v => v.id === m.versionOf && v.type === n.type);
+    const episode = n.type === "video" ? episodeOf(parent || n) : undefined;
+    if (episode && episode.length > 100) throw Error("请先将集数名称改为 100 字以内。");
+    const links = connections.filter(c => c.toNodeId === n.id);
+    if (replace && (m?.videoPromptPolicy === "saved" || !links.some(c => c.fromNodeId === replace.from) ||
+        links.some(c => c.fromNodeId === replace.to) || replace.to === n.id || !nodes.some(node => node.id === replace.to)))
+        throw Error("请选直接连入镜头的参考和未重复连接的新素材。");
+    const prompt = m?.composerContent ?? m?.prompt ?? "";
+    const composerContent = replace ? parseComposerTokens(prompt).map(t =>
+        t.type === "reference" && t.nodeId === replace.from ? formatConfigReference(replace.to) : t.value).join("") : prompt;
     const copy = applyNodeConfigPatch(createCanvasNode(n.type, n.position), {
-        composerContent: m?.composerContent ?? m?.prompt ?? "",
+        composerContent,
+        videoPromptPolicy: m?.videoPromptPolicy,
+        references: m?.videoPromptPolicy === "saved" ? m.references : undefined,
         size: m?.size,
         model: m?.model,
         quality: m?.quality,
@@ -180,14 +200,18 @@ export function branch(session: CanvasSession, id: string) {
         watermark: m?.watermark,
         background: m?.background,
         count: 1,
+        ...options.metadata,
+        ...(episode ? { productionEpisode: episode } : {}),
+        versionOf: m?.versionOf || n.id,
     });
+    if (options.finalize) copy.metadata = { ...copy.metadata, ...options.finalize(copy.id) };
     const base = n.title.replace(/ · 版本 \d+$/, "");
     const titles = new Set(nodes.map((n) => n.title));
     let index = 2;
     while (titles.has(base + " · 版本 " + index)) index++;
     copy.title = base + " · 版本 " + index;
     copy.position = nextSpace(nodes, { x: n.position.x + n.width / 2, y: n.position.y + n.height + 216 }, copy.width, copy.height);
-    return commit(session, [add(copy), ...connections.filter((c) => c.toNodeId === n.id).map((c) => link(c.fromNodeId, copy.id))], copy.id);
+    return commit(session, [add(copy), ...links.map(c => link(c.fromNodeId === replace?.from ? replace.to : c.fromNodeId, copy.id))], copy.id);
 }
 
 export function imageToVideo(session: CanvasSession, media: Media) {

@@ -12,7 +12,7 @@ import { hostActions, hostContext } from "@workbench/lib/canvas/host-actions";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 
 function CanvasZoomScale({ ctx, canvas, theme, setZoom }: PluginMenuItemContentProps & { setZoom: (scale: number) => void }) {
-    const scale = sanitizeViewport(useSyncExternalStore(canvas.subscribe, canvas.getSnapshot).viewport).k;
+    const scale = sanitizeViewport(useSyncExternalStore(canvas.subscribe, () => canvas.getSnapshot().viewport)).k;
     const failed = (error: unknown) => {
         console.error("[canvas] viewport controls", error);
         if (!ctx.signal.aborted && !canvas.signal.aborted && !(error instanceof PluginError && ["PLUGIN_INACTIVE", "PLUGIN_SCOPE_CLOSED", "PLUGIN_PROJECT_CHANGED"].includes(error.code))) toast.error("暂时无法调整画布视图，请重试。", workbenchMessageOptions.error);
@@ -44,6 +44,8 @@ export function registerCanvasZoomControls(session: CanvasSession, view: CanvasV
     const setZoom = (scale: number) => view.setZoom(scale, hostContext(session).canvas!);
     const Scale = (props: PluginMenuItemContentProps) => <CanvasZoomScale {...props} setZoom={setZoom} />;
     let errorCursor = 0;
+    let previousNodes: ReturnType<CanvasSession["getMetadataNodes"]> | undefined;
+    let errorCount = 0;
     const menu: PluginMenu = {
         id: "builtin:canvas-zoom-controls",
         locations: ["canvas.zoomControls"],
@@ -52,7 +54,13 @@ export function registerCanvasZoomControls(session: CanvasSession, view: CanvasV
             const { miniMapOpen } = view.getSnapshot();
             const snapshot = canvas.getSnapshot();
             const selectedIds = snapshot.selection.nodeIds;
-            const errorNodes = snapshot.nodes.filter((node) => node.metadata?.status === "error");
+            // Position-only previews cannot affect the error list. Keep the
+            // exact snapshot for actions and avoid materializing translated nodes.
+            const nodes = session.getMetadataNodes();
+            if (nodes !== previousNodes) {
+                errorCount = nodes.filter((node) => node.metadata?.status === "error").length;
+                previousNodes = nodes;
+            }
             return [
                 { id: "builtin:zoom:minimap", type: "action", title: miniMapOpen ? "关闭小地图" : "打开小地图", active: miniMapOpen, icon: <Compass className="size-4" />, run: () => view.setMiniMap(!view.getSnapshot().miniMapOpen) },
                 { id: "builtin:zoom:fit", type: "action", title: selectedIds.length ? "适应选中节点 (Shift+2)" : "适应画布 (Shift+1)", icon: <Maximize2 className="size-4" />, run: () => view.fitView(hostContext(session).canvas!, selectedIds.length ? selectedIds : undefined) },
@@ -60,8 +68,8 @@ export function registerCanvasZoomControls(session: CanvasSession, view: CanvasV
                 {
                     id: "builtin:zoom:locate-error",
                     type: "action",
-                    title: `定位异常节点 (${errorNodes.length})`,
-                    hidden: errorNodes.length === 0,
+                    title: `定位异常节点 (${errorCount})`,
+                    hidden: errorCount === 0,
                     danger: true,
                     icon: <AlertTriangle className="size-4" />,
                     run: () => {

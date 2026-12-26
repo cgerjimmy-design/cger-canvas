@@ -1,3 +1,4 @@
+import { protectLocked } from "@workbench/components/canvas/shots/production-lock";
 import { uploadMediaFile, type UploadedFile } from "@workbench/services/file-storage";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { nanoid } from "nanoid";
@@ -5,11 +6,29 @@ import { z } from "zod";
 import { applyOps, canvasDocumentOpSchema, type CanvasDocumentOp } from "@infinite-canvas/shared/canvas/ops/apply";
 import { CanvasNodeType, type CanvasGraph, type CanvasNodeMetadata } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { PluginError } from "@infinite-canvas/shared/plugins";
-import { readonlySnapshot } from "@infinite-canvas/plugin-sdk/readonly-snapshot";
+import { positionedSnapshot, readonlySnapshot, translatedSnapshot } from "@infinite-canvas/plugin-sdk/readonly-snapshot";
 import type { CanvasChangeSource, CanvasSelection, CanvasSnapshot, CanvasViewport, CanvasSessionEvents, CanvasTransactionOptions, CanvasSession as PublicCanvasSession } from "@infinite-canvas/plugin-sdk";
 import type { CanvasProject, CanvasSaveReceipt, CanvasStore } from "@workbench/stores/canvas/use-canvas-store";
 
 export type CanvasSessionSnapshot = CanvasGraph & { projectId: string; revision: number; selection: { nodeIds: string[]; connectionId: string | null }; viewport: CanvasViewport; canUndo: boolean; canRedo: boolean };
+export type DragOrigin = { x: number; y: number; width?: number; height?: number };
+
+// A completed model task may resize a card in the middle of a pointer gesture.
+// Position follows its original center and the current pointer, never a stale corner.
+export function draggedPosition(from: DragOrigin, node: { width: number; height: number }, dx: number, dy: number) {
+    return {
+        x: from.x + dx + ((from.width ?? node.width) - node.width) / 2,
+        y: from.y + dy + ((from.height ?? node.height) - node.height) / 2,
+    };
+}
+
+type Translation = {
+    base: CanvasSessionSnapshot;
+    dx: number;
+    dy: number;
+    moves?: (id: string) => boolean;
+    read: () => CanvasSessionSnapshot;
+};
 type History = { past: CanvasGraph[]; future: CanvasGraph[] };
 type TransactionOptions = CanvasTransactionOptions & { source: CanvasChangeSource };
 type SessionOptions = { project: Pick<CanvasProject, "id" | "nodes" | "connections" | "viewport">; store: Pick<CanvasStore, "openProject" | "updateProject" | "flush" | "subscribeSaves">; signal?: AbortSignal };
@@ -54,6 +73,7 @@ export class CanvasSession implements PublicCanvasSession {
     private notifications: (() => void)[] = [];
     private notifying = false;
     private preview?: { graph: CanvasGraph };
+    private translation?: Translation;
     private viewportTimer?: ReturnType<typeof setTimeout>;
     private savedRevision = 0;
     private unsubscribeSaves: () => void;
@@ -78,7 +98,33 @@ export class CanvasSession implements PublicCanvasSession {
         if (this.signal.aborted || !this.options.store.openProject(this.projectId)) throw new PluginError("PLUGIN_PROJECT_CHANGED");
     }
 
-    getSnapshot = () => { this.assertActive(); return this.snapshot; };
+    getSnapshot = () => {
+        this.assertActive();
+        return this.translation?.read() ?? this.snapshot;
+    };
+
+    // The renderer can query the unchanged scene in translated coordinates.
+    // Consumers that need actual node positions still get the frozen graph.
+    getRenderFrame = () => {
+        this.assertActive();
+        return this.translation ?? this.snapshot;
+    };
+
+    getMetadataNodes = () => {
+        this.assertActive();
+        return this.snapshot.nodes;
+    };
+
+    private resolveTranslation() {
+        if (!this.translation || !this.preview) return;
+        const snapshot = this.translation.read();
+        this.preview.graph = readonlySnapshot({ nodes: snapshot.nodes, connections: snapshot.connections }) as CanvasGraph;
+        this.snapshot = snapshot;
+        this.translation = undefined;
+    }
+
+    // A pointer preview changes visible coordinates without advancing the saved revision.
+    hasActivePreview() { return this.preview !== undefined; }
 
     async commitMediaResult(source: { input: Blob | string } | { external: UploadedFile }, signal: AbortSignal, apply: (file: UploadedFile) => boolean, options?: { onAccepted?: () => void }) {
         const file = "external" in source ? source.external : await uploadMediaFile(source.input, "file", signal);
@@ -129,7 +175,15 @@ export class CanvasSession implements PublicCanvasSession {
     }
 
     private selected(graph: CanvasGraph, selection?: CanvasSelection) {
+        // A pure viewport update preserves the validated selection. During a preview
+        // the visible graph can be different from the committed document.
+        if (!selection && graph.connections === this.snapshot.connections &&
+            (graph.nodes === this.snapshot.nodes || (graph.nodes.length === this.snapshot.nodes.length &&
+                graph.nodes.every((node, i) => node.id === this.snapshot.nodes[i].id))))
+            return this.snapshot.selection;
         const requested = selection ? selectionSchema.parse(selection) : this.snapshot.selection;
+        if (!requested.nodeIds.length && requested.connectionId === null)
+            return !this.snapshot.selection.nodeIds.length && this.snapshot.selection.connectionId === null ? this.snapshot.selection : requested;
         const nodes = new Set(graph.nodes.map((node) => node.id));
         const connection = requested.connectionId === null || graph.connections.some((edge) => edge.id === requested.connectionId);
         if (selection && (requested.nodeIds.some((id) => !nodes.has(id)) || !connection)) throw new Error("NODE_NOT_FOUND");
@@ -140,8 +194,10 @@ export class CanvasSession implements PublicCanvasSession {
 
     private commit(graph: CanvasGraph, options: TransactionOptions, history = true, removedNodeIds?: readonly string[]) {
         this.assertActive();
+        this.resolveTranslation();
         const before = this.snapshot;
         const changed = graph.nodes !== this.document.nodes || graph.connections !== this.document.connections;
+        if (changed) protectLocked(this, this.document, graph, !history && options.source.kind === "system" ? options.source.id : undefined);
         const visualGraph = !changed && this.preview ? this.preview.graph : graph;
         const selection = this.selected(visualGraph, options.selection);
         const candidateViewport = options.viewport ? viewportSchema.parse(options.viewport) : before.viewport;
@@ -151,7 +207,14 @@ export class CanvasSession implements PublicCanvasSession {
         const generation = !history && source.kind === "system" && (source.id === "generation" || source.id === "web-video-task" || source.id === "model-task");
         const nextHistory = changed ? { past: history ? [...this.history.past.slice(-49), this.document] : this.history.past, future: generation ? this.history.future : [] } : this.history;
         const document = readonlySnapshot(graph) as CanvasGraph;
-        const previousById = changed ? new Map(this.document.nodes.map(node => [node.id, node])) : undefined;
+        // A coordinate-only transaction keeps every generation metadata reference.
+        // Do not rebuild the ID map unless a result could need rebinding.
+        const movedOnly = changed && !generation && document.nodes.length === this.document.nodes.length &&
+            document.nodes.every((node, i) => {
+                const old = this.document.nodes[i];
+                return old.id === node.id && old.type === node.type && old.metadata === node.metadata;
+            });
+        const previousById = changed && !movedOnly ? new Map(this.document.nodes.map(node => [node.id, node])) : undefined;
         if (changed && previousById) {
             for (const node of document.nodes) {
                 const old = previousById.get(node.id);
@@ -172,7 +235,10 @@ export class CanvasSession implements PublicCanvasSession {
             }
         }
         if (changed && this.preview) {
-            if (generation && previousById) {
+            if (graph === this.preview.graph) {
+                // The gesture is committing its own validated preview.
+                this.preview = undefined;
+            } else if (generation && previousById) {
                 // 后台生成回显到达时，若用户正在拖拽/缩放其他节点（preview 激活），将新结果无损合并进 preview.graph，
                 // 既不打断用户正在进行的拖拽手势，也绝不允许拖拽结束提交旧 preview 时覆盖刚回显的 src/storageKey！
                 const nextById = new Map(document.nodes.map(node => [node.id, node]));
@@ -257,19 +323,73 @@ export class CanvasSession implements PublicCanvasSession {
         this.assertActive();
         if (this.preview) throw new PluginError("PLUGIN_OPERATION_FAILED");
         const preview = { graph: this.document };
+        const initial = this.document;
+        let limits: { left: number; right: number; top: number; bottom: number } | undefined;
         this.preview = preview;
         const active = () => { this.assertActive(); if (this.preview !== preview) throw new PluginError("PLUGIN_INACTIVE"); };
+        const publish = (graph: CanvasGraph) => {
+            this.translation = undefined;
+            preview.graph = readonlySnapshot(graph) as CanvasGraph;
+            this.snapshot = readonlySnapshot({ ...this.snapshot, ...preview.graph }) as CanvasSessionSnapshot;
+            this.announce(() => this.publish());
+            return preview.graph;
+        };
+        // Only the gesture owns this immutable set. A retained frame must
+        // continue to resolve the same nodes after later moves and cancellation.
+        let moves: ((id: string) => boolean) | undefined;
+        let activeIds: ReadonlySet<string> | undefined;
+        const translate = (dx: number, dy: number, ids?: ReadonlySet<string>) => {
+            active();
+            if (preview.graph !== initial || (limits && ids !== activeIds)) return false;
+            if (!limits) {
+                activeIds = ids;
+                const selected = ids && new Set(ids);
+                moves = selected ? (id) => selected.has(id) : undefined;
+                limits = { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity };
+                for (const { id, position: { x, y } } of initial.nodes) {
+                    if (moves && !moves(id)) continue;
+                    limits.left = Math.min(limits.left, x);
+                    limits.right = Math.max(limits.right, x);
+                    limits.top = Math.min(limits.top, y);
+                    limits.bottom = Math.max(limits.bottom, y);
+                }
+            }
+            if (![limits.left + dx, limits.right + dx, limits.top + dy, limits.bottom + dy].every(Number.isFinite))
+                throw new Error("INVALID_POSITION");
+            const base = this.snapshot;
+            const selected = moves;
+            // Even a partial selection must stay lazy when a plugin only
+            // reads scale, selection or revision. The private ID set is immutable.
+            const translated = translatedSnapshot(base, dx, dy, selected);
+            const read = () => translated;
+            this.translation = Object.freeze({ base, dx, dy, moves: selected, read });
+            this.announce(() => this.publish());
+            return true;
+        };
         return {
+            translateAll: (dx: number, dy: number) => translate(dx, dy),
+            translateSelection: (ids: ReadonlySet<string>, dx: number, dy: number) => translate(dx, dy, ids),
+            // This path only moves existing nodes. Metadata may have changed since
+            // pointerdown, so reuse the latest preview node rather than an old snapshot.
+            move: (positions: ReadonlyMap<string, DragOrigin>, dx: number, dy: number) => {
+                active();
+                const nodes = preview.graph.nodes.map(node => {
+                    const from = positions.get(node.id);
+                    if (!from) return node;
+                    const { x, y } = draggedPosition(from, node, dx, dy);
+                    return positionedSnapshot(node, x, y);
+                });
+                return publish({ ...preview.graph, nodes });
+            },
             update: (updater: (graph: CanvasGraph) => CanvasGraph) => {
                 active();
-                const graph = applyOps(preview.graph, [{ type: "replace_graph", graph: updater(preview.graph) }]);
-                preview.graph = readonlySnapshot(graph) as CanvasGraph;
-                this.snapshot = readonlySnapshot({ ...this.snapshot, ...preview.graph }) as CanvasSessionSnapshot;
-                this.announce(() => this.publish());
+                this.resolveTranslation();
+                publish(applyOps(preview.graph, [{ type: "replace_graph", graph: updater(preview.graph) }]));
             },
-            commit: (source: CanvasChangeSource) => { active(); const result = this.commit(preview.graph, { source }); this.preview = undefined; return result; },
+            commit: (source: CanvasChangeSource) => { active(); this.resolveTranslation(); const result = this.commit(preview.graph, { source }); this.preview = undefined; return result; },
             cancel: () => {
                 active();
+                this.translation = undefined;
                 this.preview = undefined;
                 this.snapshot = readonlySnapshot({ ...this.snapshot, ...this.document }) as CanvasSessionSnapshot;
                 this.announce(() => this.publish());
@@ -282,7 +402,7 @@ export class CanvasSession implements PublicCanvasSession {
     private restore(direction: "past" | "future", source: CanvasChangeSource) {
         this.assertActive();
         const historyGraph = this.history[direction].at(-1);
-        if (!historyGraph) return this.snapshot;
+        if (!historyGraph) return this.getSnapshot();
         const validGroupIds = new Set(historyGraph.nodes.filter(node => node.type === CanvasNodeType.Group).map(node => node.id));
         const nodes = historyGraph.nodes.map(node => {
             const latest = node.metadata && this.generationResults.get(node.metadata)?.latest;
@@ -295,9 +415,12 @@ export class CanvasSession implements PublicCanvasSession {
             return { ...node, metadata: mergedMetadata };
         });
         const target = readonlySnapshot({ ...historyGraph, nodes }) as CanvasGraph;
+        protectLocked(this, this.document, target, undefined, source.kind === "ui");
         const next = direction === "past" ? { past: this.history.past.slice(0, -1), future: [...this.history.future, this.document] } : { past: [...this.history.past.slice(-49), this.document], future: this.history.future.slice(0, -1) };
         this.history = next;
+        this.resolveTranslation();
         const before = this.snapshot;
+        this.translation = undefined;
         this.preview = undefined;
         this.document = target;
         this.history = readonlySnapshot(next) as History;
@@ -354,6 +477,7 @@ export class CanvasSession implements PublicCanvasSession {
         if (this.closing) return this.closing;
         this.persistViewport();
         this.controller.abort(new PluginError("PLUGIN_PROJECT_CHANGED"));
+        this.translation = undefined;
         this.preview = undefined;
         this.removeAbort?.();
         this.listeners.clear();

@@ -14,9 +14,10 @@ type AgentBridgeParams = {
 
 /** 工具先准备完整批次，再向发起时的项目会话提交一次事务。 */
 export function useAgentBridge({ session, view, title, setContextMenu }: AgentBridgeParams) {
-    const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
+    const frame = useSyncExternalStore(session.subscribe, session.getRenderFrame);
+    const snapshot = "read" in frame ? frame.base : frame;
     const setAgentCanvasContext = useAgentStore((state) => state.setCanvasContext);
-    const agentSnapshot = useMemo<CanvasAgentSnapshot>(() => ({ projectId: session.projectId, title, nodes: snapshot.nodes, connections: snapshot.connections, selectedNodeIds: snapshot.selection.nodeIds, viewport: snapshot.viewport }), [session, snapshot, title]);
+    const agentSnapshot = useMemo<CanvasAgentSnapshot>(() => ({ projectId: session.projectId, title, get nodes() { return "read" in frame ? frame.read().nodes : snapshot.nodes; }, connections: snapshot.connections, selectedNodeIds: snapshot.selection.nodeIds, viewport: snapshot.viewport }), [session, snapshot, frame, title]);
     const applyAgentOps = useCallback(async (ops: CanvasAgentOp[] = []) => {
         const snapshot = await executeCanvasAgentOps(session, title, ops);
         session.signal.throwIfAborted();

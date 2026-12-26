@@ -28,9 +28,16 @@ export function Episodes({ project, book, start, prompt = "", fill, disabled }: 
     const [q, search] = useState("");
     const [chosen, select] = useState<Evidence[]>([]);
     const index = useMemo(() => episodeIndex(project, threads, book, active, runs), [project, threads, book, active, runs]);
-    const nodes = useAgentStore((s) => (s.canvasContext?.snapshot.projectId === project ? s.canvasContext.snapshot.nodes : undefined));
+    // Episode progress only depends on titles and generation metadata. Reading
+    // preview coordinates here would expand 10,000 translated nodes per frame,
+    // even while the episode panel is closed.
+    const showProgress = !!start || opened || continuing.test(prompt);
+    const nodes = useAgentStore(({ canvasContext: ctx }) => {
+        if (!showProgress || !ctx || ctx.signal.aborted || ctx.snapshot.projectId !== project) return;
+        return ctx.session && !ctx.session.signal.aborted ? ctx.session.getMetadataNodes() : ctx.snapshot.nodes;
+    });
     const board = useMemo<Evidence[]>(() => {
-        if (!nodes || (!start && !opened && !continuing.test(prompt))) return [];
+        if (!nodes) return [];
         const groups = new Map<string, string[]>();
         for (const { node, record } of indexShots(nodes)) {
             const episode = record.episode || "未分集";
@@ -56,7 +63,7 @@ export function Episodes({ project, book, start, prompt = "", fill, disabled }: 
             category: "进度",
             manual: true,
         }));
-    }, [nodes, !!start, opened, continuing.test(prompt)]);
+    }, [nodes]);
     const progress = useMemo(() => [...board, ...index.progress], [board, index]);
     const hits = useMemo(() => {
         const past = index.recommend(prompt);

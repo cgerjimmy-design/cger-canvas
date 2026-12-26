@@ -42,7 +42,7 @@ export function createCanvasView(session: CanvasSession, container: { readonly c
     let snapshot: CanvasViewSnapshot = Object.freeze({ tool: "pan", miniMapOpen: false });
     const listeners = new Set<() => void>();
     let hover: { owner: object; nodeId: string } | null = null;
-    let animation: { nodeId: string; controller: AbortController } | null = null;
+    let animation: { nodeId: string; viewport: CanvasSnapshot["viewport"]; stop: () => void } | null = null;
 
     function getContainer() {
         signal.throwIfAborted();
@@ -79,10 +79,9 @@ export function createCanvasView(session: CanvasSession, container: { readonly c
         if (!node) throw new PluginError("PLUGIN_NOT_FOUND");
         const rect = element.getBoundingClientRect();
         const target = focusViewportForNode(node, rect, measureFocusFrame(element, nodeId));
-        animation?.controller.abort(new PluginError("PLUGIN_INACTIVE"));
-        const current = { nodeId, controller: new AbortController() };
-        animation = current;
-        const operationSignal = AbortSignal.any([signal, callerSignal, current.controller.signal, ...(canvas ? [canvas.signal] : [])]);
+        const operationSignal = AbortSignal.any([signal, callerSignal, ...(canvas ? [canvas.signal] : [])]);
+        operationSignal.throwIfAborted();
+        animation?.stop();
         return new Promise<void>((resolve, reject) => {
             let frame: number | null = null;
             let startTime: number | null = null;
@@ -96,6 +95,10 @@ export function createCanvasView(session: CanvasSession, container: { readonly c
                 if (error === undefined) resolve();
                 else reject(error);
             };
+            // A valid focus may be superseded by navigation or undo. Only caller
+            // cancellation and actual failures should reject the command.
+            const current = { nodeId, viewport: graph.viewport, stop: () => finish() };
+            animation = current;
             const abort = () => finish(operationSignal.reason);
             operationSignal.addEventListener("abort", abort, { once: true });
             const check = () => {
@@ -111,8 +114,10 @@ export function createCanvasView(session: CanvasSession, container: { readonly c
                     const progress = Math.min((now - startTime) / 450, 1);
                     const eased = 1 - Math.pow(1 - progress, 3);
                     const viewport = { x: start.x + (target.x - start.x) * eased, y: start.y + (target.y - start.y) * eased, k: start.k + (target.k - start.k) * eased };
+                    current.viewport = viewport;
                     if (canvas) canvas.setViewport(viewport);
                     else session.setViewport(viewport, { kind: "ui" });
+                    if (finished) return;
                     check();
                     if (progress < 1) frame = requestAnimationFrame(step);
                     else finish();
@@ -121,11 +126,14 @@ export function createCanvasView(session: CanvasSession, container: { readonly c
             try {
                 check();
                 clearHover();
+                if (finished) return;
                 check();
                 if (canvas) canvas.setSelection({ nodeIds: [nodeId], connectionId: null });
                 else session.setSelection({ nodeIds: [nodeId], connectionId: null }, { kind: "ui" });
+                if (finished) return;
                 check();
                 onFocus();
+                if (finished) return;
                 check();
                 frame = requestAnimationFrame(step);
             } catch (error) { finish(error); }
@@ -133,9 +141,16 @@ export function createCanvasView(session: CanvasSession, container: { readonly c
     }
 
     const unsubscribe = session.subscribe(() => {
-        const nodes = session.getSnapshot().nodes;
+        const frame = session.getRenderFrame();
+        const { viewport } = "read" in frame ? frame.base : frame;
+        const nodes = session.getMetadataNodes();
         if (hover && !nodes.some((node) => node.id === hover!.nodeId)) clearHover();
-        if (animation && !nodes.some((node) => node.id === animation!.nodeId)) animation.controller.abort(new PluginError("PLUGIN_NOT_FOUND"));
+        if (!animation) return;
+        const expected = animation.viewport;
+        if (viewport.x !== expected.x || viewport.y !== expected.y || viewport.k !== expected.k
+            || !nodes.some((node) => node.id === animation!.nodeId)) {
+            animation.stop();
+        }
     });
     signal.addEventListener("abort", () => { unsubscribe(); listeners.clear(); clearHover(); }, { once: true });
 
@@ -143,25 +158,25 @@ export function createCanvasView(session: CanvasSession, container: { readonly c
         scope,
         getSnapshot() {
             signal.throwIfAborted();
-            session.getSnapshot();
+            session.getRenderFrame();
             return snapshot;
         },
         subscribe(listener) {
             signal.throwIfAborted();
-            session.getSnapshot();
+            session.getRenderFrame();
             listeners.add(listener);
             return () => { listeners.delete(listener); };
         },
         setTool(tool) {
             signal.throwIfAborted();
-            session.getSnapshot();
+            session.getRenderFrame();
             if (snapshot.tool === tool) return;
             snapshot = Object.freeze({ ...snapshot, tool });
             publish();
         },
         setMiniMap(open) {
             signal.throwIfAborted();
-            session.getSnapshot();
+            session.getRenderFrame();
             if (snapshot.miniMapOpen === open) return;
             snapshot = Object.freeze({ ...snapshot, miniMapOpen: open });
             publish();
@@ -174,6 +189,7 @@ export function createCanvasView(session: CanvasSession, container: { readonly c
             const viewport = sanitizeViewport(canvas.getSnapshot().viewport);
             const safeScale = Number.isFinite(scale) && scale > 0 ? scale : viewport.k;
             const k = Math.min(Math.max(safeScale, 0.05), 5);
+            animation?.stop();
             canvas.setViewport({ x: rect.width / 2 - ((rect.width / 2 - viewport.x) / viewport.k) * k, y: rect.height / 2 - ((rect.height / 2 - viewport.y) / viewport.k) * k, k });
             const result = canvas.getSnapshot();
             signal.throwIfAborted();
@@ -183,6 +199,7 @@ export function createCanvasView(session: CanvasSession, container: { readonly c
         resetViewport(canvas) {
             if (canvas.projectId !== session.projectId) throw new PluginError("PLUGIN_PROJECT_CHANGED");
             const rect = getContainer().getBoundingClientRect();
+            animation?.stop();
             canvas.setViewport({ x: rect.width / 2, y: rect.height / 2, k: 1 });
             const result = canvas.getSnapshot();
             signal.throwIfAborted();
@@ -198,7 +215,7 @@ export function createCanvasView(session: CanvasSession, container: { readonly c
             const allNodes = canvas.getSnapshot().nodes;
             const filterIds = nodeIds?.length ? new Set(nodeIds) : null;
             const targets = filterIds ? allNodes.filter((item) => filterIds.has(item.id)) : allNodes;
-            animation?.controller.abort(new PluginError("PLUGIN_INACTIVE"));
+            animation?.stop();
             const nextViewport = targets.length
                 ? fitViewportForNodes(targets, { width: rect.width, height: rect.height }, { bottomInset, maxScale: 1.25, padding: 72 })
                 : { x: rect.width / 2, y: rect.height / 2, k: 1 };

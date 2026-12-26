@@ -18,7 +18,8 @@ export function registerCanvasNodeActions(session: CanvasSession, onGroupedSelec
         if (session.signal.aborted || context.canvas?.projectId !== session.projectId) throw new PluginError("PLUGIN_PROJECT_CHANGED");
         const { nodes } = context.canvas.getSnapshot();
         const selected = new Set(nodeIds);
-        if (!selected.size || nodeIds.some((id) => !nodes.some((node) => node.id === id))) throw new PluginError("PLUGIN_NOT_FOUND");
+        const existing = new Set(nodes.map((node) => node.id));
+        if (!selected.size || nodeIds.some((id) => !existing.has(id))) throw new PluginError("PLUGIN_NOT_FOUND");
         return { nodes, selected };
     };
     const contributions: PluginCommand<{ nodeIds: string[] }, CanvasSnapshot>[] = [

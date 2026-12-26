@@ -86,7 +86,7 @@ export function useCanvasTasks(session: CanvasSession, cancel: (signal: AbortSig
     const reconciling = useRef<Promise<number> | null>(null);
 
     useEffect(() => session.subscribe(() => {
-        const nodes = session.getSnapshot().nodes;
+        const nodes = session.getMetadataNodes();
         for (const item of live.current.values()) {
             if (!hasBinding(nodes, projectId, item.binding)) {
                 if (item.slot) item.slot.abort(new ModelExecutionError("MODEL_TASK_CANCELLED"));
@@ -210,7 +210,7 @@ export function useCanvasTasks(session: CanvasSession, cancel: (signal: AbortSig
     function collectProjectBindings(filterNodeId?: string): Binding[] {
         const found: Binding[] = [];
         const seen = new Set<string>();
-        for (const node of session.getSnapshot().nodes) {
+        for (const node of session.getMetadataNodes()) {
             if (filterNodeId && node.id !== filterNodeId) continue;
             for (const binding of node.metadata?.tasks ?? []) {
                 if (!isCanvasTaskBinding(projectId, node, binding) || seen.has(binding.taskId)) continue;

@@ -44,6 +44,8 @@ export type ScriptArgs = {
 };
 
 export type ScriptHost = {
+    /** Bound by the trusted browser adapter for a single built-in video call. Not exposed to call scripts. */
+    reservedVideo?: (body: unknown, submission: string | undefined) => { url: string; token: string };
     mapUrl: (url: string) => string;
     toBlob: (source: string | Blob) => Promise<Blob>;
     toDataUrl: (source: string | Blob) => Promise<string>;
@@ -65,7 +67,7 @@ function pluginHeaders(extra?: Record<string, string>, hasJsonBody = false): Rec
     return { ...headers, ...extra };
 }
 
-const secretName = /authorization|api[-_]?key|access[-_]?key|token|secret|password|passwd|signature|credential|^key$/i;
+const secretName = /reservation|authorization|api[-_]?key|access[-_]?key|token|secret|password|passwd|signature|credential|^key$/i;
 
 function kilobytes(bytes: number) {
     return `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -189,13 +191,20 @@ function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, option
         // Saved video scripts also pass through here. Never time out or replay a submission.
         const check = Boolean(options?.cgerQuery || options?.statusQuery) && method === "get";
         const isBinaryDownload = opts?.responseType === "blob" || opts?.responseType === "arraybuffer";
+        // Only the original POST may spend a hold. In particular, receipt lookups
+        // after a lost reply never carry a reservation or use the reserved route.
+        const claim = method === "post" ? host.reservedVideo : undefined;
+        if (claim && path !== "/videos") throw new ModelExecutionError("MODEL_TASK_CONFLICT");
+        const reserved = claim?.(body, opts?.headers?.["Idempotency-Key"]);
         const response = await traceRequest({
             method,
+            ...(reserved ? { adapter: "fetch", fetchOptions: { redirect: "error", credentials: "omit" } } : {}),
             timeout: check ? (isBinaryDownload ? 120_000 : 20_000) : undefined,
-            url: pluginUrl(config, path, host),
+            url: reserved?.url ?? pluginUrl(config, path, host),
             data: method === "post" ? body : undefined,
             params: opts?.params,
-            headers: pluginHeaders({ Authorization: `Bearer ${config.apiKey}`, ...opts?.headers }, method === "post" && !isForm && body !== undefined),
+            headers: pluginHeaders({ Authorization: `Bearer ${config.apiKey}`, ...opts?.headers,
+                ...(reserved ? { "X-CGER-Reservation": reserved.token } : {}) }, method === "post" && !isForm && body !== undefined),
             responseType: opts?.responseType === "blob" ? "arraybuffer" : opts?.responseType || "json",
             signal: options?.signal,
         }, options?.onUpstream).catch((error: unknown) => {

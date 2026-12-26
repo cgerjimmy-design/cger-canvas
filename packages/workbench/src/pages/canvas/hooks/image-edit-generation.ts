@@ -1,3 +1,4 @@
+import { assertCanSubmit } from "@workbench/components/canvas/shots/production-generation";
 import { checkGenerationBalance } from "@workbench/lib/canvas/generation-balance";
 import { commitHostTransaction } from "@workbench/lib/canvas/host-transaction";
 import type { Dispatch, SetStateAction } from "react";
@@ -61,7 +62,11 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
             settings.openConfigDialog(true, "builtin:channels", config.model);
             throw new ModelExecutionError("MODEL_CONFIG_MISSING");
         }
-        if (config) await checkGenerationBalance(session, node, config, false, context.signal);
+        if (config) {
+            assertCanSubmit(session, nodeId);
+            await checkGenerationBalance(session, node, config, false, context.signal);
+            assertCanSubmit(session, nodeId);
+        }
         const metadata = (resource.storageKey ? resource.storageKey === node.metadata?.storageKey : resource.url === node.metadata?.content) ? node.metadata : undefined;
         const references = [{ id: node.id, name: `${node.title || node.id}.png`, type: metadata?.mimeType || "image/png", dataUrl: resource.url, storageKey: resource.storageKey }];
         const prompt = mask ? `参考${imageReferenceLabel(0)}为原图，${imageReferenceLabel(1)}是在原图上用蓝色半透明标注出的待修改区域。请只修改蓝色标注覆盖的区域，其余区域与原图保持完全一致，输出与原图相同尺寸的完整图片，并且结果中不要保留任何蓝色标注。修改要求：${mask.prompt}` : buildAnglePrompt((input as AngleInput).params);

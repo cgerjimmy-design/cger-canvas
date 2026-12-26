@@ -1,6 +1,7 @@
 import { useVideoProgress, videoProgressKey } from "@workbench/stores/canvas/use-video-progress";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, lazy, Suspense } from "react";
 import {
+    ClipboardList,
     ArrowDown,
     PanelsTopLeft,
     ArrowUp,
@@ -23,9 +24,11 @@ import { addShots, availableMedia, branch, imageToVideo, lastShot, markedRefs, p
 import "./shots.css";
 import { DramaStudio } from "./drama-studio";
 
-type Tab = "drama" | "list" | "build" | "compare";
+const Production = lazy(() => import("./production"));
+type Tab = "production" | "drama" | "list" | "build" | "compare";
 type Params = {
     session: CanvasSession;
+    recoverOrderOnly: (nodeId: string) => Promise<unknown>;
     center: () => { x: number; y: number };
     start: Tab | "auto";
     close: () => void;
@@ -85,7 +88,7 @@ function useDraft(project: string) {
     return [draft, save] as const;
 }
 
-export function Shots({ session, center, start, close, locate, append }: Params) {
+export function Shots({ session, center, start, close, locate, append, recoverOrderOnly }: Params) {
     const { nodes, connections, selection } = session.getSnapshot();
     const progress = useVideoProgress();
     const imagesAndAudio = useMemo(() => availableMedia(nodes), [nodes]);
@@ -188,6 +191,7 @@ export function Shots({ session, center, start, close, locate, append }: Params)
                     {(
                         [
                             ["list", ListVideo, "镜头清单"],
+                            ["production", ClipboardList, "制作工作单"],
                             ["build", Clapperboard, "批量分镜"],
                             ["drama", PanelsTopLeft, "短剧制作"],
                             ["compare", SplitSquareHorizontal, "素材对比"],
@@ -214,6 +218,12 @@ export function Shots({ session, center, start, close, locate, append }: Params)
                     <div className="sb-error" role="alert">
                         {problem}
                     </div>
+                )}
+                {tab === "production" && (
+                    <Suspense fallback={<p role="status">正在读取制作工作单…</p>}>
+                        <Production session={session} locate={locate} append={append} recoverOrderOnly={recoverOrderOnly}
+                            initial={picked.length ? picked : selected} close={close} compare={() => change("compare")} />
+                    </Suspense>
                 )}
                 {tab === "drama" && <DramaStudio key={session.projectId} session={session} locate={locate} center={center} append={append} />}
                 {tab === "build" && (

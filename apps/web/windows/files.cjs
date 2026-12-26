@@ -172,6 +172,36 @@ function createFiles(data, pick, reveal) {
         return transfer(dir,req,false);
     }
     const ready = path.join(box, "ready.json");
+    let cancelWait;
+    function pollOrWait(instance) {
+        // Arm first, scan second. Only link() consumes requests and checks the owner.
+        ensure(!cancelWait);
+        return new Promise((resolve, reject) => {
+            let watcher, timer, finished = false;
+            const finish = (cancel = false) => {
+                if (finished) return;
+                finished = true;
+                clearTimeout(timer);
+                watcher?.close();
+                cancelWait = undefined;
+                try {
+                    resolve(cancel ? {idle:true} : link({op:"poll",instance}) || {idle:true});
+                } catch (err) { reject(err); }
+            };
+            cancelWait = () => finish(true);
+            timer = setTimeout(() => finish(), 260);
+            try {
+                watcher = fs.watch(box, (_, name) => {
+                    if (!name || name === "ready.json" || /^q-[a-f0-9-]{36}\.json$/.test(name)) finish();
+                });
+                watcher.on("error", () => watcher.close());
+                if (fs.readdirSync(box).some(name => /^q-[a-f0-9-]{36}\.json$/.test(name))) finish();
+            } catch {
+                // Keep the timeout and the same ownership checks if watching fails.
+                watcher?.close();
+            }
+        });
+    }
     function link(req) {
         const {op, instance, id} = req;
         if (op === "ready") {
@@ -179,15 +209,17 @@ function createFiles(data, pick, reveal) {
             fs.mkdirSync(box,{recursive:true,mode:0o700});
             for (const dir of ["inbox","outbox"]) within(box,[dir],true);
             write(ready,JSON.stringify({instance}));
+            cancelWait?.();
             nonce=instance;
             return true;
         }
         check(box);
         fileInfo(ready);
         ensure(nonce && instance === nonce && JSON.parse(fs.readFileSync(ready,"utf8")).instance === nonce);
-        if (op === "disconnect") {fs.unlinkSync(ready);nonce="";return true;}
+        if (op === "disconnect") {cancelWait?.();fs.unlinkSync(ready);nonce="";return true;}
         if (op === "folder") return reveal(box);
         if (op === "poll") {
+            if (req.wait === true) return pollOrWait(instance);
             const name = fs.readdirSync(box).find(n=>/^q-[a-f0-9-]{36}\.json$/.test(n));
             if (!name) return false;
             const file = path.join(box,name);
@@ -203,6 +235,7 @@ function createFiles(data, pick, reveal) {
         return transfer(target ? check(target) : within(box,[op==="mediaRead"?"inbox":"outbox"]),req,true);
     }
     return {folder,root,link,dispose() {
+        cancelWait?.();
         for (const key of streams.keys()) close(key);
         if (nonce) try {link({op:"disconnect",instance:nonce});} catch {}
     }};

@@ -119,12 +119,34 @@ tool("canvas_query", "按类型、文字、选区或组分页读取画布。后�
     projectId: id.optional(),
     ...original.canvas_get_state.shape,
 });
+const batchRead = z.discriminatedUnion("kind", [
+    z.object({
+        kind: z.literal("query"), ...original.canvas_get_state.shape,
+        ids: z.array(id).max(200).optional(), keyword: z.string().max(1024).optional(),
+    }).strict(),
+    z.object({ kind: z.literal("nodes"), ids: z.array(id).min(1).max(50) }).strict(),
+    z.object({ kind: z.literal("edges"), ...options, keyword: z.string().max(1024).optional(), nodeId: id.optional() }).strict(),
+    z.object({ kind: z.literal("group"), groupId: id }).strict(),
+]);
+export type BatchRead = z.infer<typeof batchRead>;
+tool("canvas_read_batch", "在一个项目的同一快照上一次读取 1 至 12 项，按输入顺序返回。query 读概览，nodes 按 ids 读详情，edges 查连线，group 按 groupId 查成员。只读，无模型调用。", {
+    ...project, expectedViewVersion: id.optional(), reads: z.array(batchRead).min(1).max(12),
+});
 tool("canvas_node_list", "分页列出节点。", { ...project, ...original.canvas_get_state.shape });
 tool("canvas_node_get", "按 ID 获取节点完整文字、提示词、参数和分组。", { ...project, ids: z.array(id).min(1).max(50) });
 tool("canvas_edge_list", "列出输入和输出连线，可指定 nodeId。", { ...project, nodeId: id.optional(), ...options });
 tool("canvas_edge_get", "根据 ID 读取指定连线。", { ...project, id });
 tool("canvas_group_list", "列出所有组和成员。", { ...project, ...options });
 tool("canvas_group_get", "查询指定分组的成员和参数。", { ...project, groupId: id });
+export const proposalSchema = z.object({
+    changes: z.array(z.object({
+        id, field: z.enum(["title","prompt","content"]),
+        before: prompt, after: prompt.min(1),
+    }).strict()).min(1).max(200),
+}).strict();
+tool("canvas_propose_edits", "提交镜头改稿草稿，逐项传 id、field、before 原文、after 新文。只送到分镜表的制作工作单，必须由人查看差异并应用，绝不发起生成。", {
+    ...project, commandId: token, expectedViewVersion: id, ...proposalSchema.shape,
+}, false);
 tool("canvas_preview", "预演最多 200 条原子编辑，含实际布局和删除清单。不生成。审阅后用同一 commandId 调 canvas_apply。", { ...change, ops });
 tool("canvas_apply", "提交已预演的 commandId，校验画布版本。重复调用返回回执。", { ...project, commandId: token }, false);
 tool("canvas_graph_actions", "批量编辑。preview=true 预演；删除或断线自动进入预演。生成须另用 canvas_run。", { ...edit, ops }, false);

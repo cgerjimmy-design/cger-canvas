@@ -1,4 +1,5 @@
 import localforage from "localforage";
+import { isProjectSnapshot, validateLargeSnapshot } from "./project-snapshot";
 import type { StorageAdapter, StorageCollection } from "@infinite-canvas/shared/storage";
 import { canvasDocumentSchema, sameCanvasVideoRun, type CanvasDocument, type PluginStandaloneWork } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { pluginSyncStorageKey } from "@infinite-canvas/shared/sync-data";
@@ -72,9 +73,15 @@ export function createBrowserStorage(): StorageAdapter {
         projects: {
             getItem: projects.getItem.bind(projects), iterate: projects.iterate.bind(projects),
             async setItem(key, value) {
-                const parsed = canvasDocumentSchema.safeParse(value);
-                if (!parsed.success || parsed.data.id !== key) throw new StorageError("STORAGE_INVALID");
-                await projects.setItem(key, structuredClone(value));
+                const owned = isProjectSnapshot(value);
+                if (owned && value.nodes.length >= 2500 && typeof document !== "undefined" && !document.hidden) {
+                    await validateLargeSnapshot(key, value);
+                } else {
+                    const parsed = canvasDocumentSchema.safeParse(value);
+                    if (!parsed.success || parsed.data.id !== key) throw new StorageError("STORAGE_INVALID");
+                }
+                // A store-owned snapshot cannot be changed by its caller.
+                await projects.setItem(key, owned ? value : structuredClone(value));
                 return value;
             },
             async removeItem(key) {

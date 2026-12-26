@@ -29,7 +29,8 @@ export function registerCanvasToolbar(session: CanvasSession, view: CanvasViewCo
         locations: ["canvas.toolbar"],
         transform: ({ ctx, canvas, target, items }) => {
             if (target.location !== "canvas.toolbar" || session.signal.aborted || view.scope.signal.aborted || canvas.projectId !== session.projectId) return items;
-            const snapshot = canvas.getSnapshot();
+            const frame = session.getRenderFrame();
+            const snapshot = "read" in frame ? frame.base : frame;
             const tool = view.getSnapshot().tool;
             const panel = getPanel();
             const options = { scope: canvas.scope, signal: canvas.signal };
@@ -56,7 +57,7 @@ export function registerCanvasToolbar(session: CanvasSession, view: CanvasViewCo
                     const nodeId = selected[0];
                     if (nodeId) return ctx.commands.execute(canvasFocusNode, { nodeId }, options).catch((error) => failed(error, "暂时无法定位节点，请重试。"));
                 } },
-                { id: "builtin:auto-arrange", type: "action", title: snapshot.selection.nodeIds.length >= 2 ? "整理选中排版" : "一键整理排版", disabled: resolveMovableUnits(snapshot.nodes).length < 2, icon: <LayoutGrid />, run: () => {
+                { id: "builtin:auto-arrange", type: "action", title: snapshot.selection.nodeIds.length >= 2 ? "整理选中排版" : "一键整理排版", disabled: "read" in frame ? snapshot.nodes.length < 2 : resolveMovableUnits(snapshot.nodes).length < 2, icon: <LayoutGrid />, run: () => {
                     const latest = canvas.getSnapshot();
                     const selected = new Set(latest.selection.nodeIds);
                     const patches = autoArrangeCanvasNodes(latest.nodes, latest.connections, selected.size >= 2 ? selected : undefined);

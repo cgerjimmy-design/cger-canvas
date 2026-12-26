@@ -99,6 +99,10 @@ export function createBrowserModels(): ModelAdapter {
             const host = createBrowserScriptHost(options?.signal);
             const lazy = call.scriptId === "cger-video" && request.options.fidelity &&
                 builtinCallScripts.some(s => s.id === call.scriptId && s.source === call.script);
+            if (options?.reservedVideo) {
+                if (!lazy || !options.cgerSubmissionId) throw new ModelExecutionError("MODEL_TASK_CONFLICT");
+                host.reservedVideo = options.reservedVideo;
+            }
             try {
                 const submission = await executeModel({ ...browserRun(call, options), ...request, action: "video",
                     options: call.scriptId === "cger-video" && options?.cgerSubmissionId

@@ -36,7 +36,7 @@ function NodeKindIcon({ type }: { type: string }) {
 
 export function CanvasLiveTasksPill({ session, canvasScope }: { session: CanvasSession; canvasScope: ScopeBinding }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
+    const nodes = useSyncExternalStore(session.subscribe, session.getMetadataNodes);
     const socketState = useSyncExternalStore(subscribeLocalSocketStatus, getLocalSocketSnapshot);
     const videoProgress = useVideoProgress();
     const [open, setOpen] = useState(false);
@@ -47,7 +47,7 @@ export function CanvasLiveTasksPill({ session, canvasScope }: { session: CanvasS
     const entries = useMemo<TaskEntry[]>(() => {
         const localMode = Boolean(models.tasks);
         const list: TaskEntry[] = [];
-        for (const node of snapshot.nodes) {
+        for (const node of nodes) {
             if (node.type === CanvasNodeType.Group) continue;
             const meta = node.metadata;
             if (!meta) continue;
@@ -82,7 +82,7 @@ export function CanvasLiveTasksPill({ session, canvasScope }: { session: CanvasS
             }
         }
         return list.sort((a, b) => (a.submittedAt ?? Infinity) - (b.submittedAt ?? Infinity));
-    }, [session.projectId, snapshot.nodes, videoProgress]);
+    }, [session.projectId, nodes, videoProgress]);
 
     const runningCount = entries.filter((e) => e.state === "running").length;
     const pendingSyncCount = entries.length - runningCount;

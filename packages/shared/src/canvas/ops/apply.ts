@@ -30,46 +30,114 @@ export const canvasDocumentOpSchema: z.ZodType<CanvasDocumentOp> = z.discriminat
     z.object({ type: z.literal("replace_graph"), graph: canvasGraphSchema }).strict(),
 ]);
 
+/** 预演与事务共用单节点校验，组成员关系由完整图校验。 */
+export function prepareAddedNode(node: CanvasNodeData, hasId: (id: string) => boolean) {
+    if (hasId(node.id)) throw new Error("NODE_ID_EXISTS");
+    return canvasNodeSchema.parse(structuredClone(node));
+}
+
 /**
  * 只应用文档修改；不生成 ID、不读写存储、不触发 UI 或模型调用。
  * 任意操作失败时输入文档保持原样，调用者不会取得部分结果。
  */
 export function applyOps<T extends CanvasGraph>(document: T, ops: CanvasDocumentOp[]): T {
+    const draft = createGraphDraft(document);
+    for (const op of ops) draft.apply(op);
+    return draft.finish();
+}
+
+/** 事务私有草稿。预演可逐步查询节点，最终仍由同一套完整图校验收口。 */
+export function createGraphDraft<T extends CanvasGraph>(document: T) {
     let { nodes, connections } = document;
-    for (const op of ops) {
+    // 索引仅在当前事务内有效，结构变化后按需重建。首次写入时复制数组。
+    let nodeIndex: Map<string, number> | undefined;
+    let edgeIndex: { ids: Set<string>; links: Map<string, Set<string>> } | undefined;
+    function getNodeIndex() {
+        if (!nodeIndex) {
+            nodeIndex = new Map();
+            for (const [index, node] of nodes.entries()) {
+                if (!nodeIndex.has(node.id)) nodeIndex.set(node.id, index);
+            }
+        }
+        return nodeIndex;
+    }
+    let ownsNodes = false;
+    let checked = false;
+    let ownsConnections = false;
+    function apply(op: CanvasDocumentOp) {
+        // A unique, ungrouped addition cannot invalidate the membership or
+        // endpoints of an already checked graph. Other additions still require
+        // the full membership pass, including forward references in applyOps.
+        if (op.type !== "connect_nodes" && op.type !== "group_nodes" && op.type !== "move_nodes" &&
+            !(op.type === "add_node" && op.node.metadata?.groupId === undefined)) checked = false;
         switch (op.type) {
             case "add_node": {
-                if (nodes.some((node) => node.id === op.node.id)) throw new Error("NODE_ID_EXISTS");
-                nodes = [...nodes, canvasNodeSchema.parse(structuredClone(op.node))];
+                const index = getNodeIndex();
+                const node = prepareAddedNode(op.node, id => index.has(id));
+                if (!ownsNodes) nodes = nodes.slice();
+                ownsNodes = true;
+                index.set(node.id, nodes.length);
+                nodes.push(node);
                 break;
             }
             case "update_node": {
-                if (!nodes.some((node) => node.id === op.id)) throw new Error("NODE_NOT_FOUND");
+                const index = getNodeIndex().get(op.id);
+                if (index === undefined) throw new Error("NODE_NOT_FOUND");
                 const patch = op.patch && nodePatchSchema.parse(structuredClone(op.patch));
                 const metadata = op.metadata && nodeMetadataSchema.parse(structuredClone(op.metadata));
-                if (patch?.position) nodes = moveNodes(nodes, [{ id: op.id, ...patch.position }]);
-                nodes = nodes.map((node) => {
-                    if (node.id !== op.id) return node;
+                if (patch?.position) nodes = moveNodes(nodes, getNodeIndex(), [{ id: op.id, ...patch.position }]);
+                if (!ownsNodes && !patch?.position) nodes = nodes.slice();
+                ownsNodes = true;
+                const update = (node: CanvasNodeData) => {
                     const changes = { ...patch?.metadata, ...metadata };
                     const updated = { ...node, ...patch, metadata: patch?.metadata || metadata ? { ...node.metadata, ...changes, ...(changes.prompt !== undefined && changes.composerContent === undefined ? { composerContent: changes.prompt } : {}) } : node.metadata };
                     nodePropertiesSchema.parse(updated);
                     return updated;
-                });
+                };
+                if (getNodeIndex().size === nodes.length) nodes[index] = update(nodes[index]);
+                else nodes = nodes.map(node => node.id === op.id ? update(node) : node);
                 break;
             }
-            case "move_nodes": nodes = moveNodes(nodes, op.items); break;
+            case "move_nodes": nodes = moveNodes(nodes, getNodeIndex(), op.items); break;
             case "group_nodes": {
-                if (op.ids.some((id) => !nodes.some((node) => node.id === id))) throw new Error("NODE_NOT_FOUND");
-                if (nodes.some((node) => node.id === op.id)) throw new Error("NODE_ID_EXISTS");
-                const members = collectGroupMemberNodes(new Set(op.ids), nodes);
+                if (op.ids.some((id) => !getNodeIndex().has(id))) throw new Error("NODE_NOT_FOUND");
+                if (getNodeIndex().has(op.id)) throw new Error("NODE_ID_EXISTS");
+                const ids = new Set(op.ids);
+                const index = getNodeIndex();
+                // 普通未分组成员无需展开旧组或删边。按文档顺序插入组框。
+                if (index.size === nodes.length && ids.size >= 2) {
+                    const offsets = Array.from(ids, id => index.get(id)!).sort((a, b) => a - b);
+                    const members = offsets.map(offset => nodes[offset]);
+                    if (members.every(node => node.type !== CanvasNodeType.Group && node.metadata?.groupId == null)) {
+                        const rect = getGroupWrapRect(members);
+                        const group: CanvasNodeData = {
+                            id: op.id, type: CanvasNodeType.Group, title: op.title,
+                            position: { x: rect.x, y: rect.y }, width: rect.width, height: rect.height, metadata: {},
+                        };
+                        if (!ownsNodes) nodes = nodes.slice();
+                        ownsNodes = true;
+                        for (const offset of offsets) {
+                            const node = nodes[offset];
+                            nodes[offset] = { ...node, metadata: { ...node.metadata, groupId: group.id } };
+                        }
+                        nodes.splice(offsets[0], 0, group);
+                        for (let i = offsets[0]; i < nodes.length; i++) index.set(nodes[i].id, i);
+                        // 原分组操作返回新连接数组，保留引用变化语义。
+                        if (!ownsConnections) connections = connections.slice();
+                        ownsConnections = true;
+                        return;
+                    }
+                }
+                checked = false;
+                const members = collectGroupMemberNodes(ids, nodes);
                 if (members.length < 2) throw new Error("GROUP_REQUIRES_MEMBERS");
                 const rect = getGroupWrapRect(members);
                 const group: CanvasNodeData = { id: op.id, type: CanvasNodeType.Group, title: op.title, position: { x: rect.x, y: rect.y }, width: rect.width, height: rect.height, metadata: {} };
-                ({ nodes, connections } = applyGroupSelection(new Set(op.ids), nodes, connections, group)!);
+                ({ nodes, connections } = applyGroupSelection(ids, nodes, connections, group)!);
                 break;
             }
             case "ungroup_nodes": {
-                if (op.ids.some((id) => !nodes.some((node) => node.id === id))) throw new Error("NODE_NOT_FOUND");
+                if (op.ids.some((id) => !getNodeIndex().has(id))) throw new Error("NODE_NOT_FOUND");
                 const result = applyUngroupSelection(new Set(op.ids), nodes, connections);
                 if (!result) throw new Error("GROUP_NOT_FOUND");
                 ({ nodes, connections } = result);
@@ -78,20 +146,36 @@ export function applyOps<T extends CanvasGraph>(document: T, ops: CanvasDocument
             case "set_group_members": ({ nodes, connections } = setGroupMembers(op.groupId, new Set(op.nodeIds), nodes, connections)); break;
             case "delete_node": {
                 const ids = new Set(op.ids);
-                if (op.ids.some((id) => !nodes.some((node) => node.id === id))) throw new Error("NODE_NOT_FOUND");
+                if (op.ids.some((id) => !getNodeIndex().has(id))) throw new Error("NODE_NOT_FOUND");
                 nodes = nodes.filter((node) => !ids.has(node.id)).map((node) => node.metadata?.groupId && ids.has(node.metadata.groupId) ? { ...node, metadata: { ...node.metadata, groupId: undefined } } : node);
                 connections = connections.filter((edge) => !ids.has(edge.fromNodeId) && !ids.has(edge.toNodeId));
                 break;
             }
-            case "delete_connections": connections = op.all ? [] : connections.filter((edge) => !op.ids.includes(edge.id)); break;
+            case "delete_connections": {
+                const ids = new Set(op.ids);
+                connections = op.all ? [] : connections.filter((edge) => !ids.has(edge.id));
+                break;
+            }
             case "connect_nodes": {
                 const edge = op.connection;
-                if (!nodes.some((node) => node.id === edge.fromNodeId) || !nodes.some((node) => node.id === edge.toNodeId)) throw new Error("NODE_NOT_FOUND");
-                if (nodes.find((node) => node.id === edge.toNodeId)?.type === CanvasNodeType.Group) throw new Error("GROUP_CONNECTION_TARGET");
-                if (!connections.some((item) => item.fromNodeId === edge.fromNodeId && item.toNodeId === edge.toNodeId)) {
-                    if (connections.some((item) => item.id === edge.id)) throw new Error("CONNECTION_ID_EXISTS");
-                    connections = [...connections, connectionSchema.parse(structuredClone(edge))];
+                const target = getNodeIndex().get(edge.toNodeId);
+                if (!getNodeIndex().has(edge.fromNodeId) || target === undefined) throw new Error("NODE_NOT_FOUND");
+                if (nodes[target].type === CanvasNodeType.Group) throw new Error("GROUP_CONNECTION_TARGET");
+                if (!edgeIndex) {
+                    edgeIndex = { ids: new Set(), links: new Map() };
+                    for (const existing of connections) {
+                        edgeIndex.ids.add(existing.id);
+                        addLink(edgeIndex.links, existing);
+                    }
                 }
+                if (edgeIndex.links.get(edge.fromNodeId)?.has(edge.toNodeId)) break;
+                if (edgeIndex.ids.has(edge.id)) throw new Error("CONNECTION_ID_EXISTS");
+                const parsed = connectionSchema.parse(structuredClone(edge));
+                if (!ownsConnections) connections = connections.slice();
+                ownsConnections = true;
+                connections.push(parsed);
+                edgeIndex.ids.add(parsed.id);
+                addLink(edgeIndex.links, parsed);
                 break;
             }
             case "replace_graph": {
@@ -118,36 +202,69 @@ export function applyOps<T extends CanvasGraph>(document: T, ops: CanvasDocument
                 break;
             }
         }
+        if (op.type !== "add_node" && op.type !== "update_node" && op.type !== "connect_nodes" && op.type !== "move_nodes") {
+            nodeIndex = undefined;
+            edgeIndex = undefined;
+            ownsNodes = ownsConnections = false;
+        }
     }
-    const byId = new Map(nodes.map((node) => [node.id, node]));
-    if (byId.size !== nodes.length) throw new Error("NODE_ID_EXISTS");
-    for (const node of nodes) {
-        const groupId = node.metadata?.groupId;
-        if (groupId !== undefined && (node.type === CanvasNodeType.Group || byId.get(groupId)?.type !== CanvasNodeType.Group)) throw new Error("GROUP_MEMBER_INVALID");
+    function validate() {
+        if (checked) return;
+        const byId = getNodeIndex();
+        if (byId.size !== nodes.length) throw new Error("NODE_ID_EXISTS");
+        for (const node of nodes) {
+            const groupId = node.metadata?.groupId;
+            if (groupId !== undefined && (node.type === CanvasNodeType.Group || nodes[byId.get(groupId)!]?.type !== CanvasNodeType.Group)) throw new Error("GROUP_MEMBER_INVALID");
+        }
+        const edgeIds = edgeIndex?.ids ?? new Set(connections.map((edge) => edge.id));
+        if (edgeIds.size !== connections.length) throw new Error("CONNECTION_ID_EXISTS");
+        const links = new Map<string, Set<string>>();
+        for (const edge of connections) {
+            if (!byId.has(edge.fromNodeId) || !byId.has(edge.toNodeId)) throw new Error("NODE_NOT_FOUND");
+            if (nodes[byId.get(edge.toNodeId)!]?.type === CanvasNodeType.Group) throw new Error("GROUP_CONNECTION_TARGET");
+            if (links.get(edge.fromNodeId)?.has(edge.toNodeId)) throw new Error("CONNECTION_ID_EXISTS");
+            addLink(links, edge);
+        }
+        checked = true;
     }
-    if (new Set(connections.map((edge) => edge.id)).size !== connections.length) throw new Error("CONNECTION_ID_EXISTS");
-    const links = new Set<string>();
-    for (const edge of connections) {
-        if (!byId.has(edge.fromNodeId) || !byId.has(edge.toNodeId)) throw new Error("NODE_NOT_FOUND");
-        if (byId.get(edge.toNodeId)?.type === CanvasNodeType.Group) throw new Error("GROUP_CONNECTION_TARGET");
-        const key = JSON.stringify([edge.fromNodeId, edge.toNodeId]);
-        if (links.has(key)) throw new Error("CONNECTION_ID_EXISTS");
-        links.add(key);
-    }
-    return nodes === document.nodes && connections === document.connections ? document : { ...document, nodes, connections };
+
+    return {
+        apply,
+        validate,
+        get nodes(): readonly CanvasNodeData[] { return nodes; },
+        node(id: string) { return nodes[getNodeIndex().get(id)!]; },
+        finish() {
+            validate();
+            return nodes === document.nodes && connections === document.connections ? document : { ...document, nodes, connections };
+        },
+    };
 }
 
-function moveNodes(nodes: CanvasNodeData[], items: Extract<CanvasDocumentOp, { type: "move_nodes" }>["items"]) {
-    const byId = new Map(nodes.map((node) => [node.id, node]));
+function addLink(links: Map<string, Set<string>>, edge: CanvasConnection) {
+    const targets = links.get(edge.fromNodeId);
+    if (targets) targets.add(edge.toNodeId);
+    else links.set(edge.fromNodeId, new Set([edge.toNodeId]));
+}
+
+function moveNodes(nodes: CanvasNodeData[], byId: Map<string, number>, items: Extract<CanvasDocumentOp, { type: "move_nodes" }>["items"]) {
+
     const positions = new Map(items.map((item) => {
-        const node = byId.get(item.id);
+        const node = nodes[byId.get(item.id)!];
         if (!node) throw new Error("NODE_NOT_FOUND");
         return [item.id, { x: item.x ?? node.position.x + (item.dx ?? 0), y: item.y ?? node.position.y + (item.dy ?? 0) }] as const;
     }));
+    if (byId.size === nodes.length && !Array.from(positions.keys()).some(id => nodes[byId.get(id)!].type === CanvasNodeType.Group)) {
+        const moved = nodes.slice();
+        for (const [id, position] of positions) {
+            const index = byId.get(id)!;
+            moved[index] = { ...nodes[index], position };
+        }
+        return moved;
+    }
     return nodes.map((node) => {
         const position = positions.get(node.id);
         if (position) return { ...node, position };
-        const group = node.metadata?.groupId ? byId.get(node.metadata.groupId) : undefined;
+        const group = node.metadata?.groupId ? nodes[byId.get(node.metadata.groupId)!] : undefined;
         const target = group && positions.get(group.id);
         return group?.type === CanvasNodeType.Group && target ? { ...node, position: { x: node.position.x + target.x - group.position.x, y: node.position.y + target.y - group.position.y } } : node;
     });

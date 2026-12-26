@@ -79,6 +79,7 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     const requestConfig = resolveModelRequestConfig(config, model);
     const plan = videoRequestPlan(config, prompt, references, options?.videos, options?.audios, requestConfig.scriptId);
     if (plan.errors.length) throw new ModelExecutionError("MODEL_FAILED", plan.errors.join(" "));
+    if (options?.reservedVideo && models.tasks) throw new ModelExecutionError("MODEL_TASK_CONFLICT");
     const result = await models.createVideoTask({
         call: requestConfig, prompt,
         images: references.map((image) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey })),

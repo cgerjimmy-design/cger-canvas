@@ -1,6 +1,12 @@
 const messages: Record<string, string> = {
     CANVAS_DISCONNECTED: "目标网页已断开，请重新连接后继续。",
     CANVAS_NOT_OPEN: "请先打开具体画布，再执行此操作。",
+    SHOT_LOCKED: "镜头已锁定，未执行改动。",
+    STALE_VIEW: "画布已变化，请重新读取并核对。",
+    DRAFT_PENDING: "已有未处理改稿，请先在工作单中核对。",
+    REFERENCE_CHANGED: "请保留参考节点标记和顺序。",
+    TASK_PENDING: "尚有任务待核实。请先查原单。",
+    CANVAS_BUSY: "正在拖动或调整节点，请结束当前操作后重新核对画布。",
     CANVAS_CHANGED: "当前画布已切换，请重新读取目标画布后继续。",
     CANVAS_TIMEOUT: "画布尚未返回结果，请先查看实际状态，不要重复提交生成。",
     UNKNOWN_TOOL: "该工具不存在，请重新加载工具列表。",

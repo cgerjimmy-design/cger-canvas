@@ -132,11 +132,17 @@ Teams can issue, limit and revoke individual keys in the CGER dashboard. Keep ad
 
 </details>
 
+## Large canvases and shot management
+
+Version 1.5.0 improves continuous dragging, groups, the minimap and batch editing. Go to **分镜表 → 制作工作单** to filter shots by episode, lock shots, inspect references and review proposed AI edits before applying them. Undo a batch in one step. If a job is pending, check its original receipt before starting another generation.
+
+Use **预算与成本** to check local limits, import statements and track costs per accepted shot. Batch reconciliation, price locks and cross-device reservations require a compatible CGER relay. A preview does not hold funds. Confirming a reservation reduces the available balance. Generation requires separate confirmation. On another device, use the same authorized key and check the batch and settings.
+
 ## Development and contributions
 
 **Source and releases**
 
-The main branch adds single-image generation and reference-image editing for `g7-gpt-image-2.6`. The protocol tests include 3840 × 2160 request examples. The v1.4.9 downloads predate this change.
+Version 1.5.0 supports single-image generation and reference-image editing for `g7-gpt-image-2.6`. The protocol tests include 3840 × 2160 request examples.
 
 Start with the [shot parser and graph builder](packages/workbench/src/components/canvas/shots/graph.ts) to see how one line becomes three connected nodes.
 

@@ -1,12 +1,13 @@
 import { create } from "zustand";
 import { nanoid } from "nanoid";
 import type { StorageAdapter, StorageCollection } from "@infinite-canvas/shared/storage";
-import { canvasDocumentSchema, type CanvasDocument, type PluginProjectDomainRecord } from "@infinite-canvas/shared/canvas/schema/canvas";
+import { CanvasNodeType, canvasDocumentSchema, type CanvasDocument, type PluginProjectDomainRecord } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { serializeCanvasDocument, StorageError } from "@infinite-canvas/shared/storage-data";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { readonlySnapshot } from "@infinite-canvas/plugin-sdk/readonly-snapshot";
 import type { CanvasChangeSource } from "@infinite-canvas/plugin-sdk";
 import { storage } from "@workbench/services/storage/runtime";
+import { writeProjectSnapshot, yieldStorageTask } from "@workbench/services/storage/project-snapshot";
 import { cloneNodeForCopy } from "@workbench/lib/canvas/node-copy";
 import { sanitizeViewport } from "@workbench/lib/canvas/canvas-session";
 import type { CanvasBackgroundMode } from "@workbench/lib/canvas-theme";
@@ -52,6 +53,23 @@ type PreferenceValue = typeof initialPreferences | CanvasDeletedProject[];
 function documentOf(project: CanvasProject) {
     const { viewport, backgroundMode, showImageInfo, ...document } = project;
     return document;
+}
+
+function serializeProject(document: CanvasDocument) {
+    // A document without transient media has no temporary URLs or file references
+    // to rewrite. Keep the serialized bytes for the exact external-change check.
+    const plain = document.nodes.every(({ type, metadata }) => {
+        if (!metadata) return true;
+        if (metadata.images || metadata.references || metadata.attachments) return false;
+        if (type === CanvasNodeType.Text || type === CanvasNodeType.Group) return true;
+        const url = metadata.content;
+        return url === undefined || (typeof url === "string" && !url.startsWith("blob:") &&
+            !(metadata.storageKey && url.startsWith("data:")));
+    });
+    const data = plain ? document : serializeCanvasDocument(document);
+    const baseline = JSON.stringify(data);
+    const snapshot = plain ? undefined : data;
+    return { baseline, snapshot };
 }
 
 function changeTombstone(markers: CanvasDeletedProject[], id: string, next?: CanvasDeletedProject) {
@@ -125,11 +143,20 @@ export function createCanvasStore(projects: StorageAdapter["projects"], preferen
         timers.delete(id);
         if (failed.get(id) === snapshot) failed.delete(id);
         let document = snapshot.project === null ? null : documentOf(snapshot.project);
+        let baseline = "null";
         const write = Promise.resolve().then(async () => {
             try {
                 if (document !== null) {
-                    const snapshot = document = serializeCanvasDocument(document);
-                    await projects.setItem(id, snapshot);
+                    const serialized = serializeProject(document);
+                    baseline = serialized.baseline;
+                    // Capture immutable bytes before yielding. A later edit must never change
+                    // the snapshot or the external-change baseline for this revision.
+                    if (!serialized.snapshot && document.nodes.length >= 2500 &&
+                        typeof window !== "undefined" && !window.document.hidden) {
+                        await yieldStorageTask();
+                    }
+                    document = serialized.snapshot ?? JSON.parse(baseline) as CanvasDocument;
+                    await writeProjectSnapshot(projects, id, document);
                 } else if (snapshot.deletedAt !== undefined && projects.deleteProject) {
                     await (async () => {
                         const record = await projects.deleteProject!(id, { deletedAt: snapshot.deletedAt });
@@ -150,7 +177,7 @@ export function createCanvasStore(projects: StorageAdapter["projects"], preferen
                     }
                     await projects.removeItem(id);
                 }
-                saved.set(id, JSON.stringify(document));
+                saved.set(id, baseline);
                 if (dirty.get(id) === snapshot) {
                     dirty.delete(id);
                     failed.delete(id);
@@ -171,7 +198,15 @@ export function createCanvasStore(projects: StorageAdapter["projects"], preferen
         return write;
     }
     function notify(receipt: CanvasSaveReceipt) {
-        const snapshot = readonlySnapshot(receipt) as CanvasSaveReceipt;
+        const snapshot = receipt.status === "saved" && receipt.snapshot
+            ? Object.freeze({
+                ...receipt,
+                ...(receipt.commit ? { commit: readonlySnapshot(receipt.commit) as CanvasSaveReceipt["commit"] } : {}),
+                // The persisted copy is private. Build the frozen graph only
+                // for subscribers that inspect the saved document.
+                get snapshot() { return readonlySnapshot(receipt.snapshot) as CanvasDocument; },
+            })
+            : readonlySnapshot(receipt) as CanvasSaveReceipt;
         for (const listener of listeners) {
             try { listener(snapshot); }
             catch (error) { console.error("画布保存事件处理失败", error); }

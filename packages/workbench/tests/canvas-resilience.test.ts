@@ -523,3 +523,235 @@ test("CGER 下载连续中断，联网、休眠、时钟跳变后串行刷新原
     await tick();
     assert.equal(queries, 7);
 });
+
+test("拖动预览只改变位置，拒绝非有限坐标，取消后不污染历史，提交可撤销", async (t) => {
+    const store = createCanvasStore(createMemoryCollection(), createMemoryCollection());
+    await store.getState().load();
+    const projectId = store.getState().importProject({ nodes: [makeNode("a"), makeNode("b")], connections: [] });
+    const session = new CanvasSession({ project: store.getState().openProject(projectId)!, store: store.getState() });
+    t.after(() => session.close());
+    const source = { kind: "ui" } as const;
+    session.setSelection({ nodeIds: ["a"], connectionId: null }, source);
+    const before = session.getSnapshot();
+    session.setViewport({ x: 1, y: 2, k: 1 }, source);
+    assert.equal(session.getSnapshot().selection, before.selection);
+    const start = new Map([["a", { x: 100, y: 100 }]]);
+    const drag = session.beginPreview();
+    const first = drag.move(start, 30, 40);
+    assert.deepEqual(first.nodes[0].position, { x: 130, y: 140 });
+    assert.ok(Object.isFrozen(first.nodes[0]) && Object.isFrozen(first.nodes[0].position));
+    assert.equal(first.nodes[0].metadata, before.nodes[0].metadata);
+    assert.equal(first.nodes[1], before.nodes[1]);
+    assert.throws(() => drag.move(start, Infinity, 0), /INVALID_POSITION/);
+    assert.equal(session.getSnapshot().nodes, first.nodes);
+    drag.cancel();
+    assert.equal(session.getSnapshot().nodes, before.nodes);
+    assert.equal(session.getSnapshot().canUndo, before.canUndo);
+    assert.throws(() => drag.move(start, 0, 0));
+    const again = session.beginPreview();
+    again.move(start, 20, 60);
+    again.move(start, 40, 50);
+    const moved = again.commit(source);
+    assert.deepEqual(moved.nodes[0].position, { x: 140, y: 150 });
+    assert.equal(moved.revision, before.revision + 1);
+    session.undo(source);
+    assert.deepEqual(session.getSnapshot().nodes, before.nodes);
+    session.redo(source);
+    assert.deepEqual(session.getSnapshot().nodes, moved.nodes);
+});
+
+test("AI 批量连线保留预演顺序和分组校验，失败后不写入原图", async () => {
+    const { prepareCanvasAgentOps } = await import("../src/lib/canvas/canvas-agent-ops");
+    const graph = { projectId: "p", title: "test", nodes: [makeNode("a"), makeNode("b")], connections: [],
+        selectedNodeIds: [], viewport: { x: 0, y: 0, k: 1 } };
+    const before = structuredClone(graph);
+    const edge = (id: string, fromNodeId: string, toNodeId: string) => ({ type: "connect_nodes" as const, id, fromNodeId, toNodeId });
+    const links = [edge("x", "a", "b"), edge("y", "a", "b"), edge("z", "b", "a")];
+    const result = prepareCanvasAgentOps(graph, links);
+    assert.deepEqual(result.snapshot.connections.map(c => c.id), ["x", "z"]);
+    assert.throws(() => prepareCanvasAgentOps(graph, [...links, edge("w", "a", "missing")]), /NODE_NOT_FOUND/);
+    assert.throws(() => prepareCanvasAgentOps(graph, [
+        { type: "add_node", id: "bad", nodeType: "text", metadata: { groupId: "a" } },
+    ]), /GROUP_MEMBER_INVALID/);
+    assert.deepEqual(graph, before);
+});
+
+
+test("全选平移按帧提供独立不可变坐标，保留订阅，提交和取消均准确", async (t) => {
+    const store = createCanvasStore(createMemoryCollection(), createMemoryCollection());
+    await store.getState().load();
+    const projectId = store.getState().importProject({ nodes: [makeNode("a"), makeNode("b")], connections: [] });
+    const session = new CanvasSession({ project: store.getState().openProject(projectId)!, store: store.getState() });
+    t.after(() => session.close());
+    const before = session.getSnapshot();
+    const frames: ReturnType<typeof session.getRenderFrame>[] = [];
+    session.subscribe(() => frames.push(session.getRenderFrame()));
+    const drag = session.beginPreview();
+    assert.equal(drag.translateAll(3.5, -2.25), true);
+    const first = session.getSnapshot();
+    assert.equal(first, session.getSnapshot());
+    assert.equal(first.nodes[0].metadata, before.nodes[0].metadata);
+    assert.ok(Object.isFrozen(first) && Object.isFrozen(first.nodes) && Object.isFrozen(first.nodes[0].position));
+    assert.equal(drag.translateAll(12, 24), true);
+    assert.deepEqual(first.nodes[0].position, { x: 103.5, y: 97.75 });
+    assert.equal(frames.length, 2);
+    assert.throws(() => drag.translateAll(Infinity, 0), /INVALID_POSITION/);
+    const moved = drag.commit({ kind: "ui" });
+    assert.deepEqual(moved.nodes[0].position, { x: 112, y: 124 });
+    assert.equal(moved.revision, before.revision + 1);
+    assert.equal(frames.length, 3);
+    session.undo({ kind: "ui" });
+    assert.deepEqual(session.getSnapshot().nodes, before.nodes);
+    const again = session.beginPreview();
+    again.translateAll(7, -8);
+    again.cancel();
+    assert.deepEqual(session.getSnapshot().nodes, before.nodes);
+    const frame = frames.at(-2)!;
+    assert.ok("read" in frame);
+    assert.deepEqual(frame.read().nodes[1].position, { x: 107, y: 92 });
+});
+
+test("拖动中模型结果改变尺寸，松手后保留中心、结果与可撤销坐标", async (t) => {
+    const store = createCanvasStore(createMemoryCollection(), createMemoryCollection());
+    await store.getState().load();
+    const projectId = store.getState().importProject({ nodes: [makeNode("a"), makeNode("b")], connections: [] });
+    const session = new CanvasSession({ project: store.getState().openProject(projectId)!, store: store.getState() });
+    t.after(() => session.close());
+    const before = session.getSnapshot();
+
+    const first = before.nodes[0];
+    const origins = new Map([[first.id, { ...first.position, width: first.width, height: first.height }]]);
+    const drag = session.beginPreview();
+    drag.move(origins, 17, 6);
+    session.updateDocument(doc => ({
+        ...doc, nodes: doc.nodes.map(n => n.id === first.id ? {
+            ...n, width: n.width + 80, height: n.height + 40,
+            position: { x: n.position.x - 40, y: n.position.y - 20 },
+            metadata: { ...n.metadata, status: "success", storageKey: "fresh" },
+        } : n),
+    }), { source: { kind: "system", id: "model-task" }, history: false });
+    assert.deepEqual(session.getSnapshot().nodes[0].position, { x: 77, y: 86 });
+    drag.move(origins, 23, 10);
+    const saved = drag.commit({ kind: "ui" });
+    assert.deepEqual(saved.nodes[0].position, { x: 83, y: 90 });
+    assert.equal(saved.nodes[0].metadata?.storageKey, "fresh");
+    session.undo({ kind: "ui" });
+    assert.deepEqual(session.getSnapshot().nodes[0].position, { x: 60, y: 80 });
+    assert.equal(session.getSnapshot().nodes[0].metadata?.storageKey, "fresh");
+});
+
+test("保存回执与本地文档隔离，重读相同版本不触发重载，外部版本和删除仍生效", async () => {
+    const projects = createMemoryCollection();
+    let external!: (id: string) => void;
+    projects.subscribe = listener => { external = listener; return () => {}; };
+    const preferences = createMemoryCollection();
+    const store = createCanvasStore(projects, preferences);
+    await store.getState().load();
+    const id = store.getState().importProject({
+        nodes: [makeNode("a", { type: CanvasNodeType.Text, metadata: { content: "text" } })],
+        connections: [],
+    });
+    await store.getState().flush(id);
+    let saved: import("../src/stores/canvas/use-canvas-store").CanvasSaveReceipt | undefined;
+    const release = store.getState().subscribeSaves(receipt => { saved = receipt; });
+    const nodes = store.getState().openProject(id)!.nodes.map(node => ({ ...node, position: { x: 420, y: 37.5 } }));
+    store.getState().updateProject(id, { nodes });
+    await store.getState().flush(id);
+    assert.ok(saved?.status === "saved");
+    nodes[0].position.x = 999;
+    assert.equal(saved.snapshot!.nodes[0].position.x, 420);
+    assert.ok(Object.isFrozen(saved) && Object.isFrozen(saved.snapshot!.nodes[0].position));
+    assert.equal(saved.snapshot, saved.snapshot);
+    const before = store.getState().openProject(id);
+    external(id);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(store.getState().openProject(id), before);
+    const stored = await projects.getItem<import("@infinite-canvas/shared/canvas/schema/canvas").CanvasDocument>(id);
+    assert.ok(stored);
+    await projects.setItem(id, { ...stored, title: "external" });
+    external(id);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(store.getState().openProject(id)!.title, "external");
+    await store.getState().deleteProjects([id]);
+    assert.equal(await projects.getItem(id), null);
+    assert.equal(store.getState().openProject(id), null);
+    release();
+});
+
+test("large snapshot validation rejects invalid rows and preserves plugin domain checks", async () => {
+    const { validateLargeSnapshot } = await import("../src/services/storage/project-snapshot");
+    const { canvasDocumentSchema } = await import("@infinite-canvas/shared/canvas/schema/canvas");
+    const node = makeNode("a", { metadata: { content: "text" } });
+    const edge = { id: "e", fromNodeId: "a", toNodeId: "b" };
+    const base = {
+        schemaVersion: 1 as const, id: "p", title: "test", createdAt: "", updatedAt: "",
+        nodes: Array(2500).fill(node), connections: Array(2500).fill(edge),
+    };
+    await validateLargeSnapshot("p", base);
+    for (const patch of [
+        { nodes: [...base.nodes, { ...node, width: 0 }] },
+        { nodes: [...base.nodes, { ...node, metadata: { naturalWidth: NaN } }] },
+        { nodes: [...base.nodes, { ...node, position: { x: null, y: 5 } }] },
+        { nodes: [...base.nodes, { ...node, metadata: { content: 1 } }] },
+        { nodes: [...base.nodes, { ...node, metadata: { status: "unknown" } }] },
+        { nodes: [...base.nodes, { ...node, metadata: { tasks: [{}] } }] },
+        { connections: [...base.connections, { ...edge, toNodeId: null }] },
+        { pluginDomains: [{}] },
+    ]) {
+        const invalid = { ...base, ...patch };
+        assert.equal(canvasDocumentSchema.safeParse(invalid).success, false);
+        await assert.rejects(validateLargeSnapshot("p", invalid as typeof base), { code: "STORAGE_INVALID" });
+    }
+});
+
+test("多选平移逐帧核对可见节点、跨选区连线、旧快照及撤销", async (t) => {
+    const { createVisibleScene } = await import("../src/components/canvas/visible-scene");
+    const { classifyMediaLinking, resolveMediaLinkingPlan } = await import("../src/lib/canvas/media-sort-link");
+    const store = createCanvasStore(createMemoryCollection(), createMemoryCollection());
+    await store.getState().load();
+    const nodes = Array.from({ length: 4000 }, (_, i) => makeNode("n" + i, {
+        type: CanvasNodeType.Text, position: { x: i % 50 * 432, y: Math.floor(i / 50) * 333 },
+        metadata: { content: "sample" },
+    }));
+    const connections = nodes.slice(1).map((n, i) => ({ id: "edge" + i, fromNodeId: nodes[i].id, toNodeId: n.id }));
+    const projectId = store.getState().importProject({ nodes, connections });
+    const session = new CanvasSession({ project: store.getState().openProject(projectId)!, store: store.getState() });
+    t.after(() => session.close());
+    const before = session.getSnapshot();
+    const ids = new Set(nodes.filter((_, i) => i % 2 === 0).map(n => n.id));
+    const view = { left: -37, right: 1678, top: 12, bottom: 934 };
+    const scene = createVisibleScene(before.nodes, before.connections, new Map(before.nodes.map(n => [n.id, n])));
+    const frames: ReturnType<typeof session.getRenderFrame>[] = [];
+    session.subscribe(() => frames.push(session.getRenderFrame()));
+    const gesture = session.beginPreview();
+    for (let i = 0; i < 25; i++) {
+        const dx = i * 13.31 - 158, dy = i * 1.09 - 13;
+        assert.equal(gesture.translateSelection(ids, dx, dy), true);
+        const frame = session.getRenderFrame();
+        assert.ok("read" in frame && frame.moves);
+        const snapshot = session.getSnapshot();
+        assert.ok(Object.isFrozen(snapshot.nodes));
+        assert.equal(snapshot, frame.read());
+        assert.deepEqual(snapshot.nodes[0].position, { x: dx, y: dy });
+        assert.equal(snapshot.nodes[1], before.nodes[1]);
+        const exact = createVisibleScene(snapshot.nodes, snapshot.connections, new Map(snapshot.nodes.map(n => [n.id, n])), true);
+        assert.deepEqual(scene(view, { dx, dy, moves: frame.moves }), exact(view));
+    }
+    assert.throws(() => gesture.translateSelection(ids, Infinity, 0));
+    gesture.cancel();
+    assert.deepEqual(session.getSnapshot(), before);
+    assert.equal(frames.length, 26);
+    assert.ok("read" in frames[0]);
+    assert.equal(frames[0].read().nodes[0].position.x, -158);
+    const again = session.beginPreview();
+    again.translateSelection(ids, 7.375, -1.25);
+    const committed = again.commit({ kind: "ui" });
+    assert.equal(committed.nodes[0].position.x, 7.375);
+    assert.equal(committed.nodes[1], before.nodes[1]);
+    session.undo({ kind: "ui" });
+    assert.deepEqual(session.getSnapshot().nodes, before.nodes);
+    const short = classifyMediaLinking(before.nodes, before.connections, ids);
+    const sorted = resolveMediaLinkingPlan(before.nodes, before.connections, ids);
+    assert.equal(short.mode, sorted.mode);
+    assert.deepEqual(new Set(short.sources), new Set(sorted.sources));
+});
