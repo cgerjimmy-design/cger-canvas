@@ -1,4 +1,6 @@
 import type { ChannelModel, ModelGroup } from "@infinite-canvas/shared/channels";
+import type { VideoPrices } from "@infinite-canvas/shared/channels";
+import { summarizeVideo } from "./canvas/video-price";
 import { cgerBase } from "./model-utils";
 
 export const categories = ["视频 · 按条", "视频 · 按秒", "图片 · 按张", "文本 · 按用量", "音频", "其他模型"];
@@ -6,7 +8,7 @@ export type CatalogLabel = NonNullable<ChannelModel["catalog"]>;
 
 type ApiModel = {
     id: string; kind: ChannelModel["capability"];
-    pricing: { currency: string; call_disabled: boolean; groups: { specifications: { id: string; prices: { meter: string; amount: string; reference_video_multiplier?: number; reference_video_step?: string }[] }[] }[] };
+    pricing: Partial<VideoPrices> & { currency: string; call_disabled: boolean; groups: { specifications: { id: string; prices: { meter: string; amount: string; reference_video_multiplier?: number; reference_video_step?: string }[] }[] }[] };
     display_specs?: string[];
     risk?: { total?: number; failed?: number; failure_pct?: number; days?: number };
     canvas_check?: { max_prompt_chars?: number; max_prompt_bytes?: number; media_cap?: number; fidelity_version?: number; image_required?: boolean };
@@ -18,11 +20,14 @@ export function isCatalogEndpoint(base: string) {
 }
 
 function label(item: ApiModel): CatalogLabel {
+    const { duration_units, video_reference_units, rate_bands, video_reference_bands, preview } = item.pricing;
+    const videoPrices = item.kind === "video" && duration_units && rate_bands
+        ? { duration_units, video_reference_units, rate_bands, video_reference_bands, preview } : undefined;
     const specs = item.pricing.groups[0].specifications;
     const meter = item.kind === "video" ? (specs.every(s => s.prices.some(p => p.meter === "videos")) ? "videos" : "seconds") : item.kind === "image" ? "image_count" : item.kind === "text" ? "p" : "audio";
     const bucket = ["videos", "seconds", "image_count", "p", "audio"].indexOf(meter);
     const amounts = specs.map(s => Number(s.prices.find(p => p.meter === meter)?.amount));
-    const price = Math.min(...amounts);
+    const price = videoPrices ? 0 : Math.min(...amounts);
     if (!Number.isFinite(price) || price < 0 || item.pricing.currency !== "CNY") throw new Error("invalid price");
     const unit = ["条", "秒", "张", "百万输入 token", "次"][bucket];
     const variable = Math.max(...amounts) !== price;
@@ -45,7 +50,8 @@ function label(item: ApiModel): CatalogLabel {
         if (Number.isFinite(multiplier) && multiplier > 0 && Number.isFinite(step) && step > 0)
             referenceVideo[spec.id.toLowerCase()] = { multiplier, step };
     }
-    return { bucket, price, fee, prices, referenceVideo: Object.keys(referenceVideo).length ? referenceVideo : undefined, summary, warning, seconds, resolutions, media: video?.media,
+    const pricing = videoPrices ? { ...summarizeVideo(videoPrices), videoPrices } : { bucket, price, fee, prices };
+    return { ...pricing, referenceVideo: Object.keys(referenceVideo).length ? referenceVideo : undefined, summary, warning, seconds, resolutions, media: video?.media,
         maxPromptChars: item.canvas_check?.max_prompt_chars, maxPromptBytes: item.canvas_check?.max_prompt_bytes,
         mediaCap: item.canvas_check?.media_cap, fidelity: item.canvas_check?.fidelity_version === 1, needsImage: item.canvas_check?.image_required, ratios: video?.ratios, defaultSeconds: video?.default_seconds };
 }

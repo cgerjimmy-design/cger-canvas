@@ -1,3 +1,6 @@
+import type { VideoPrices } from "@infinite-canvas/shared/channels";
+import { videoTotal } from "../../../lib/canvas/video-price";
+
 export type CostShot = { id: string; label: string; episode: string; videoIds: string[]; adoptedId?: string };
 export type Run = {
     shot: string;
@@ -45,7 +48,7 @@ type Rate = {
     reference_video_step?: string;
 };
 type Spec = { condition: string; parameters: { resolution?: string }; prices: Rate[] };
-type Price = { currency: string; call_disabled: boolean; groups: { status: string; specifications: Spec[] }[] };
+type Price = Partial<VideoPrices> & { currency: string; call_disabled: boolean; groups: { status: string; specifications: Spec[] }[] };
 
 export function quote(price: Price, resolution: string, seconds: number, video: boolean) {
     const group = price.groups?.[0];
@@ -56,6 +59,10 @@ export function quote(price: Price, resolution: string, seconds: number, video: 
     const spec = matches[0];
     if (matches.length !== 1 || spec.condition !== "true" || spec.prices.length !== 1 ||
         Object.keys(spec.parameters).some(key => key !== "resolution")) return null;
+    if (price.duration_units) {
+        const selected = videoTotal(price, resolution, seconds, video);
+        return selected && { amount: selected.amount, unit: selected.unit };
+    }
     const rate = spec.prices[0];
     const perSecond = rate.meter === "seconds" && rate.unit === "second";
     if ((!perSecond && !(rate.meter === "videos" && rate.unit === "count")) || rate.unit_quantity !== 1) return null;

@@ -1,3 +1,4 @@
+import { validExtendedDuration } from "@infinite-canvas/shared/cger-duration";
 import { sha256Hex } from "@infinite-canvas/shared/utils/crypto-hash";
 import { videoDurations, videoRoutes } from "@workbench/lib/canvas/video-route-defaults";
 import { modelOptionName } from "@workbench/stores/use-config-store";
@@ -296,7 +297,7 @@ export function videoRequestPlan(config: AiConfig, prompt: string, images: Refer
         if (limit && chars > limit) errors.push("提示词超出 " + (chars - limit) + " 个字符，不会自动截断。");
         if (byteLimit && bytes.length > byteLimit) errors.push("正文超过 " + byteLimit + " 个 UTF-8 字节。");
         if (!limit || !media) warnings.push("目录规格不完整，请刷新模型目录。未知限额尚未验证。");
-        if (!Number.isInteger(duration) || duration < 1 || (duration > 30 && route?.high !== 45) || (durations?.length ? !durations.includes(duration) :
+        if (!Number.isInteger(duration) || duration < 1 || (duration > 30 && !validExtendedDuration(name, duration)) || (durations?.length ? !durations.includes(duration) :
             route && (duration < route.low || duration > route.high))) errors.push("此线路不支持当前时长，请重新选择。");
         if (!resolution || (resolutions?.length && !resolutions.includes(resolution))) errors.push("请选择支持的清晰度。");
         if (ratios?.length && !ratios.includes(ratio)) errors.push("请选择支持的画幅。");

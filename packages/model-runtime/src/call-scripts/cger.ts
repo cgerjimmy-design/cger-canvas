@@ -1,4 +1,4 @@
-import { happyWan45 } from "@infinite-canvas/shared/cger-duration";
+import { happyWan45, extendedVideo } from "@infinite-canvas/shared/cger-duration";
 import type { CallScript } from "@infinite-canvas/shared/models";
 import { createCallScriptSource } from "./template.js";
 
@@ -147,7 +147,9 @@ const data = {
     model, prompt, seconds: Number(options.seconds), ratio: options.ratio,
     resolution: fixed[model] || options.resolution,
 };
-if (data.seconds > 30 && (!Number.isInteger(data.seconds) || data.seconds > 45 || !${JSON.stringify(happyWan45)}.includes(model))) {
+const extended = model === "muse-video-60s" ? data.seconds === 60 : model === "pixverse-v7" ? data.seconds <= 60 :
+    data.seconds <= 45 && ${JSON.stringify([...happyWan45, ...extendedVideo])}.includes(model);
+if (data.seconds > 30 && (!Number.isInteger(data.seconds) || !extended)) {
     throw new Error("VIDEO_DURATION_OUT_OF_RANGE");
 }
 if (model === "bd-seedance2.5" && data.seconds < 5 && (videos.length || audios.length || images.length > 9)) {

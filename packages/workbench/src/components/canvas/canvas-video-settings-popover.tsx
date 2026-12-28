@@ -9,14 +9,17 @@ import { isImeComposing } from "@workbench/lib/keyboard-event";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import { findGroupModel, type AiConfig } from "@workbench/stores/use-config-store";
 
+import type { DisplayPrice } from "@workbench/lib/canvas/use-video-price";
+
 type CanvasVideoSettingsPopoverProps = {
+    price?: DisplayPrice;
     config: AiConfig;
     onConfigChange: (key: keyof AiConfig, value: string) => void;
     buttonClassName?: string;
     placement?: "topLeft" | "top" | "topRight" | "bottomLeft" | "bottom" | "bottomRight";
 };
 
-export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClassName, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
+export function CanvasVideoSettingsPopover({ price, config, onConfigChange, buttonClassName, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
     const options = findGroupModel(config, config.model || config.videoModel)?.model?.catalog;
     const selectedQuality = options?.resolutions?.length === 1 ? options.resolutions[0] : /^(2k|4k)$/i.test(config.vquality) ? config.vquality : videoResolutionLabel(config.vquality);
     const selectedSeconds = options?.seconds?.length ? (options.seconds.includes(Number(config.videoSeconds)) ? config.videoSeconds+" 秒" : "选择时长") : videoSecondsLabel(config.videoSeconds);
@@ -55,7 +58,7 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClass
         };
     }, [open]);
 
-    const panel = open && buttonRect ? <VideoSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} onConfigChange={onConfigChange} /> : null;
+    const panel = open && buttonRect ? <VideoSettingsPortal price={price} buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} onConfigChange={onConfigChange} /> : null;
 
     return (
         <>
@@ -73,6 +76,7 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClass
 }
 
 function VideoSettingsPortal({
+    price,
     buttonRect,
     panelRef,
     placement,
@@ -80,6 +84,7 @@ function VideoSettingsPortal({
     config,
     onConfigChange,
 }: {
+    price?: DisplayPrice;
     buttonRect: DOMRect;
     panelRef: RefObject<HTMLDivElement | null>;
     placement: CanvasVideoSettingsPopoverProps["placement"];
@@ -118,7 +123,7 @@ function VideoSettingsPortal({
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
         >
-            <VideoSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" />
+            <VideoSettingsPanel price={price} config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" />
         </div>,
         document.body,
     );

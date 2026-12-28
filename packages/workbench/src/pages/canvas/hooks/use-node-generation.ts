@@ -1,4 +1,4 @@
-import { preparePayment, spendReserved } from "@workbench/lib/canvas/generation-reservation";
+import { planSpec, preparePayment, spendReserved } from "@workbench/lib/canvas/generation-reservation";
 import { checkGenerationBalance } from "@workbench/lib/canvas/generation-balance";
 import { assertUnlocked } from "@workbench/components/canvas/shots/production-lock";
 import { assertCanSubmit, checkProduction, exclusiveGeneration } from "@workbench/components/canvas/shots/production-generation";
@@ -642,7 +642,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             const payment = video && rootId === nodeId ? await preparePayment(session, nodeId, commandContext.signal,
                 generationConfig, effectivePrompt, video.referenceImages, video.referenceVideos, video.referenceAudios) : undefined;
             if (payment === false) return;
-            if (!payment) await checkGenerationBalance(session, sourceNode, generationConfig, mode === "video" && generationContext.referenceVideos.length > 0, commandContext.signal);
+            if (!payment) await checkGenerationBalance(session, sourceNode, generationConfig, mode === "video" && generationContext.referenceVideos.length > 0, commandContext.signal,
+                video ? planSpec(videoRequestPlan(generationConfig, effectivePrompt, video.referenceImages, video.referenceVideos, video.referenceAudios)) : undefined);
             commandContext.signal.throwIfAborted();
             assertCanSubmit(session, nodeId);
             production?.guard();
@@ -955,7 +956,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             const payment = retryVideo ? await preparePayment(session, node.id, commandContext.signal,
                 generationConfig, prompt, retryImages, saved?.videos ?? context?.referenceVideos, saved?.audios ?? context?.referenceAudios) : undefined;
             if (payment === false) return;
-            if (!payment) await checkGenerationBalance(session, node, generationConfig, node.type === CanvasNodeType.Video && hasVideo, commandContext.signal);
+            if (!payment) await checkGenerationBalance(session, node, generationConfig, node.type === CanvasNodeType.Video && hasVideo, commandContext.signal,
+                retryVideo ? planSpec(videoRequestPlan(generationConfig, prompt, retryImages, context?.referenceVideos, context?.referenceAudios)) : undefined);
             commandContext.signal.throwIfAborted();
             assertCanSubmit(session, node.id);
             production?.guard();

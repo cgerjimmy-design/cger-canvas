@@ -16,6 +16,9 @@ import { audioFormatLabel, audioSpeedLabel, audioVoiceLabel } from "@workbench/l
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import type { AiConfig } from "@workbench/stores/use-config-store";
+import { useVideoPrice } from "@workbench/lib/canvas/use-video-price";
+import { planSpec } from "@workbench/lib/canvas/generation-reservation";
+import { videoRequestPlan } from "@workbench/services/api/video";
 import type { ReferenceImage } from "@workbench/types/image";
 import type { CreateMode } from "@workbench/services/create/logs";
 import { CreationPromptEditor } from "./create-prompt-editor";
@@ -48,6 +51,9 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
     const typeIndicatorId = useId();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const disabled = !prompt || running;
+    const videoConfig = { ...config, size: config.videoSize, model: config.videoModel || config.model };
+    const plan = type === "video" ? videoRequestPlan(videoConfig, prompt, references, [], []) : undefined;
+    const price = useVideoPrice(videoConfig, plan?.cger ? planSpec(plan) : undefined);
     const summary = type === "agent" ? "" : type === "image"
         ? `${imageSizeLabel(config.size).replace(/^(\d+)k/i, "$1K")} · ${Math.max(1, Math.min(10, Number(config.count) || 1))} 张`
         : type === "video"
@@ -143,7 +149,7 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
                         <PopoverTrigger asChild>
                             <Button type="button" variant="outline" aria-label="生成参数" className="h-8 shrink-0 rounded-full px-2.5 font-normal sm:px-3">
                                 <SlidersHorizontal data-icon="inline-start" />
-                                <span className="hidden truncate sm:inline">{summary}</span>
+                                <span className="hidden truncate sm:inline">{summary}</span>{plan?.cger && <span className="text-xs tabular-nums" title={price.title}>{price.label}</span>}
                             </Button>
                         </PopoverTrigger>
                         <PopoverContent align="start" side="top" collisionPadding={12} onOpenAutoFocus={(event) => event.preventDefault()}
@@ -151,7 +157,7 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
                             {type === "image"
                                 ? <ImageSettingsPanel config={config} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />
                                 : type === "video"
-                                    ? <VideoSettingsPanel config={config} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />
+                                    ? <VideoSettingsPanel config={videoConfig} price={price} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />
                                     : <AudioSettingsPanel config={config} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />}
                         </PopoverContent>
                     </Popover>}

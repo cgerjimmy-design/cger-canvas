@@ -6,9 +6,19 @@ import type { AgentModelSettings } from "./model-execution.js";
 
 export type ModelListFormat = "openai" | "gemini";
 
+type VideoBand = { first: number; last: number; unit: "second" | "count"; units: number };
+type VideoAmounts = Record<string, Record<string, number>>;
+export type VideoPrices = {
+    duration_units: VideoAmounts;
+    video_reference_units?: VideoAmounts;
+    rate_bands: Record<string, VideoBand[]>;
+    video_reference_bands?: Record<string, VideoBand[]>;
+    preview?: boolean;
+};
+
 export type ChannelModel = {
     /** CGER directory metadata, with no credentials or request URLs. */
-    catalog?: { bucket: number; price: number; fee: string; prices?: Record<string, number>;
+    catalog?: { videoPrices?: VideoPrices; bucket: number; price: number; fee: string; prices?: Record<string, number>;
         referenceVideo?: Record<string, { multiplier: number; step: number }>; summary: string; warning?: string;
         maxPromptChars?: number; maxPromptBytes?: number; mediaCap?: number; fidelity?: boolean; needsImage?: boolean;
         media?: Record<string, number>; seconds?: number[]; defaultSeconds?: number; resolutions?: string[]; ratios?: string[] };

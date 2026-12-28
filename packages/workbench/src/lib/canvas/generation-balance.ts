@@ -4,19 +4,21 @@ import { cgerBase, isCgerUrl } from "../model-utils";
 import type { CanvasSession } from "./canvas-session";
 import { videoQuoteSpec } from "@workbench/services/api/video";
 import { episodeOf } from "@workbench/components/canvas/shots/production-data";
+import { previewUnits } from "./video-preview";
+import type { BudgetSpec } from "@workbench/components/canvas/shots/production-cost-reservation";
 import { generationPrice } from "./generation-price";
 
 const checking = new WeakMap<CanvasSession, Set<string>>();
 
 // Query the exact group used for this new request. Resuming an existing job never calls this.
-export async function checkGenerationBalance(session: CanvasSession, node: { readonly id: string }, config: AiConfig, video: boolean, parent: AbortSignal) {
+export async function checkGenerationBalance(session: CanvasSession, node: { readonly id: string }, config: AiConfig, video: boolean, parent: AbortSignal, selection?: BudgetSpec) {
     const found = findGroupModel(config, config.model);
     const original = session.getSnapshot().nodes.find(item => item.id === node.id);
     const key = found?.group.apiKey?.trim();
     if (!original) throw new PluginError("PLUGIN_NOT_FOUND");
     if (!found?.model || !key || !isCgerUrl(found.channel.baseUrl) || found.model.scriptId !== "cger-" + found.model.capability) return;
     const quote = generationPrice(config, video);
-    const amount = "amount" in quote && typeof quote.amount === "number" ? quote.amount : undefined;
+    let amount = "amount" in quote && typeof quote.amount === "number" ? quote.amount : undefined;
     if (amount === 0 && found.model.capability !== "video") return;
     const active = checking.get(session) ?? new Set<string>();
     if (active.has(node.id)) throw new PluginError("CGER_BALANCE_PENDING");
@@ -26,6 +28,14 @@ export async function checkGenerationBalance(session: CanvasSession, node: { rea
     try {
         let strict = false;
         if (found.model.capability === "video") {
+            const quoted = selection && found.model.catalog?.videoPrices?.preview
+                ? await previewUnits(key, selection, signal).catch(() => { throw new PluginError("CGER_BUDGET_UNKNOWN"); })
+                : undefined;
+            if (quoted !== undefined) {
+                if (!selection?.images && !selection?.videos && !selection?.audios && !selection?.start_image &&
+                    amount !== undefined && Math.round(amount * 1000) !== quoted) throw new PluginError("CGER_QUOTE_CHANGED");
+                amount = quoted / 1000;
+            }
             const { ledgerStore, money, quote: calculate } = await import("@workbench/components/canvas/shots/production-cost-data");
             const parentShot = original.metadata?.versionOf ? session.getSnapshot().nodes.find(n=>n.id===original.metadata?.versionOf) : undefined;
             const ep = episodeOf(parentShot ?? original);
@@ -40,7 +50,7 @@ export async function checkGenerationBalance(session: CanvasSession, node: { rea
                     headers:{Authorization:"Bearer "+key},signal:AbortSignal.any([signal,AbortSignal.timeout(10000)]),
                 }).then(res=>res.ok?res.json():null).catch(()=>null);
                 signal.throwIfAborted();
-                const now = info?.id===found.model.name && info.kind==="video" && info.pricing ?
+                const now = quoted !== undefined ? { amount: quoted } : info?.id===found.model.name && info.kind==="video" && info.pricing ?
                     calculate(info.pricing,spec.resolution,Number(spec.seconds),video):null;
                 if (!now || limit===null || amount===undefined) throw new PluginError("CGER_BUDGET_UNKNOWN");
                 if (now.amount > limit) throw new PluginError("CGER_BUDGET_LIMIT");

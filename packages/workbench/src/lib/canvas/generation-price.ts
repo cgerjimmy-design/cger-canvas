@@ -1,4 +1,5 @@
 import { findGroupModel, type AiConfig } from "@workbench/stores/use-config-store";
+import { priceYuan, videoTotal } from "./video-price";
 import { videoDurations } from "./video-route-defaults";
 import { videoQuoteSpec } from "@workbench/services/api/video";
 import { imageSizePresets } from "../media-size";
@@ -23,6 +24,12 @@ export function generationPrice(config: AiConfig, hasVideoReference = false) {
         const { resolution, seconds } = videoQuoteSpec(config, { ...price, seconds: allowed });
         if (!resolution || (allowed?.length && !allowed.includes(Number(seconds))) || (Number(config.videoSeconds) > 30 && Number(config.videoSeconds) !== Number(seconds)))
             return { label: "请选规格", title: "请先选择此模型支持的清晰度和时长。" };
+        if (price.videoPrices) {
+            const selected = videoTotal(price.videoPrices, resolution, Number(seconds), hasVideoReference);
+            if (!selected) return { label: "请选规格", title: "当前时长、清晰度或素材组合没有报价。" };
+            return { amount: selected.amount / 1000, label: "约 " + priceYuan(selected.amount), rate: selected.rate,
+                title: selected.unit + " · 本单 " + priceYuan(selected.amount) };
+        }
         spec = resolution;
         if (bySecond) count = Number(seconds);
     } else if (meta.capability === "image") {

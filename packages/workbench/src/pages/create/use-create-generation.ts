@@ -45,8 +45,8 @@ function buildVideoConfig(config: AiConfig, model: string): AiConfig {
     return {
         ...config, model, videoModel: model,
         size: normalizeVideoSizeValue(config.size),
-        videoSeconds: Number(config.videoSeconds) > 30 ? config.videoSeconds : normalizeVideoSeconds(config.videoSeconds),
-        vquality: normalizeResolution(config.vquality),
+        videoSeconds: (Number(config.videoSeconds) > 30 || [2, 3].includes(Number(config.videoSeconds))) ? config.videoSeconds : normalizeVideoSeconds(config.videoSeconds),
+        vquality: /^[24]k$/i.test(config.vquality) ? config.vquality : normalizeResolution(config.vquality),
         videoGenerateAudio: String(boolConfig(config.videoGenerateAudio, true)),
         videoWatermark: String(boolConfig(config.videoWatermark, false)),
         videoMode: config.videoMode === "reference" ? "reference" : "frames",

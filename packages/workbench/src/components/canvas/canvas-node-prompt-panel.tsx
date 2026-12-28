@@ -4,7 +4,8 @@ import { usePromptResize } from "./prompt-resize";
 import { VideoReview } from "./video-review";
 import { videoRequestPlan } from "@workbench/services/api/video";
 import { videoContext } from "./canvas-node-generation";
-import { generationPrice } from "@workbench/lib/canvas/generation-price";
+import { useVideoPrice } from "@workbench/lib/canvas/use-video-price";
+import { planSpec } from "@workbench/lib/canvas/generation-reservation";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CanvasSegments } from "./canvas-segments";
 import { GoogleMusic } from "./google-music";
@@ -72,7 +73,7 @@ export function CanvasNodePromptPanel({ ctx, generation, mode, onImageSettingsOp
     const video = mode === "video" ? videoContext(node, nodes, connections, prompt, "render", ctx.scope) : undefined;
     const plan = video && videoRequestPlan(config, video.prompt, video.referenceImages, video.referenceVideos, video.referenceAudios);
     const media = video && { images: video.imageCount, videos: video.videoCount, audios: video.audioCount };
-    const price = generationPrice(config, !!media?.videos);
+    const price = useVideoPrice(config, plan?.cger ? planSpec(plan) : undefined);
     const music = mode === "audio" && node.type === "audio" && node.metadata?.googleMusic;
     const musicLink = useRef<HTMLAnchorElement>(null);
     const [expanded, setExpanded] = useState(false);
@@ -206,8 +207,8 @@ export function CanvasNodePromptPanel({ ctx, generation, mode, onImageSettingsOp
                         </>
                     ) : mode === "video" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" onMissingConfig={() => openConfigDialog(true)} className="!h-9 !min-w-0 !rounded-xl !px-3 !text-[13px]" />
-                            <CanvasVideoSettingsPopover config={config} buttonClassName="!h-9 !max-w-full !justify-start !rounded-xl !px-3 !text-[13px]" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
+                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" hasVideoReference={!!media?.videos} onMissingConfig={() => openConfigDialog(true)} className="!h-9 !min-w-0 !rounded-xl !px-3 !text-[13px]" />
+                            <CanvasVideoSettingsPopover price={price} config={config} buttonClassName="!h-9 !max-w-full !justify-start !rounded-xl !px-3 !text-[13px]" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                         </>
                     ) : mode === "audio" ? (
                         <>

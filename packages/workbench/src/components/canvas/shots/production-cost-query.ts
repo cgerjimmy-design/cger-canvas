@@ -2,6 +2,7 @@ import { sha256Hex } from "@infinite-canvas/shared/utils/crypto-hash";
 import { videoContext } from "../canvas-node-generation";
 import { videoRequestPlan } from "@workbench/services/api/video";
 import { buildGenerationConfig } from "@workbench/lib/canvas/canvas-generation-helpers";
+import { previewUnits } from "@workbench/lib/canvas/video-preview";
 import { mergeCatalog } from "@workbench/lib/cger-catalog";
 import { cgerBase, isCgerUrl } from "@workbench/lib/model-utils";
 import { findGroupModel, getModelConfigIssue, type AiConfig } from "@workbench/stores/use-config-store";
@@ -145,6 +146,18 @@ export async function query(snapshot: CanvasSessionSnapshot, selected: Target[],
             }
         }
         const rows = list.map(t => ({ ...inspect(snapshot, t, catalog), label: t.label }));
+        // Terms for different reference counts and aspect ratios can differ within a public product.
+        const verified = new Map<string, number | null>();
+        for (const row of rows) {
+            const spec = row.spec;
+            if (!spec || !key || !(catalog instanceof Array) || !catalog.find(i => i.id === spec.model)?.pricing?.preview) continue;
+            const signature = JSON.stringify(spec);
+            if (!verified.has(signature)) verified.set(signature, await previewUnits(key,spec,signal).catch(() => null));
+            signal.throwIfAborted();
+            const total = verified.get(signature);
+            row.price = total ? { amount:total, unit:spec.seconds+" 秒 · "+spec.resolution+" · 本单核价" } : null;
+            row.error = total ? "" : "当前规格核价失败";
+        }
         const amount = rows.reduce((sum, row) => sum + (row.price?.amount ?? 0), 0);
         if (!Number.isSafeInteger(amount)) problem = "金额超出可核范围";
         results.push({ account, group, rows, amount, balance, problem });

@@ -23,7 +23,11 @@ export const videoResolutionOptions = resolutionOptions.map((item) => ({ value: 
 export const videoSizeOptions = videoRatioOptions.map((item) => ({ value: item.value, label: item.value === "auto" ? "自动" : item.value }));
 export const videoSecondsRange = { min: VIDEO_SECONDS_MIN, max: VIDEO_SECONDS_MAX };
 
+import { generationPrice } from "@workbench/lib/canvas/generation-price";
+import type { DisplayPrice } from "@workbench/lib/canvas/use-video-price";
+
 type VideoSettingsPanelProps = {
+    price?: DisplayPrice;
     config: AiConfig;
     onConfigChange: (key: "vquality" | "videoSize" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode", value: string) => void;
     theme: CanvasTheme;
@@ -31,7 +35,7 @@ type VideoSettingsPanelProps = {
     className?: string;
 };
 
-export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
+export function VideoSettingsPanel({ price: supplied, config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
     const details = findGroupModel(config, config.model || config.videoModel)?.model;
     const catalog = details?.scriptId === "cger-video" ? details.catalog : undefined;
     const durations = details?.scriptId === "cger-video" ? videoDurations(details.name, catalog?.seconds) : undefined;
@@ -40,7 +44,8 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const choices = catalog?.resolutions;
     const selected = choices?.length === 1 ? choices[0] : choices?.find(r => r.toLowerCase() === config.vquality?.toLowerCase() || r.toLowerCase() === parseVideoResolution(config.vquality) + "p");
     const resolution = selected?.replace(/p$/i,"") ?? parseVideoResolution(config.vquality);
-    const price = selected && catalog?.prices?.[selected];
+    const price: DisplayPrice = supplied ?? generationPrice({ ...config, model: config.model || config.videoModel });
+    const unit = price.rate || (!catalog?.videoPrices && catalog?.fee);
     const selectedRatio = inferVideoRatio(config.videoSize || "auto");
     const dimensions = readVideoDimensions(config.videoSize || "auto", resolution, selectedRatio);
     const options = normalizeGenerationOptions(config.generationOptions);
@@ -103,7 +108,10 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     <SecondsInput value={seconds} theme={theme} onCommit={(value) => onConfigChange("videoSeconds", String(value))} />
                     <span className="shrink-0 text-sm" style={{ color: theme.node.muted }}>s</span>
                 </div>}
-                {catalog && <div className="mt-2 text-xs leading-5">{typeof price === "number" ? "¥" + price + (catalog.bucket === 0 ? "/条" : "/秒") : catalog.fee}
+                {catalog && <div className="mt-2 text-xs leading-5"><div role="status" className="flex flex-wrap items-baseline justify-between gap-1" title={price.title}>
+                        <span>{unit || "按当前规格核价"}</span>
+                        <strong className="tabular-nums text-popover-foreground">{typeof price.amount === "number" ? seconds + " 秒 · " : ""}{price.label}</strong>
+                    </div>
                     {catalog.warning && <div className="text-amber-700 dark:text-amber-400">{catalog.warning}</div>}
                 </div>}
             </SettingGroup>

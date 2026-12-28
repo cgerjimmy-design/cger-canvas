@@ -1,5 +1,6 @@
 import { modelCapabilityLabels } from "@workbench/constant/labels";
 import { CheckIcon, ChevronDownIcon, Search, X } from "lucide-react";
+import { selectedVideoPrice } from "@workbench/lib/canvas/video-price";
 import { categories } from "@workbench/lib/cger-catalog";
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 
@@ -12,6 +13,7 @@ import type { ModelCapability } from "@infinite-canvas/shared/models";
 import { findGroupModel, modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig } from "@workbench/stores/use-config-store";
 
 type ModelPickerProps = {
+    hasVideoReference?: boolean;
     id?: string;
     groupId?: string;
     config: AiConfig;
@@ -24,7 +26,7 @@ type ModelPickerProps = {
     onMissingConfig?: () => void;
 };
 
-export function ModelPicker({ id, groupId, config, value, onChange, capability, className, fullWidth = false, placeholder, onMissingConfig }: ModelPickerProps) {
+export function ModelPicker({ hasVideoReference = false, id, groupId, config, value, onChange, capability, className, fullWidth = false, placeholder, onMissingConfig }: ModelPickerProps) {
     const pickerId = useId();
     const triggerRef = useRef<HTMLButtonElement>(null);
     const searchInput = useRef<HTMLInputElement>(null);
@@ -190,7 +192,7 @@ export function ModelPicker({ id, groupId, config, value, onChange, capability, 
                                 {info?.warning && <span className="block text-xs text-amber-700 dark:text-amber-400">{info.warning}</span>}
                                 {provider && <span className="block truncate text-xs text-muted-foreground">{provider}</span>}
                             </span>
-                            {info && <span className="max-w-32 shrink-0 text-right text-xs font-semibold tabular-nums">{info.fee}</span>}
+                            {info && <span className="max-w-32 shrink-0 text-right text-xs font-semibold tabular-nums">{selectedVideoPrice(info, config.vquality, Number(config.videoSeconds || info.defaultSeconds), hasVideoReference)}</span>}
                             {model === current ? <CheckIcon className="size-4 shrink-0" /> : null}
                         </button>
                         </Fragment>;

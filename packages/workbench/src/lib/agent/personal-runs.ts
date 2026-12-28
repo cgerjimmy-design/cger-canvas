@@ -1,4 +1,5 @@
-import { paymentFor } from "../canvas/generation-reservation";
+import { previewUnits } from "../canvas/video-preview";
+import { paymentFor, planSpec } from "../canvas/generation-reservation";
 import { quote as verifiedVideoQuote } from "@workbench/components/canvas/shots/production-cost-data";
 import { lockedIds } from "@workbench/components/canvas/shots/production-lock";
 import { episodeOf, uncertain } from "@workbench/components/canvas/shots/production-data";
@@ -54,7 +55,7 @@ async function pricing(id: string) {
             condition: String(row.condition),
             prices: row.prices.map((q: Args) => ({ meter: String(q.meter), amount: Number(q.amount), unit_quantity: Number(q.unit_quantity) })),
         }));
-        return { currency: "CNY", disabled: !!p.call_disabled, specs, videoQuote: (resolution: string, seconds: number, reference: boolean) => verifiedVideoQuote(p, resolution, seconds, reference) };
+        return { currency: "CNY", disabled: !!p.call_disabled, specs, preview: p.preview ? (spec: ReturnType<typeof planSpec>) => previewUnits(found.group.apiKey, spec, AbortSignal.timeout(10000)) : undefined, videoQuote: (resolution: string, seconds: number, reference: boolean) => verifiedVideoQuote(p, resolution, seconds, reference) };
     } catch {
         return null;
     }
@@ -234,7 +235,7 @@ async function estimate(b: CanvasAgentSnapshot, a: Args) {
             );
             const line = matches?.length === 1 && matches[0].prices.length === 1 ? matches[0].prices[0] : null;
             const qty = line?.meter === "videos" ? 1 : line?.meter === "image_count" ? count : line?.meter === "seconds" ? seconds : null;
-            const videoCost = video && plan && seconds && price
+            let videoCost = video && plan && seconds && price
                 ? price.videoQuote(plan.options.resolution, seconds, video.referenceVideos.length > 0) : null;
             let reservation: string | undefined;
             let reservedCost: number | undefined;
@@ -246,6 +247,11 @@ async function estimate(b: CanvasAgentSnapshot, a: Args) {
                         reservation = payment.hold.itemId;
                     }
                 } catch { blocked.push("CGER_RESERVATION_INVALID"); }
+            }
+            if (price?.preview && video && plan?.cger && !upstreamTarget && reservedCost === undefined && !plan.errors.length) {
+                const total = await price.preview(planSpec(plan)).catch(() => null);
+                videoCost = total ? { amount:total, unit:"本单核价" } : null;
+                if (!total) blocked.push("CGER_BUDGET_UNKNOWN");
             }
             const amount = mode === "video" ? reservedCost ?? (videoCost ? videoCost.amount / 1000 : null) :
                 line && qty && line.unit_quantity > 0 && Number.isFinite(line.amount) && line.amount >= 0

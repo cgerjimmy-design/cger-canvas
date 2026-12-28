@@ -57,7 +57,7 @@ function draftValues(kind: GenerationKind | null, input: unknown, config: AiConf
         const resolution = typeof raw.resolution === "string" ? raw.resolution : undefined;
         if (resolution) values.vquality = resolution;
         if (typeof raw.ratio === "string" && raw.ratio) values.videoSize = computeVideoSize(resolution ?? "720", raw.ratio);
-        if (typeof raw.seconds === "number" && Number.isFinite(raw.seconds)) values.videoSeconds = raw.seconds > 30 ? String(raw.seconds) : clampVideoSeconds(String(raw.seconds));
+        if (typeof raw.seconds === "number" && Number.isFinite(raw.seconds)) values.videoSeconds = raw.seconds > 30 || raw.seconds === 2 || raw.seconds === 3 ? String(raw.seconds) : clampVideoSeconds(String(raw.seconds));
         if (typeof raw.generateAudio === "boolean") values.videoGenerateAudio = String(raw.generateAudio);
         if (typeof raw.watermark === "boolean") values.videoWatermark = String(raw.watermark);
         if (raw.mode === "frames" || raw.mode === "reference") values.videoMode = raw.mode;
@@ -132,7 +132,7 @@ export function CreateAgentGenerationCard({ item, config, log, actions, onConfir
                 </div> : null}
                 {compact ? (item.status === "rejected" ? <p className="text-xs text-muted-foreground">已拒绝这张生成卡片，等 Agent 调整后续操作。</p> : null) : <>
                 <div className="flex flex-wrap items-center gap-2">
-                    <ModelPicker config={config} value={panelConfig[meta.modelKey]} capability={meta.capability} className="max-w-[220px]"
+                    <ModelPicker config={panelConfig} value={panelConfig[meta.modelKey]} capability={meta.capability} className="max-w-[220px]"
                         onChange={(model) => update(meta.modelKey, model)} onMissingConfig={() => openConfigDialog(true, "builtin:channels")} />
                     <Popover>
                         <PopoverTrigger asChild>
@@ -144,7 +144,7 @@ export function CreateAgentGenerationCard({ item, config, log, actions, onConfir
                         <PopoverContent align="start" side="top" collisionPadding={12} onOpenAutoFocus={(event) => event.preventDefault()}
                             className="thin-scrollbar max-h-[min(560px,var(--radix-popover-content-available-height,70dvh))] w-[min(520px,calc(100vw-24px))] overflow-y-auto overscroll-contain p-4">
                             {kind === "image" ? <ImageSettingsPanel config={panelConfig} onConfigChange={update} theme={theme} showTitle={false} className="w-full space-y-4" />
-                                : kind === "video" ? <VideoSettingsPanel config={panelConfig} onConfigChange={update} theme={theme} showTitle={false} className="w-full space-y-4" />
+                                : kind === "video" ? <VideoSettingsPanel config={{ ...panelConfig, model: panelConfig.videoModel || panelConfig.model }} onConfigChange={update} theme={theme} showTitle={false} className="w-full space-y-4" />
                                     : <AudioSettingsPanel config={panelConfig} onConfigChange={update} theme={theme} showTitle={false} className="w-full space-y-4" />}
                         </PopoverContent>
                     </Popover>

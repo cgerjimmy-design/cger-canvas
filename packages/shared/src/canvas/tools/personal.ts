@@ -100,7 +100,7 @@ const shot = z
         text: prompt.min(1),
         imagePrompt: prompt.optional(),
         videoPrompt: prompt.optional(),
-        seconds: z.number().int().min(4).max(45).optional(),
+        seconds: z.number().int().min(2).max(60).optional(),
         references: z.array(id).max(30).optional(),
     })
     .strict();
