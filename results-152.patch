@@ -1,0 +1,218 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index f4dc4cfea70373644897e118b25ed40afe6c3c44..b7af112b0127dfd073fd17d4f59376cd3666f4c5 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,12 @@
+ 
+ ## Unreleased
+ 
++## v1.5.2
++
++- 视频价格自动更新。回到画布、网络恢复或者保持选中同一规格时，都会重新免费核价。
++- 模型目录支持按版本增量检查。价格未变化时无需传输完整目录。
++- 断网和核价失败时提示重新核价，重试只查价格，不发送素材、不创建生成任务。
++
+ ## v1.5.1
+ 
+ - 视频模型按所选清晰度显示每秒或每条单价，选择时长后同步显示整单金额。
+diff --git a/VERSION b/VERSION
+index c9b3c015f8220b2553edfc31418e0a34eef2d191..74a63a2249463ab98467a3d26d30b3429fe95de0 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-v1.5.1
+\ No newline at end of file
++v1.5.2
+\ No newline at end of file
+diff --git a/apps/web/mac/subscriptions.cjs b/apps/web/mac/subscriptions.cjs
+index b3c8fb3249e4c5defaf6d28b704b04f27f9e60de..f793efa0b453e1219e6886a0f1c710a15d501619 100644
+--- a/apps/web/mac/subscriptions.cjs
++++ b/apps/web/mac/subscriptions.cjs
+@@ -202,7 +202,7 @@ async function codexCatalog() {
+     });
+ 
+     try {
+-        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.5.1" } });
++        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.5.2" } });
+         send({ method: "initialized", params: {} });
+         const { account } = await rpc("account/read", { refreshToken: false });
+         if (!account) refuse("未登录 Codex。请在官方桌面版用 ChatGPT 登录。" + (windows ? "使用 WSL 时还需在 Windows 端登录。" : ""));
+@@ -419,7 +419,7 @@ async function miniCatalog() {
+     const call = (id, method, params) => proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+     proc.once("error", () => lines.close());
+     try {
+-        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.5.1" } });
++        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.5.2" } });
+         for await (const line of lines) {
+             if (!line.startsWith("{")) continue;
+             const res = JSON.parse(line);
+diff --git a/apps/web/windows/package.json b/apps/web/windows/package.json
+index 2e66e1e35706383c67177187ad1131739648e188..4a40c4726f0d4a180ca2625929071b7f81f3e5ab 100644
+--- a/apps/web/windows/package.json
++++ b/apps/web/windows/package.json
+@@ -1 +1 @@
+-{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.5.1","main":"main.cjs"}
++{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.5.2","main":"main.cjs"}
+diff --git a/packages/workbench/src/lib/canvas/use-video-price.ts b/packages/workbench/src/lib/canvas/use-video-price.ts
+index 2476489bad03e76e9ea7b78d6fe04090c56928dc..ef76eb9c6f8a9a524e48995da21fbac2154cd985 100644
+--- a/packages/workbench/src/lib/canvas/use-video-price.ts
++++ b/packages/workbench/src/lib/canvas/use-video-price.ts
+@@ -9,7 +9,8 @@ import type { BudgetSpec } from "@workbench/components/canvas/shots/production-c
+ export type DisplayPrice = { label: string; title: string; amount?: number; rate?: string };
+ type Result = { key: string; spec: string; catalog: unknown; units: number | null };
+ 
+-// Show the selected catalog total immediately. Only the matching account and selection can replace it.
++// Refresh even when the user leaves the same model and settings selected.
++// Only the current generation of the effect may replace a quote.
+ export function useVideoPrice(config: AiConfig, spec?: BudgetSpec): DisplayPrice {
+     const found = spec && findGroupModel(config, config.model);
+     const catalog = found?.model?.catalog;
+@@ -18,21 +19,53 @@ export function useVideoPrice(config: AiConfig, spec?: BudgetSpec): DisplayPrice
+     const signature = spec && JSON.stringify(spec);
+     const [result, setResult] = useState<Result>();
+     useEffect(() => {
+-        if (!key || !signature) { setResult(undefined); return; }
+-        const controller = new AbortController();
+-        const t = setTimeout(async () => {
+-            const units = await previewUnits(key, JSON.parse(signature), controller.signal).catch(() => null);
+-            if (!controller.signal.aborted) setResult({key, spec:signature, catalog, units});
+-        }, 240);
+-        return () => { clearTimeout(t); controller.abort(); };
++        setResult(undefined);
++        if (!key || !signature) return;
++        const stamp = { key, spec:signature, catalog };
++        let request: AbortController | undefined;
++        let timer: number;
++        const cancel = () => {
++            window.clearTimeout(timer);
++            request?.abort();
++            request = undefined;
++        };
++        const run = async () => {
++            if (document.hidden || request) return;
++            const current = new AbortController();
++            request = current;
++            const units = await previewUnits(key, JSON.parse(signature), current.signal).catch(() => null);
++            if (request !== current || current.signal.aborted) return;
++            request = undefined;
++            setResult({ ...stamp, units });
++            timer = window.setTimeout(run, 15_000);
++        };
++        const resume = () => {
++            cancel();
++            setResult(undefined);
++            if (!document.hidden) timer = window.setTimeout(run, 120);
++        };
++        const offline = () => { cancel(); setResult({ ...stamp, units:null }); };
++        timer = window.setTimeout(run, 240);
++        document.addEventListener("visibilitychange", resume);
++        window.addEventListener("focus", resume);
++        window.addEventListener("pageshow", resume);
++        window.addEventListener("online", resume);
++        window.addEventListener("offline", offline);
++        return () => {
++            cancel();
++            document.removeEventListener("visibilitychange", resume);
++            window.removeEventListener("focus", resume);
++            window.removeEventListener("pageshow", resume);
++            window.removeEventListener("online", resume);
++            window.removeEventListener("offline", offline);
++        };
+     }, [key, signature, catalog]);
+     const local = generationPrice(config, !!spec?.videos);
+     if (!key || !signature || !spec) return local;
+     const fresh = result && result.key === key && result.spec === signature && result.catalog === catalog ? result : undefined;
+     const details = spec.resolution + " · " + spec.seconds + " 秒 · " + (spec.ratio ?? "16:9");
+-    if (!fresh) return spec.images || spec.videos || spec.audios || spec.start_image
+-        ? { label:"核价中…", title:details } : local;
+-    if (fresh.units === null) return { label:"暂无法核价",title: details + "，请检查规格、参考素材和密钥权限。" };
++    if (!fresh) return { label:"核价中…", title:details };
++    if (fresh.units === null) return { label:"暂无法核价",title: details + "，请检查连接、规格、参考素材和密钥权限。" };
+     const amount = fresh.units / 1000;
+     const rate = "amount" in local && local.amount === amount && "rate" in local ? local.rate : undefined;
+     return { label: priceYuan(fresh.units), title: details + " · 本单 " + priceYuan(fresh.units), amount, rate };
+diff --git a/packages/workbench/src/lib/cger-catalog.ts b/packages/workbench/src/lib/cger-catalog.ts
+index 512207218c7de4b7eec12c57c05344e4ddd663c7..83a2af12766cb9506c6d9dc711a6fe805b220a01 100644
+--- a/packages/workbench/src/lib/cger-catalog.ts
++++ b/packages/workbench/src/lib/cger-catalog.ts
+@@ -75,17 +75,21 @@ export function mergeCatalog(group: ModelGroup, data: ApiModel[]) {
+     return [...incoming, ...Array.from(previous.values(), model => ({ ...model, unavailable: true }))];
+ }
+ 
+-export async function readCatalog(group: ModelGroup, signal: AbortSignal) {
++export async function readCatalog(group: ModelGroup, signal: AbortSignal, previous?: string): Promise<{ models: ChannelModel[]; tag?: string }> {
+     // A saved third-party address must never be used for this automatic authenticated request.
+-    const response = await fetch(cgerBase + "/models", {
++    const suffix = previous ? "?catalog_tag=" + encodeURIComponent(previous) : "";
++    const response = await fetch(cgerBase + "/models" + suffix, {
+         method: "GET", headers: { Authorization: "Bearer " + group.apiKey.trim() },
+         cache: "no-store", credentials: "omit", redirect: "error", signal,
+     });
++    if (previous && response.status === 404) return readCatalog(group, signal);
+     if (!response.ok) {
+         const hint = response.status === 401 ? "密钥无效、过期或已停用" : response.status === 403 ? "未授权，请检查 IP 限制" : "目录查询失败";
+         throw new Error("HTTP " + response.status + " · " + hint);
+     }
+     const body = await response.json();
++    if (previous && body?.unchanged === true && body.catalog_tag === previous && !body.error) return { models: group.models, tag: previous };
+     if (body?.object !== "list" || !Array.isArray(body.data) || body.error || body.has_more || body.success === false) throw new Error("invalid catalog");
+-    return mergeCatalog(group, body.data);
++    const tag = typeof body.catalog_tag === "string" && /^[0-9a-f]{64}$/.test(body.catalog_tag) ? body.catalog_tag : undefined;
++    return { models:mergeCatalog(group, body.data), tag };
+ }
+diff --git a/packages/workbench/src/stores/use-catalog-sync.ts b/packages/workbench/src/stores/use-catalog-sync.ts
+index 862e7a63e86064a2c4dee0c4bf977ebb52a1ac0b..d56a7273f66b177632f1047ec76ec424d6e93bf2 100644
+--- a/packages/workbench/src/stores/use-catalog-sync.ts
++++ b/packages/workbench/src/stores/use-catalog-sync.ts
+@@ -8,6 +8,8 @@ export const useCatalogSync = create<Record<string, Status>>(() => ({}));
+ type Entry = { channelId: string; group: ModelGroup };
+ const active = new Map<string, AbortController>();
+ let started = false;
++// Never persist a revision or reuse it after credentials, model bindings or accounts change.
++const revisions = new WeakMap<ModelGroup["models"], string>();
+ 
+ function entries() {
+     const result = new Map<string, Entry>();
+@@ -39,7 +41,7 @@ export async function syncCatalog(id: string) {
+     try {
+         await channelWrites.flush();
+         signal.throwIfAborted();
+-        const models = await readCatalog(group, signal);
++        const { models, tag } = await readCatalog(group, signal, revisions.get(group.models));
+         signal.throwIfAborted();
+         const latest = entries().get(id);
+         if (!latest || latest.channelId !== channelId || latest.group.apiKey !== group.apiKey) return;
+@@ -50,6 +52,12 @@ export async function syncCatalog(id: string) {
+                 groups: c.groups.map(g => g.id !== id ? g : { ...g, models }),
+             }));
+         }
++        signal.throwIfAborted();
++        const saved = entries().get(id);
++        if (tag && saved && saved.channelId === channelId && saved.group.apiKey === group.apiKey &&
++            (saved.group.models === models || JSON.stringify(saved.group.models) === JSON.stringify(models))) {
++            revisions.set(saved.group.models, tag);
++        }
+         const count = models.filter(m => !m.unavailable).length;
+         status("ok", count ? "已同步 " + count + " 个可用模型" : "已连通 · 这把 Key 暂无可用模型");
+     } catch (error) {
+@@ -80,6 +88,7 @@ export function startCatalogSync() {
+         for (const [id, old] of previous) {
+             const current = next.get(id);
+             if (current?.channelId === old.channelId && current.group.apiKey === old.group.apiKey) continue;
++            revisions.delete(old.group.models);
+             active.get(id)?.abort();
+             active.delete(id);
+             useCatalogSync.setState(state => {
+@@ -99,8 +108,10 @@ export function startCatalogSync() {
+     function refresh() {
+         if (document.visibilityState === "visible") for (const id of entries().keys()) void syncCatalog(id);
+     }
+-    // Mirror the relay's one-minute price scan. A hidden window refreshes on return.
+-    window.setInterval(refresh, 60_000);
++    // Revalidate on wake even when WebKit suspended the timer in the background.
++    window.setInterval(refresh, 15_000);
++    window.addEventListener("focus", refresh);
++    window.addEventListener("pageshow", refresh);
+     document.addEventListener("visibilitychange", refresh);
+     window.addEventListener("online", refresh);
+ }
