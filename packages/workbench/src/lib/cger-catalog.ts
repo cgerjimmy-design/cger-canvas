@@ -75,17 +75,21 @@ export function mergeCatalog(group: ModelGroup, data: ApiModel[]) {
     return [...incoming, ...Array.from(previous.values(), model => ({ ...model, unavailable: true }))];
 }
 
-export async function readCatalog(group: ModelGroup, signal: AbortSignal) {
+export async function readCatalog(group: ModelGroup, signal: AbortSignal, previous?: string): Promise<{ models: ChannelModel[]; tag?: string }> {
     // A saved third-party address must never be used for this automatic authenticated request.
-    const response = await fetch(cgerBase + "/models", {
+    const suffix = previous ? "?catalog_tag=" + encodeURIComponent(previous) : "";
+    const response = await fetch(cgerBase + "/models" + suffix, {
         method: "GET", headers: { Authorization: "Bearer " + group.apiKey.trim() },
         cache: "no-store", credentials: "omit", redirect: "error", signal,
     });
+    if (previous && response.status === 404) return readCatalog(group, signal);
     if (!response.ok) {
         const hint = response.status === 401 ? "密钥无效、过期或已停用" : response.status === 403 ? "未授权，请检查 IP 限制" : "目录查询失败";
         throw new Error("HTTP " + response.status + " · " + hint);
     }
     const body = await response.json();
+    if (previous && body?.unchanged === true && body.catalog_tag === previous && !body.error) return { models: group.models, tag: previous };
     if (body?.object !== "list" || !Array.isArray(body.data) || body.error || body.has_more || body.success === false) throw new Error("invalid catalog");
-    return mergeCatalog(group, body.data);
+    const tag = typeof body.catalog_tag === "string" && /^[0-9a-f]{64}$/.test(body.catalog_tag) ? body.catalog_tag : undefined;
+    return { models:mergeCatalog(group, body.data), tag };
 }

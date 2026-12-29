@@ -8,6 +8,8 @@ export const useCatalogSync = create<Record<string, Status>>(() => ({}));
 type Entry = { channelId: string; group: ModelGroup };
 const active = new Map<string, AbortController>();
 let started = false;
+// Never persist a revision or reuse it after credentials, model bindings or accounts change.
+const revisions = new WeakMap<ModelGroup["models"], string>();
 
 function entries() {
     const result = new Map<string, Entry>();
@@ -39,7 +41,7 @@ export async function syncCatalog(id: string) {
     try {
         await channelWrites.flush();
         signal.throwIfAborted();
-        const models = await readCatalog(group, signal);
+        const { models, tag } = await readCatalog(group, signal, revisions.get(group.models));
         signal.throwIfAborted();
         const latest = entries().get(id);
         if (!latest || latest.channelId !== channelId || latest.group.apiKey !== group.apiKey) return;
@@ -49,6 +51,12 @@ export async function syncCatalog(id: string) {
             await updateChannels(current.map(c => c.id !== channelId ? c : { ...c,
                 groups: c.groups.map(g => g.id !== id ? g : { ...g, models }),
             }));
+        }
+        signal.throwIfAborted();
+        const saved = entries().get(id);
+        if (tag && saved && saved.channelId === channelId && saved.group.apiKey === group.apiKey &&
+            (saved.group.models === models || JSON.stringify(saved.group.models) === JSON.stringify(models))) {
+            revisions.set(saved.group.models, tag);
         }
         const count = models.filter(m => !m.unavailable).length;
         status("ok", count ? "已同步 " + count + " 个可用模型" : "已连通 · 这把 Key 暂无可用模型");
@@ -80,6 +88,7 @@ export function startCatalogSync() {
         for (const [id, old] of previous) {
             const current = next.get(id);
             if (current?.channelId === old.channelId && current.group.apiKey === old.group.apiKey) continue;
+            revisions.delete(old.group.models);
             active.get(id)?.abort();
             active.delete(id);
             useCatalogSync.setState(state => {
@@ -99,8 +108,10 @@ export function startCatalogSync() {
     function refresh() {
         if (document.visibilityState === "visible") for (const id of entries().keys()) void syncCatalog(id);
     }
-    // Mirror the relay's one-minute price scan. A hidden window refreshes on return.
-    window.setInterval(refresh, 60_000);
+    // Revalidate on wake even when WebKit suspended the timer in the background.
+    window.setInterval(refresh, 15_000);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", refresh);
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("online", refresh);
 }
