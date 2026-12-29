@@ -1,0 +1,419 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index b7af112b0127dfd073fd17d4f59376cd3666f4c5..70bad4b6da5b6b365f0a426a5784e0578a166bff 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,12 @@
+ 
+ ## Unreleased
+ 
++## v1.5.3
++
++- 在 Agent 的聊天页选择「Astra 操作画布」，使用有权限的 CGER 密钥即可发送文字指令。客户端无需安装 Codex。
++- 发送前显示数据范围，修改前逐项预览。支持新增节点、改写所选文字、移动、连线、编组和选择。拒绝时不改动画布。
++- 只将本轮指令与当前项目的有限节点信息交给模型。文本请求按实际用量计费，应用操作不会触发付费媒体生成。
++
+ ## v1.5.2
+ 
+ - 视频价格自动更新。回到画布、网络恢复或者保持选中同一规格时，都会重新免费核价。
+diff --git a/VERSION b/VERSION
+index 74a63a2249463ab98467a3d26d30b3429fe95de0..01558e339ad439dd40683dbab377a9d014ac2650 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-v1.5.2
+\ No newline at end of file
++v1.5.3
+\ No newline at end of file
+diff --git a/apps/web/mac/subscriptions.cjs b/apps/web/mac/subscriptions.cjs
+index f793efa0b453e1219e6886a0f1c710a15d501619..1ed35c463255108ff031fc2f6bed72105697e798 100644
+--- a/apps/web/mac/subscriptions.cjs
++++ b/apps/web/mac/subscriptions.cjs
+@@ -202,7 +202,7 @@ async function codexCatalog() {
+     });
+ 
+     try {
+-        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.5.2" } });
++        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.5.3" } });
+         send({ method: "initialized", params: {} });
+         const { account } = await rpc("account/read", { refreshToken: false });
+         if (!account) refuse("未登录 Codex。请在官方桌面版用 ChatGPT 登录。" + (windows ? "使用 WSL 时还需在 Windows 端登录。" : ""));
+@@ -419,7 +419,7 @@ async function miniCatalog() {
+     const call = (id, method, params) => proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+     proc.once("error", () => lines.close());
+     try {
+-        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.5.2" } });
++        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.5.3" } });
+         for await (const line of lines) {
+             if (!line.startsWith("{")) continue;
+             const res = JSON.parse(line);
+diff --git a/apps/web/windows/package.json b/apps/web/windows/package.json
+index 4a40c4726f0d4a180ca2625929071b7f81f3e5ab..0cb7f88d989d1e4350ae6616cfb2d4f67d7d9f4e 100644
+--- a/apps/web/windows/package.json
++++ b/apps/web/windows/package.json
+@@ -1 +1 @@
+-{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.5.2","main":"main.cjs"}
++{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.5.3","main":"main.cjs"}
+diff --git a/packages/workbench/src/components/agent/agent-chat.tsx b/packages/workbench/src/components/agent/agent-chat.tsx
+index 7f2370878656b88f8dc113ea349baa4ed7836e3e..f3a006e5893b36d00942d1b3883081340724dfae 100644
+--- a/packages/workbench/src/components/agent/agent-chat.tsx
++++ b/packages/workbench/src/components/agent/agent-chat.tsx
+@@ -140,7 +140,7 @@ export function AgentChat() {
+         if (routing.blocked || (!routing.apiChat && !prompt.trim())) return;
+         const references = spoken ? [] : memory.rows;
+         if (routing.transfer) { void routing.transfer(prompt + referenceData(references)); return; }
+-        const intent = !images.length && mediaIntent(prompt, routing.canViewImage, routing.canViewVideo);
++        const intent = !routing.route?.astra && !images.length && mediaIntent(prompt, routing.canViewImage, routing.canViewVideo);
+         if (intent) {
+             setNotice(undefined);
+             const added = await addImages(signal=>chooseMedia(projectId, prompt, routing.route, signal, intent));
+diff --git a/packages/workbench/src/components/agent/agent-route.tsx b/packages/workbench/src/components/agent/agent-route.tsx
+index ddace78f3b155ad34f95bc9033e9c89fff9ebf60..f5ec0747c6ae0ef02fdffa00a1cf7c83fdf7ec32 100644
+--- a/packages/workbench/src/components/agent/agent-route.tsx
++++ b/packages/workbench/src/components/agent/agent-route.tsx
+@@ -7,9 +7,9 @@ import { RefreshCw } from "lucide-react";
+ import { CanvasSegments } from "../canvas/canvas-segments";
+ import { clients, hasHost, post, isSubscription, subscriptionNames, type SubscriptionClient, type Catalog } from "../canvas/work/bridge";
+ import { useAgentStore } from "@workbench/stores/use-agent-store";
+-import { findGroupModel, getModelConfigIssue, useConfigStore } from "@workbench/stores/use-config-store";
++import { selectableModelsByCapability, findGroupModel, getModelConfigIssue, useConfigStore } from "@workbench/stores/use-config-store";
+ import { ModelPicker } from "../model-picker";
+-import { isCgerUrl } from "@workbench/lib/model-utils";
++import { cgerBase, isCgerUrl } from "@workbench/lib/model-utils";
+ import { syncCatalog, useCatalogSync } from "@workbench/stores/use-catalog-sync";
+ import type { AgentRoute } from "@workbench/services/api/agent-direct";
+ 
+@@ -73,13 +73,20 @@ export function useAgentRoute(project: string, busy: boolean, hasImages: boolean
+     useEffect(() => show(""), [source, desktop]);
+     const fit = catalog?.models.find((m) => m.id === model);
+     const effort = useSubscriptionEffort(provider, fit);
+-    const apiModel = video ? videoModel : image ? imageModel : config.textModel;
++    const [chosenText, pickText] = useState("");
++    const astras = selectableModelsByCapability(config,"text").filter(id=>{
++        const entry=findGroupModel(config,id);
++        return entry?.model?.name==="gpt-6.3-astra" && !!entry.group.apiKey?.trim() &&
++            [cgerBase,new URL(cgerBase).origin].includes(entry.channel.baseUrl.trim().replace(/\/+$/,""));
++    });
++    const apiModel = video ? videoModel : image ? imageModel : chosenText || config.textModel;
++    const astra = key && kind==="text" && astras.includes(apiModel);
+     const api = findGroupModel(config, apiModel);
+     const group = api?.group;
+     const status = useCatalogSync((s) => (group ? s[group.id] : undefined));
+     const refreshable = api && isCgerUrl(api.channel.baseUrl);
+     const issue = key ? getModelConfigIssue(config, apiModel)?.message : "";
+-    const plain = key && kind === "text" && api?.model?.scriptId === "cger-text";
++    const plain = astra || (key && kind === "text" && api?.model?.scriptId === "cger-text");
+     const videoWarning =
+         !handoff && hasVideo && !(key && (video || (kind === "text" && api?.model?.scriptId === "gemini-text")))
+             ? "此线路不能读视频。可在 Key 下选视频参考，或用支持视频的 Gemini 原生对话。"
+@@ -98,12 +105,12 @@ export function useAgentRoute(project: string, busy: boolean, hasImages: boolean
+         ? image || video
+             ? { provider: "key", kind, model: apiModel }
+             : plain
+-              ? { provider: "key", kind: "text", model: apiModel }
++              ? { provider: "key", kind: "text", model: apiModel, astra }
+               : undefined
+         : sub
+           ? { provider, kind, model, effort: effort.value }
+           : undefined;
+-    const lane = route ? route.provider + "/" + route.kind : undefined;
++    const lane = astra ? "key/astra" : route ? route.provider + "/" + route.kind : undefined;
+     const limit = catalog?.windows
+         ?.map(
+             (w) =>
+@@ -117,7 +124,7 @@ export function useAgentRoute(project: string, busy: boolean, hasImages: boolean
+                 "%",
+         )
+         .join(" · ");
+-    const hint = key
++    const hint = astra ? "Astra · 每次发送按文本用量计费，预扣上限 ¥0.50。只发送本轮指令和选中节点的文字、位置、连线。未选中时仅发当前画布的节点标题、类型、位置和连线。修改前需确认。" : key
+         ? image || video
+             ? "创建连线草稿，在节点确认生成后按 Key 计费。"
+             : plain
+@@ -138,7 +145,7 @@ export function useAgentRoute(project: string, busy: boolean, hasImages: boolean
+               "，由桌面端确认发送及使用额度。连接 MCP 后可直接在 MiniMax 操作画布。"
+             : "只复制文字，在官方桌面端粘贴" + (hasImages ? "并手动附图" : "") + "后发送。";
+     const [, title, url] = clients.find((c) => c[0] === desktop)!;
+-    const action = handoff
++    const action = astra ? "发送给 Astra" : handoff
+         ? "复制任务" + (installed.includes(desktop) ? "并打开 " + title : "")
+         : video
+           ? "创建视频参考节点"
+@@ -149,7 +156,7 @@ export function useAgentRoute(project: string, busy: boolean, hasImages: boolean
+                   ? "用订阅改图"
+                   : "用订阅生图"
+             : "发送消息";
+-    const review = mode === "solo" || image || video || handoff ? undefined : mode;
++    const review = astra || mode === "solo" || image || video || handoff ? undefined : mode;
+     const rounds = review === "swarm" ? "蜂群每轮 4 次" : review === "debate" ? "红白对抗每轮 3 次" : "";
+     async function transfer(prompt: string) {
+         try {
+@@ -165,6 +172,13 @@ export function useAgentRoute(project: string, busy: boolean, hasImages: boolean
+     const controls = (
+         <fieldset disabled={busy} className="mb-2 grid min-w-0 gap-1.5 text-xs" aria-label="Agent 模型">
+             <div className="flex flex-wrap items-center justify-between gap-1">
++                <button type="button" className="rounded-lg border px-2.5 py-1.5 font-medium hover:bg-accent aria-pressed:bg-accent" aria-pressed={astra}
++                    onClick={()=>{
++                        if(!astras.length){useConfigStore.getState().openConfigDialog(true,"builtin:channels");return}
++                        setSource("key");setKind("text");setMode("solo");show("");
++                        pickText(astras.includes(apiModel)?apiModel:astras[0]);
++                    }}>Astra 操作画布</button>
++                {!astras.length && <small>配置具备 Astra 权限的 CGER 密钥后可用</small>}
+                 <CanvasSegments<Source>
+                     label="额度来源"
+                     compact
+@@ -262,7 +276,7 @@ export function useAgentRoute(project: string, busy: boolean, hasImages: boolean
+                                 capability={kind}
+                                 fullWidth
+                                 value={apiModel}
+-                                onChange={(v) => (video ? pickVideo(v) : image ? pick(v) : update("textModel", v))}
++                                onChange={(v) => (video ? pickVideo(v) : image ? pick(v) : astras.includes(v) ? pickText(v) : (pickText(""),update("textModel", v)))}
+                                 className="!min-w-0 !border-0 !px-1 !shadow-none"
+                             />
+                         </div>
+@@ -316,7 +330,7 @@ export function useAgentRoute(project: string, busy: boolean, hasImages: boolean
+                 )}
+             </div>
+             {sub && effort.control}
+-            {(handoff || kind === "text") && (
++            {!astra && (handoff || kind === "text") && (
+                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                     <CanvasSegments<CollaborationMode> label="协作方式" compact value={mode} options={collaborationModes} onChange={setMode} />
+                     {mode !== "solo" && (
+@@ -341,7 +355,7 @@ export function useAgentRoute(project: string, busy: boolean, hasImages: boolean
+             ) : (
+                 <div role="status" className="px-1 text-[11px] leading-4 opacity-80">
+                     {blocked || manual || hint}
+-                    {key && api?.model?.catalog?.fee ? " · " + api.model.catalog.fee : ""}
++                    {key && !astra && api?.model?.catalog?.fee ? " · " + api.model.catalog.fee : ""}
+                     {review && !blocked && <div>同一模型 · {rounds}调用，分别使用额度{key && !plain ? "。工具和压缩另计" : ""}</div>}
+                     {key && status?.kind === "error" && <div>{status.text}</div>}
+                 </div>
+diff --git a/packages/workbench/src/services/api/agent-chat.ts b/packages/workbench/src/services/api/agent-chat.ts
+index 5e944e8d311a34a0deb0a73e6879161d6fa77d24..900a32d83fb8a3e01f4b72e9aaf1197f0350831b 100644
+--- a/packages/workbench/src/services/api/agent-chat.ts
++++ b/packages/workbench/src/services/api/agent-chat.ts
+@@ -151,6 +151,19 @@ async function runAgentMessage(projectId: string, threadId: string, options: Age
+         const route = options.route;
+         const config = useConfigStore.getState().config;
+         const prompt = options.submission?.item.text ?? "";
++        if (route?.astra) {
++            if (route.provider!=="key"||route.kind!=="text"||options.images?.length||options.compact) throw Error("Astra 仅支持文字指令，请移除附件。");
++            if (options.references?.length) throw Error("Astra 仅使用当前画布的选区，请先取消其他记忆引用。");
++            const {runAstra}=await import("./canvas-astra");
++            const answer=await runAstra(projectId,threadId,route.model,prompt,signal);
++            signal.throwIfAborted();
++            const msg={role:"assistant" as const,content:answer};
++            history.updateThread(threadId,{
++                items:[...items,{id:nanoid(),role:"assistant",text:answer,status:"done"}],
++                messages:[...messages,msg],contextMessages:[...contextMessages,msg],contextTokens:undefined,
++            });
++            return;
++        }
+         const workflow = route && route.kind !== "text" ? "" : await agentWorkflow();
+         signal.throwIfAborted();
+         const original = contextMessages.at(-1);
+diff --git a/packages/workbench/src/services/api/agent-direct.ts b/packages/workbench/src/services/api/agent-direct.ts
+index 6d642fd7bef8da9a4d9c7872b33727c814721e6d..810ec184e2fc6ead3a0fa67f3ccdee8ccaf60666 100644
+--- a/packages/workbench/src/services/api/agent-direct.ts
++++ b/packages/workbench/src/services/api/agent-direct.ts
+@@ -16,6 +16,7 @@ import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
+ import { blobToDataUrl, readImageBlob } from "../image-storage";
+ 
+ export type AgentRoute = {
++    astra?: boolean;
+     provider: SubscriptionClient | "key";
+     kind: "text" | "image" | "video";
+     model: string;
+diff --git a/packages/workbench/src/services/api/canvas-astra.ts b/packages/workbench/src/services/api/canvas-astra.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9a83c0844874b59c9bd42d201c60d5dfb001c1a3
+--- /dev/null
++++ b/packages/workbench/src/services/api/canvas-astra.ts
+@@ -0,0 +1,187 @@
++import { z } from "zod";
++import { nanoid } from "nanoid";
++import type { CanvasAgentOp } from "@infinite-canvas/shared/canvas/tools/types";
++import { CanvasNodeType } from "@infinite-canvas/shared/canvas/schema/canvas";
++import { prepareCanvasAgentOps, type CanvasAgentSnapshot } from "@workbench/lib/canvas/canvas-agent-ops";
++import { lockedIds } from "@workbench/components/canvas/shots/production-lock";
++import { cgerBase } from "@workbench/lib/model-utils";
++import { useAgentStore } from "@workbench/stores/use-agent-store";
++import { useAgentChatStore } from "@workbench/stores/use-agent-chat-store";
++import { findGroupModel, useConfigStore } from "@workbench/stores/use-config-store";
++
++export const astraName = "gpt-6.3-astra";
++const ref = z.string().regex(/^[na][1-9]\d?$/);
++const coord = z.number().finite().min(-100000).max(100000);
++const label = z.string().min(1).max(120);
++const text = z.string().max(8000);
++const action = z.discriminatedUnion("op", [
++    z.object({op:z.literal("add"),id:ref,kind:z.enum(["text","image","video","audio"]),title:label,text,x:coord,y:coord}).strict(),
++    z.object({op:z.literal("edit"),id:ref,title:label.optional(),text:text.optional()}).strict(),
++    z.object({op:z.literal("move"),id:ref,x:coord,y:coord}).strict(),
++    z.object({op:z.literal("connect"),from:ref,to:ref}).strict(),
++    z.object({op:z.literal("select"),ids:z.array(ref).min(1).max(40)}).strict(),
++    z.object({op:z.literal("group"),ids:z.array(ref).min(2).max(40),title:label}).strict()
++]);
++const planSchema = z.object({reply:z.string().max(6000),actions:z.array(action).max(40)}).strict();
++const plain = (t: unknown) => typeof t==="string" ? t : "";
++const hidden = /(?:\b(?:sk-|ak_)[a-zA-Z0-9_-]{8,}|(?:https?|file|data|blob):\S+|(?:^|\s)(?:\/Users\/|\/Volumes\/|[a-z]:\\)\S*|Bearer\s+\S+)/gi;
++export function astraScope(snapshot: CanvasAgentSnapshot) {
++    const selected = new Set(snapshot.selectedNodeIds);
++    const locked = lockedIds(snapshot);
++    const visible = snapshot.nodes.filter(n=>(!selected.size || selected.has(n.id)) &&
++        ["text","image","video","audio","group"].includes(n.type));
++    if (visible.length>60) throw Error("请先选中要处理的节点，每次最多 60 个。");
++    if (selected.size && visible.length!==selected.size) throw Error("选区中有不支持的节点，请重新选择。");
++    const index = new Map(visible.map((n,i)=>[n.id,"n"+(i+1)]));
++    const nodes = visible.map(n=>{
++        const meta=n.metadata;
++        const content=n.type==="text" ? plain(meta?.content) || plain(meta?.composerContent) :
++            plain(meta?.composerContent) || plain(meta?.prompt);
++        const value=selected.size ? content.replace(hidden,"[已隐藏]") : "";
++        const readOnly=locked.has(n.id)||n.type==="group"||meta?.status==="loading";
++        return {id:index.get(n.id)!,kind:n.type,title:plain(n.title).replace(hidden,"[已隐藏]").slice(0,120),
++            text:value.slice(0,8000),x:Math.round(n.position.x),y:Math.round(n.position.y),locked:readOnly,
++            editableText:!!selected.size&&!readOnly&&value===content&&content.length<=8000};
++    });
++    const edges=snapshot.connections.flatMap(c=>{
++        const from=index.get(c.fromNodeId),to=index.get(c.toNodeId);
++        return from&&to ? [{from,to}] : [];
++    });
++    if (edges.length>160) throw Error("连线较多，请缩小选区。");
++    return {nodes,edges,visible};
++}
++
++// The service can propose aliases only. Never interpret a reply as a command, URL, script or raw metadata.
++export function astraChanges(snapshot: CanvasAgentSnapshot, input: unknown) {
++    const {visible,nodes}=astraScope(snapshot);
++    const plan=planSchema.parse(input);
++    const ids=new Map(nodes.map((n,i)=>[n.id,visible[i].id]));
++    const titles=new Map(nodes.map(n=>[n.id,n.title]));
++    const resolve=(id:string,write=true)=>{
++        const actual=ids.get(id);
++        if(!actual || (write && nodes.find(n=>n.id===id)?.locked))throw Error("节点不可操作");
++        return actual;
++    };
++    const name=(id:string)=>id+"「"+(titles.get(id)||"未命名")+"」";
++    const ops:CanvasAgentOp[]=[];
++    const lines:string[]=[];
++    for(const a of plan.actions){
++        if(a.op==="add"){
++            if(!a.id.startsWith("a")||ids.has(a.id))throw Error("新节点编号重复");
++            const id=nanoid();
++            ids.set(a.id,id);titles.set(a.id,a.title);
++            const kinds={text:CanvasNodeType.Text,image:CanvasNodeType.Image,video:CanvasNodeType.Video,audio:CanvasNodeType.Audio};
++            ops.push({type:"add_node",id,nodeType:kinds[a.kind],title:a.title,position:{x:a.x,y:a.y},
++                metadata:a.kind==="text"?{content:a.text,status:"success",fontSize:14}:{prompt:a.text,composerContent:a.text}});
++            lines.push("新增"+({text:"文本",image:"图片",video:"视频",audio:"音频"})[a.kind]+"节点 "+name(a.id)+"  ("+a.x+", "+a.y+")\n"+a.text);
++        }else if(a.op==="edit"){
++            const prior=nodes.find(n=>n.id===a.id);
++            if(!prior||(!a.title&&a.text===undefined)||(a.text!==undefined&&!prior.editableText))throw Error("只可改写选中的正文");
++            const metadata=a.text===undefined?undefined:prior.kind==="text"?{content:a.text}:{composerContent:a.text,prompt:a.text};
++            ops.push({type:"update_node",id:resolve(a.id),...(a.title?{patch:{title:a.title}}:{}),...(metadata?{metadata}:{})});
++            lines.push("修改 "+name(a.id)+(a.title?" → "+a.title:"")+(a.text!==undefined?"\n原文\n"+prior.text+"\n改为\n"+a.text:""));
++        }else if(a.op==="move"){
++            ops.push({type:"move_nodes",items:[{id:resolve(a.id),x:a.x,y:a.y}]});
++            lines.push("移动 "+name(a.id)+" 到 ("+a.x+", "+a.y+")");
++        }else if(a.op==="connect"){
++            if(a.from===a.to)throw Error("不能连接自身");
++            ops.push({type:"connect_nodes",fromNodeId:resolve(a.from),toNodeId:resolve(a.to)});
++            lines.push("连线 "+name(a.from)+" → "+name(a.to));
++        }else if(a.op==="select"){
++            ops.push({type:"select_nodes",ids:a.ids.map(x=>resolve(x,false))});
++            lines.push("选中 "+a.ids.map(name).join("、"));
++        }else{
++            ops.push({type:"group_nodes",id:nanoid(),ids:a.ids.map(x=>resolve(x)),title:a.title});
++            lines.push("编组「"+a.title+"」 "+a.ids.map(name).join("、"));
++        }
++    }
++    if(ops.length)prepareCanvasAgentOps(snapshot,ops);
++    return {ops,lines,reply:plan.reply};
++}
++
++function preview(lines:string[],signal:AbortSignal){
++    signal.throwIfAborted();
++    return new Promise<boolean>(resolve=>{
++        const dialog=document.createElement("dialog");
++        dialog.setAttribute("aria-label","Astra 画布修改预览");
++        dialog.style.cssText="position:fixed;inset:0;margin:auto;width:min(600px,92vw);padding:22px;border-radius:16px;border:1px solid #80808050;background:#202123;color:#fafafa;box-shadow:0 16px 80px #0007;z-index:2147483646";
++        const title=document.createElement("h2");
++        title.textContent="Astra · 确认 "+lines.length+" 项画布操作";
++        title.style.cssText="font-size:18px;font-weight:600";
++        const contents=document.createElement("ol");
++        contents.style.cssText="max-height:52vh;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap;margin:16px 0;padding:0;list-style:none";
++        for(const [i,line] of lines.entries()){
++            const li=document.createElement("li");
++            li.textContent=(i+1)+". "+line;
++            li.style.cssText="padding:10px 0;border-bottom:1px solid #ffffff20;font-size:14px";
++            contents.append(li);
++        }
++        const help=document.createElement("p");help.textContent="仅修改当前画布，可撤销。应用不会生成媒体，文本请求按实际用量结算。";
++        help.style.cssText="font-size:12px;color:#c8c8c8";
++        const bar=document.createElement("div");bar.style.cssText="display:flex;gap:12px;justify-content:flex-end;margin-top:18px";
++        const finish=(ok=false)=>{signal.removeEventListener("abort",abort);dialog.close();dialog.remove();resolve(ok)};
++        const abort=()=>finish(false);
++        for(const [text,ok] of [["取消",false],["应用到当前画布",true]] as const){
++            const b=document.createElement("button");b.type="button";b.textContent=text;
++            b.style.cssText="cursor:pointer;padding:8px 14px;border:1px solid #ffffff30;border-radius:9px;font-size:14px;"+(ok?"background:#e6f4ef;color:#13251f":"");
++            b.onclick=()=>finish(ok);bar.append(b);
++        }
++        dialog.addEventListener("cancel",e=>{e.preventDefault();abort()});
++        signal.addEventListener("abort",abort,{once:true});
++        dialog.append(title,contents,help,bar);document.body.append(dialog);dialog.showModal();
++    });
++}
++
++export async function runAstra(projectId:string,threadId:string,model:string,prompt:string,signal:AbortSignal){
++    const ctx=useAgentStore.getState().canvasContext;
++    const session=ctx?.session;
++    if(!ctx||!session||session.projectId!==projectId||ctx.signal.aborted||session.hasActivePreview())throw Error("请回到目标画布，结束当前操作后再发送。");
++    const old=session.getSnapshot();
++    const snapshot={projectId,title:ctx.snapshot.title,nodes:old.nodes,connections:old.connections,selectedNodeIds:old.selection.nodeIds,viewport:old.viewport};
++    function credential(){
++        const current=findGroupModel(useConfigStore.getState().config,model);
++        return current?.model?.name===astraName && !current.model.unavailable &&
++            [cgerBase,new URL(cgerBase).origin].includes(current.channel.baseUrl.trim().replace(/\/+$/,"")) ? current.group.apiKey?.trim() : "";
++    }
++    const key=credential();
++    if(!key)throw Error("请先配置有 Astra 权限的 CGER 密钥。");
++    function guard(){
++        signal.throwIfAborted();
++        const state=useAgentStore.getState().canvasContext;
++        const latest=session!.getSnapshot();
++        if(state?.session!==session||state?.signal.aborted||session!.hasActivePreview()||
++           old.revision!==latest.revision||old.selection.nodeIds.join(",")!==latest.selection.nodeIds.join(",")||
++           useAgentChatStore.getState().activeThreadIds[projectId]!==threadId||key!==credential())
++            throw Error("画布、选区、对话或密钥已改变，已停止应用。请先核对当前状态。");
++    }
++    guard();
++    const {nodes,edges}=astraScope(snapshot);
++    const body=JSON.stringify({model:astraName,version:1,prompt,nodes,edges,max_milli:500});
++    if(body.includes(key)||prompt.match(hidden))throw Error("请移除密钥、网址及本地路径后再发送。");
++    if(new TextEncoder().encode(body).length>32000)throw Error("本次文字较多，请缩小选区，或分批处理。");
++    let result;
++    try{
++        const res=await fetch(cgerBase+"/canvas/astra",{method:"POST",redirect:"error",credentials:"omit",cache:"no-store",
++            signal:AbortSignal.any([signal,AbortSignal.timeout(150000)]),
++            headers:{Authorization:"Bearer "+key,"Content-Type":"application/json","Idempotency-Key":"canvas-"+crypto.randomUUID()},body});
++        result=await res.json();
++        if(!res.ok||result?.model!==astraName||!/^job_[a-f0-9]{32}$/.test(result.id)){
++            throw Error("ASTRA:"+String(result?.error?.message||"当前请求未完成，请查看消费记录。").slice(0,200));
++        }
++    }catch(e){
++        if(e instanceof Error&&e.message.startsWith("ASTRA:"))throw Error(e.message.slice(6));
++        throw Error("未收到完整回复，已停止。请先查看消费记录，系统不会自动重发。");
++    }
++    guard();
++    let plan;
++    try{plan=astraChanges(snapshot,result.plan)}
++    catch{throw Error("操作建议未通过本机检查，画布未修改。请核对选区和指令。")}
++    const cost=Number(result.amount);
++    const receipt=Number.isFinite(cost)?"\n\n文本费用 ¥"+cost.toFixed(3):"";
++    if(!plan.ops.length)return plan.reply+receipt;
++    if(!await preview(plan.lines,signal))return "已取消，画布未修改。"+receipt;
++    guard();
++    try{await ctx.applyOps(plan.ops)}
++    catch{throw Error("应用未完成，请先核对画布状态。不会自动重试。")}
++    return "已在当前画布应用 "+plan.ops.length+" 项操作，可撤销。\n"+plan.lines.map(x=>x.split("\n")[0]).join("\n")+receipt;
++}
