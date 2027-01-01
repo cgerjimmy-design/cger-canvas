@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { categories, type CatalogLabel } from "@workbench/lib/cger-catalog";
+import { categories, displayBucket, groupVideoLines, lineLabel, type CatalogLabel } from "@workbench/lib/cger-catalog";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 
 // Tags are display metadata. Never rewrite a route ID or infer billing from its name.
@@ -44,7 +44,7 @@ function modelFamily(name: string) {
     return brands.find(([pattern]) => pattern.test(key))?.[1] ?? "其他";
 }
 
-type Entry = { name: string; catalog?: CatalogLabel; provider?: string };
+type Entry = { name: string; catalog?: CatalogLabel; provider?: string; groupId?: string };
 const priority = (name: string) => name === "Seedance 2.5" ? 0 : name === "Seedance 2.0" ? 1 : name === "其他" ? 3 : 2;
 
 export function useModelFamilies<T extends Entry>(models: T[], search: string) {
@@ -55,20 +55,20 @@ export function useModelFamilies<T extends Entry>(models: T[], search: string) {
             const family = modelFamily(model.name);
             counts.set(family, (counts.get(family) ?? 0) + 1);
             const bucket = model.catalog?.bucket ?? 5;
-            const keywords = [model.name, family, family.replaceAll(" ", ""), model.provider, categories[bucket]].join(" ").toLowerCase();
+            const keywords = [model.name, family, family.replaceAll(" ", ""), model.provider, model.catalog?.line ? lineLabel(model.catalog.line) : "", categories[bucket]].join(" ").toLowerCase();
             return { model, family, bucket, keywords };
         });
         rows.sort((a, b) => a.bucket - b.bucket || (a.model.catalog?.price ?? 0) - (b.model.catalog?.price ?? 0));
         const tags = [...counts].sort(([a, x], [b, y]) => priority(a) - priority(b) || y - x || b.localeCompare(a, "en", { numeric: true }));
         tags.unshift(["", models.length]);
-        return { rows, tags };
+        return { rows: groupVideoLines(rows, row => row.model.catalog, row => row.model.groupId ?? ""), tags };
     }, [models]);
     const family = tags.some(([name]) => name === filter) ? filter : "";
     const words = search.toLowerCase().trim().split(/\s+/);
     const visible = rows.filter(row => (!family || row.family === family) && words.every(word => row.keywords.includes(word))).map(row => row.model);
     const counts = new Map<number, number>();
     for (const { catalog } of visible) {
-        const bucket = catalog?.bucket ?? 5;
+        const bucket = displayBucket(catalog);
         counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
     }
     return { visible, counts, tags, family, setFamily };

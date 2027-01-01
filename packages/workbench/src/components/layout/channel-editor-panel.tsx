@@ -8,7 +8,7 @@ import { Button as SettingsButton } from "@infinite-canvas/plugin-sdk/ui/button"
 import { Input as SettingsInput } from "@infinite-canvas/plugin-sdk/ui/input";
 import { ChevronRight, CircleAlert, CircleX, CodeXml, LoaderCircle, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infinite-canvas/plugin-sdk/ui/select";
-import { categories, isCatalogEndpoint } from "@workbench/lib/cger-catalog";
+import { categories, displayBucket, isCatalogEndpoint } from "@workbench/lib/cger-catalog";
 import { syncCatalog, useCatalogSync } from "@workbench/stores/use-catalog-sync";
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -236,8 +236,8 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
                             {activeModels?.length ? <div key={family} className="thin-scrollbar grid min-h-40 min-w-0 flex-1 content-start gap-2 overflow-auto overscroll-contain">
                                 {visibleModels?.length ? visibleModels.map((model, index) => {
                                     const script = scripts.find((item) => item.id === (model.scriptId ?? defaultCallScriptId(model.name, model.capability)) && item.capability === model.capability);
-                                    const bucket = model.catalog?.bucket ?? 5;
-                                    const heading = (model.catalog || counts.size > 1) && (!index || (visibleModels[index - 1].catalog?.bucket ?? 5) !== bucket);
+                                    const bucket = displayBucket(model.catalog);
+                                    const heading = (model.catalog || counts.size > 1) && (!index || displayBucket(visibleModels[index - 1].catalog) !== bucket);
                                     return (
                                         <Fragment key={model.name}>
                                             {heading && <h4 className="sticky top-0 z-10 flex items-center gap-2 bg-background/95 px-2 py-2 text-xs font-semibold backdrop-blur">

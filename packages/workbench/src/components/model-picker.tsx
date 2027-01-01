@@ -1,7 +1,7 @@
 import { modelCapabilityLabels } from "@workbench/constant/labels";
 import { CheckIcon, ChevronDownIcon, Search, X } from "lucide-react";
 import { selectedVideoPrice } from "@workbench/lib/canvas/video-price";
-import { categories, displayModelName } from "@workbench/lib/cger-catalog";
+import { categories, displayBucket, displayModelName } from "@workbench/lib/cger-catalog";
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { ModelFamilyTabs, useModelFamilies } from "./model-families";
@@ -45,7 +45,7 @@ export function ModelPicker({ hasVideoReference = false, id, groupId, config, va
             const provider = found ? `${found.channel.name} · ${found.group.name}` : "";
             const catalog = found?.model?.catalog;
             const name = found?.model ? displayModelName(found.model) : modelOptionName(id);
-            return [{ id, name, provider, catalog }];
+            return [{ id, name, provider, catalog, groupId: found?.group.id }];
         });
     }, [capability, config, groupId, value]);
     const { visible, tags, counts, family, setFamily } = useModelFamilies(options, search);
@@ -173,8 +173,8 @@ export function ModelPicker({ hasVideoReference = false, id, groupId, config, va
                 </div>
                 <div ref={list} role="listbox" aria-label="模型列表" className="thin-scrollbar min-h-0 max-h-80 overflow-y-auto overscroll-contain p-1">
                     {visible.map(({ id: model, name, provider, catalog: info }, index) => {
-                        const bucket = info?.bucket ?? 5;
-                        const heading = (info || counts.size > 1) && (!index || (visible[index-1].catalog?.bucket ?? 5) !== bucket);
+                        const bucket = displayBucket(info);
+                        const heading = (info || counts.size > 1) && (!index || displayBucket(visible[index-1].catalog) !== bucket);
                         return <Fragment key={model}>
                         {heading && <div className="sticky top-0 z-10 flex items-center gap-2 bg-popover/95 px-2 py-1.5 text-xs font-medium text-muted-foreground backdrop-blur">
                             {categories[bucket]}<span className="tabular-nums">{counts.get(bucket)}</span>
@@ -185,7 +185,11 @@ export function ModelPicker({ hasVideoReference = false, id, groupId, config, va
                             aria-selected={model === current}
                             title={modelOptionLabel(config, model)}
                             className={cn("flex w-full scroll-mt-8 items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-sm outline-none", (index === activeIndex || (activeIndex < 0 && model === current)) ? "bg-accent text-accent-foreground" : "hover:bg-accent hover:text-accent-foreground")}
-                            onMouseEnter={() => setActiveIndex(index)}
+                            onMouseMove={event => {
+                                // Filtering and keyboard scrolling can put another row
+                                // beneath a stationary pointer. Only real motion may take over.
+                                if (event.movementX || event.movementY) setActiveIndex(index);
+                            }}
                             onClick={() => choose(model)}
                         >
                             <ModelIcon model={model} />

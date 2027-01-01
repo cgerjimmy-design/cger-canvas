@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { displayModelName, mergeCatalog, readCatalog, sameVideoTerms } from "../src/lib/cger-catalog";
+import { displayModelName, groupVideoLines, mergeCatalog, readCatalog, sameVideoTerms } from "../src/lib/cger-catalog";
 import { validateLineMedia } from "../src/lib/canvas/video-line";
 import type { ModelGroup } from "@infinite-canvas/shared/channels";
 
@@ -76,4 +76,21 @@ test("严格字节上限和本地上传建议分别处理", () => {
     const hint = check({ field: "images", label: "图片", upload_mib: 25, size: "本地图 ≤ 25 MiB" });
     assert.equal(hint.errors.length, 0);
     assert.equal(hint.warnings.length, 1);
+});
+
+
+test("同模型按当前编号连续展示，缩减可用范围不改变固定线路绑定", () => {
+    const expensive = { ...line(1, 12000), code: "count@H" };
+    const cheap = { ...line(2, 10000), code: "count@A" };
+    const third = { ...line(3, 10000), code: "count@C" };
+    const prior = mergeCatalog(group, [product([third, cheap, expensive])], true);
+    assert.deepEqual(prior.map(x => x.catalog?.line?.code), ["count@H", "count@A", "count@C"]);
+    const changed = mergeCatalog({ ...group, models: prior }, [product([{ ...third, number: 1 }])], true);
+    assert.equal(displayModelName(changed[0]), "example · 线路 1 · 按条");
+    assert.equal(changed[0].name, prior[2].name);
+    assert.equal(changed.filter(x => !x.unavailable).length, 1);
+    const keys = [{ key: "A", item: prior[2] }, { key: "B", item: changed[0] },
+        { key: "A", item: prior[1] }, { key: "A", item: prior[0] }];
+    const ordered = groupVideoLines(keys, x => x.item.catalog, x => x.key);
+    assert.deepEqual(ordered.map(x => [x.key, x.item.catalog!.line!.number]), [["A",1],["A",2],["A",3],["B",1]]);
 });

@@ -3,7 +3,7 @@ import type { VideoPrices } from "@infinite-canvas/shared/channels";
 import { summarizeVideo } from "./canvas/video-price";
 import { cgerBase } from "./model-utils";
 
-export const categories = ["视频 · 按条", "视频 · 按秒", "图片 · 按张", "文本 · 按用量", "音频", "其他模型"];
+export const categories = ["视频 · 按条", "视频 · 按秒", "图片 · 按张", "文本 · 按用量", "音频", "其他模型", "视频线路"];
 export type CatalogLabel = NonNullable<ChannelModel["catalog"]>;
 
 type ApiLine = {
@@ -62,6 +62,37 @@ function label(item: ApiModel): CatalogLabel {
     return { ...pricing, referenceVideo: Object.keys(referenceVideo).length ? referenceVideo : undefined, summary, warning, seconds, resolutions, media: video?.media,
         maxPromptChars: item.canvas_check?.max_prompt_chars, maxPromptBytes: item.canvas_check?.max_prompt_bytes,
         mediaCap: item.canvas_check?.media_cap, fidelity: item.canvas_check?.fidelity_version === 1, needsImage: item.canvas_check?.image_required, ratios: video?.ratios, defaultSeconds: video?.default_seconds };
+}
+
+// A route's billing unit remains part of its price, not its position in the picker.
+// Keep the first occurrence of each product in the price-sorted list, then bring
+// all its lines together. A number is only meaningful within the same key group.
+export function groupVideoLines<T>(rows: T[], get: (row: T) => CatalogLabel | undefined, scope: (row: T) => string = () => ""): T[] {
+    const groups = new Map<string, T[]>();
+    const ordered: T[][] = [];
+    for (const row of rows) {
+        const line = get(row)?.line;
+        if (!line) {
+            ordered.push([row]);
+            continue;
+        }
+        const key = JSON.stringify([scope(row), line.model]);
+        let group = groups.get(key);
+        if (!group) {
+            group = [];
+            groups.set(key, group);
+            ordered.push(group);
+        }
+        group.push(row);
+    }
+    for (const group of groups.values()) {
+        group.sort((a, b) => get(a)!.line!.number - get(b)!.line!.number);
+    }
+    return ordered.flat();
+}
+
+export function displayBucket(catalog?: CatalogLabel) {
+    return catalog?.line ? 6 : (catalog?.bucket ?? 5);
 }
 
 export function displayModelName(model: ChannelModel) {
@@ -152,7 +183,7 @@ export function mergeCatalog(group: ModelGroup, data: ApiModel[], requireLines =
         const legacyLineName = model.legacyLineName ?? (choices.length === 1 && model.scriptId === "cger-video" ? choices[0].name : undefined);
         return { ...model, ...(legacyLineName && { legacyLineName }), unavailable: true };
     });
-    return [...incoming, ...hidden];
+    return [...groupVideoLines(incoming, m => m.catalog), ...hidden];
 }
 
 export function sameVideoTerms(before: CatalogLabel, after: CatalogLabel) {
