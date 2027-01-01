@@ -1,0 +1,1465 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index b7af112b0127dfd073fd17d4f59376cd3666f4c5..c310ccb6b52cfa2a70f959e3f1b28e428ac70d8e 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,12 @@
+ 
+ ## Unreleased
+ 
++## v1.5.3
++
++- 视频生成按线路独立选择，显示各线路的计费方式、可选规格、提示词与素材限制、成功率和平均耗时。
++- 画布自动同步当前密钥可用的线路。提交前复核最终正文、素材和线路规格，发现变更时提示重新确认。
++- 核价、分镜预算、预留和提交沿用同一条线路。已有订单继续按原任务查询。
++
+ ## v1.5.2
+ 
+ - 视频价格自动更新。回到画布、网络恢复或者保持选中同一规格时，都会重新免费核价。
+diff --git a/VERSION b/VERSION
+index 74a63a2249463ab98467a3d26d30b3429fe95de0..01558e339ad439dd40683dbab377a9d014ac2650 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-v1.5.2
+\ No newline at end of file
++v1.5.3
+\ No newline at end of file
+diff --git a/apps/web/mac/subscriptions.cjs b/apps/web/mac/subscriptions.cjs
+index f793efa0b453e1219e6886a0f1c710a15d501619..1ed35c463255108ff031fc2f6bed72105697e798 100644
+--- a/apps/web/mac/subscriptions.cjs
++++ b/apps/web/mac/subscriptions.cjs
+@@ -202,7 +202,7 @@ async function codexCatalog() {
+     });
+ 
+     try {
+-        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.5.2" } });
++        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.5.3" } });
+         send({ method: "initialized", params: {} });
+         const { account } = await rpc("account/read", { refreshToken: false });
+         if (!account) refuse("未登录 Codex。请在官方桌面版用 ChatGPT 登录。" + (windows ? "使用 WSL 时还需在 Windows 端登录。" : ""));
+@@ -419,7 +419,7 @@ async function miniCatalog() {
+     const call = (id, method, params) => proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+     proc.once("error", () => lines.close());
+     try {
+-        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.5.2" } });
++        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.5.3" } });
+         for await (const line of lines) {
+             if (!line.startsWith("{")) continue;
+             const res = JSON.parse(line);
+diff --git a/apps/web/windows/package.json b/apps/web/windows/package.json
+index 4a40c4726f0d4a180ca2625929071b7f81f3e5ab..0cb7f88d989d1e4350ae6616cfb2d4f67d7d9f4e 100644
+--- a/apps/web/windows/package.json
++++ b/apps/web/windows/package.json
+@@ -1 +1 @@
+-{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.5.2","main":"main.cjs"}
++{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.5.3","main":"main.cjs"}
+diff --git a/packages/model-runtime/src/call-scripts/cger.ts b/packages/model-runtime/src/call-scripts/cger.ts
+index 31c1d63ff35f4fe07717d870fca66ce83747a53e..c4e8eb73b9bef8e069aad3305203fc638cc59da5 100644
+--- a/packages/model-runtime/src/call-scripts/cger.ts
++++ b/packages/model-runtime/src/call-scripts/cger.ts
+@@ -145,21 +145,24 @@ const fixed = {
+ };
+ const data = {
+     model, prompt, seconds: Number(options.seconds), ratio: options.ratio,
+-    resolution: fixed[model] || options.resolution,
++    resolution: check?.billing ? options.resolution : fixed[model] || options.resolution,
+ };
+-const extended = model === "muse-video-60s" ? data.seconds === 60 : model === "pixverse-v7" ? data.seconds <= 60 :
++if (check?.billing) data.billing = check.billing;
++const extended = check?.billing ? data.seconds <= 60 : model === "muse-video-60s" ? data.seconds === 60 : model === "pixverse-v7" ? data.seconds <= 60 :
+     data.seconds <= 45 && ${JSON.stringify([...happyWan45, ...extendedVideo])}.includes(model);
+ if (data.seconds > 30 && (!Number.isInteger(data.seconds) || !extended)) {
+     throw new Error("VIDEO_DURATION_OUT_OF_RANGE");
+ }
+-if (model === "bd-seedance2.5" && data.seconds < 5 && (videos.length || audios.length || images.length > 9)) {
++if (!check?.billing && model === "bd-seedance2.5" && data.seconds < 5 && (videos.length || audios.length || images.length > 9)) {
+     throw new Error("CGER_BD_SECONDS");
+ }
+ const happywan = model === "happywan-01" || model === "nv-happywan";
+-if (happywan) data.audio = options.generateAudio;
+-const asFrames = happywan && options.mode === "frames" && !videos.length && !audios.length;
++const audioField = check?.billing ? check.audioField : happywan ? "audio" : undefined;
++if (audioField && !["audio", "generate_audio"].includes(audioField)) throw new Error("MODEL_TASK_CONFLICT");
++if (audioField) data[audioField] = options.generateAudio;
++const asFrames = (check?.billing ? check.allowFrames === true : happywan) && options.mode === "frames" && !videos.length && !audios.length;
+ if (check && check.paramsSha !== utils.sha256(JSON.stringify([data.seconds, data.ratio, data.resolution.toLowerCase(),
+-    data.audio ?? null, asFrames && images.length > 0]))) throw new Error("视频参数与预览不符，已停止提交");
++    data[audioField] ?? null, asFrames && images.length > 0]))) throw new Error("视频参数与预览不符，已停止提交");
+ const slots = [];
+ async function uploadSlot(source) {
+     const link = await reference(source);
+diff --git a/packages/shared/src/channels.ts b/packages/shared/src/channels.ts
+index 61f5de1769550efd98da2c576d710c30c6f08ed9..0e3b5d77d397ab764d9829308d9cd582c19ae462 100644
+--- a/packages/shared/src/channels.ts
++++ b/packages/shared/src/channels.ts
+@@ -16,13 +16,30 @@ export type VideoPrices = {
+     preview?: boolean;
+ };
+ 
++export type VideoLine = {
++    model: string;
++    code: string;
++    unit: "count" | "second";
++    number: number;
++    defaultResolution?: string;
++    hint?: string;
++    limits?: { rows: { field: string; label: string; size?: string; detail?: string; formats?: string[]; upload_mib?: number; upload_mb?: number; exclusive?: boolean; min_width?: number; min_height?: number; max_bytes?: number | null; min_seconds?: number | null; max_seconds?: number | null; total_seconds?: number | null }[]; note?: string };
++    constraints: {
++        frames?: string[]; audio_requires?: string[]; adaptive_requires_image?: boolean;
++        mixed_min_seconds?: number | null; mixed_images_over?: number | null;
++        combined_av_seconds?: number | null; output_audio_field?: string | null;
++    };
++    stats?: { sample_count: number; timed_count: number; success_rate?: number | null; avg_latency_ms?: number | null };
++};
++
+ export type ChannelModel = {
+     /** CGER directory metadata, with no credentials or request URLs. */
+-    catalog?: { videoPrices?: VideoPrices; bucket: number; price: number; fee: string; prices?: Record<string, number>;
++    catalog?: { line?: VideoLine; videoPrices?: VideoPrices; bucket: number; price: number; fee: string; prices?: Record<string, number>;
+         referenceVideo?: Record<string, { multiplier: number; step: number }>; summary: string; warning?: string;
+         maxPromptChars?: number; maxPromptBytes?: number; mediaCap?: number; fidelity?: boolean; needsImage?: boolean;
+         media?: Record<string, number>; seconds?: number[]; defaultSeconds?: number; resolutions?: string[]; ratios?: string[] };
+     unavailable?: boolean;
++    legacyLineName?: string;
+     name: string;
+     capability: ModelCapability;
+     /**
+diff --git a/packages/shared/src/model-execution.ts b/packages/shared/src/model-execution.ts
+index 22ef2fcde2ceb405cfb5cd387130671d83222920..a763bb72aad17580919a9044f81b61dc6e52542e 100644
+--- a/packages/shared/src/model-execution.ts
++++ b/packages/shared/src/model-execution.ts
+@@ -82,7 +82,7 @@ export type VideoModelRequest = {
+     images: ModelMediaInput[];
+     videos?: ModelMediaInput[];
+     audios?: ModelMediaInput[];
+-    options: { fidelity?: { version: 1; remote: boolean; model: string; promptSha: string; paramsSha: string; counts: number[] }; seconds: string; size: string | null; resolution: string; ratio: string; generateAudio: boolean; watermark: boolean; mode: "frames" | "reference" };
++    options: { fidelity?: { billing?: string; allowFrames?: boolean; audioField?: string; version: 1; remote: boolean; model: string; promptSha: string; paramsSha: string; counts: number[] }; seconds: string; size: string | null; resolution: string; ratio: string; generateAudio: boolean; watermark: boolean; mode: "frames" | "reference" };
+ };
+ 
+ export type VideoTaskQuery = { call: ModelCall; taskId: string };
+diff --git a/packages/workbench/src/components/canvas/canvas-node-generation.ts b/packages/workbench/src/components/canvas/canvas-node-generation.ts
+index 7ba8fc636cf21cf1c73b8fafc771e3cb09dfe43d..c10aba5421a9af984cf1710a52f0f24f23d48764 100644
+--- a/packages/workbench/src/components/canvas/canvas-node-generation.ts
++++ b/packages/workbench/src/components/canvas/canvas-node-generation.ts
+@@ -165,7 +165,7 @@ function flattenGenerationInputs(inputs: NodeGenerationInput[]) {
+ 
+ function readNodeGenerationResource(node: ReadonlyCanvasNode, mode: "render" | "execute", binding?: ScopeBinding): NodeGenerationResourceInput[] {
+     const resource = readNodeResource(node, mode, binding);
+-    if (resource?.kind === "image" && (resource.storageKey || resource.url)) return [{ nodeId: node.id, signal: resource.signal, type: "image", title: node.title, image: { id: node.id, name: `${node.title || node.id}.png`, type: node.metadata?.mimeType || "image/png", dataUrl: resource.url, storageKey: resource.storageKey } }];
++    if (resource?.kind === "image" && (resource.storageKey || resource.url)) return [{ nodeId: node.id, signal: resource.signal, type: "image", title: node.title, image: { id: node.id, name: `${node.title || node.id}.png`, type: node.metadata?.mimeType || "image/png", dataUrl: resource.url, storageKey: resource.storageKey, bytes: node.metadata?.bytes, width: node.metadata?.naturalWidth, height: node.metadata?.naturalHeight } }];
+     if (resource?.kind === "video" && (resource.storageKey || resource.url)) return [{ nodeId: node.id, signal: resource.signal, type: "video", title: node.title, video: { id: node.id, name: `${node.title || node.id}.mp4`, type: node.metadata?.mimeType || "video/mp4", url: resource.url, storageKey: resource.storageKey, bytes: node.metadata?.bytes, width: node.metadata?.naturalWidth, height: node.metadata?.naturalHeight, durationMs: node.metadata?.durationMs } }];
+     if (resource?.kind === "audio" && (resource.storageKey || resource.url)) return [{ nodeId: node.id, signal: resource.signal, type: "audio", title: node.title, audio: { id: node.id, name: `${node.title || node.id}.mp3`, type: node.metadata?.mimeType || "audio/mpeg", url: resource.url, storageKey: resource.storageKey, durationMs: node.metadata?.durationMs } }];
+     if (resource?.kind === "text" && resource.text) return [{ nodeId: node.id, signal: resource.signal, type: "text", title: node.title, text: resource.text }];
+diff --git a/packages/workbench/src/components/canvas/shots/production-cost-query.ts b/packages/workbench/src/components/canvas/shots/production-cost-query.ts
+index 478395d0d0e0be2ad20d165b5ed888ab5620ff7d..5c8b2d0c0c6811024fbe3d36d41fbdb0c2e3c539 100644
+--- a/packages/workbench/src/components/canvas/shots/production-cost-query.ts
++++ b/packages/workbench/src/components/canvas/shots/production-cost-query.ts
+@@ -3,7 +3,7 @@ import { videoContext } from "../canvas-node-generation";
+ import { videoRequestPlan } from "@workbench/services/api/video";
+ import { buildGenerationConfig } from "@workbench/lib/canvas/canvas-generation-helpers";
+ import { previewUnits } from "@workbench/lib/canvas/video-preview";
+-import { mergeCatalog } from "@workbench/lib/cger-catalog";
++import { mergeCatalog, expandCatalog, sameVideoTerms } from "@workbench/lib/cger-catalog";
+ import { cgerBase, isCgerUrl } from "@workbench/lib/model-utils";
+ import { findGroupModel, getModelConfigIssue, type AiConfig } from "@workbench/stores/use-config-store";
+ import type { CanvasSessionSnapshot } from "@workbench/lib/canvas/canvas-session";
+@@ -80,15 +80,18 @@ function inspect(snapshot: CanvasSessionSnapshot, target: Target, catalog: unkno
+     const unknown = (error: string) => ({ run, error, price: null, spec: undefined as BudgetSpec | undefined, details: "", warnings: "" });
+     if (target.error || !node || !found) return unknown(target.error || "节点不可用");
+     if (!(catalog instanceof Array)) return unknown("目录未核");
+-    const matches = catalog.filter(row => row?.id === run.model);
++    const matches = catalog.filter(row => row?.id === (found.model?.catalog?.line?.model ?? run.model));
+     if (matches.length > 1) return unknown("目录条目重复");
+     const item = matches[0];
+     if (!item) return unknown("目录中无此模型或未获授权");
+     if (item.pricing?.call_disabled === true) return unknown("模型已停用");
+     try {
+-        const models = mergeCatalog(found.group, [item]);
++        const models = mergeCatalog(found.group, [item], true);
+         const model = models.find(m => m.name === run.model);
+         const limits = model?.catalog;
++        const selected = expandCatalog([item], true).find(row => row.id === run.model);
++        if (!selected || !limits || !found.model?.catalog || !sameVideoTerms(found.model.catalog, limits))
++            return unknown("线路或报价有变化，请刷新目录");
+         if (item.kind !== "video" || !limits?.seconds?.length || !limits.ratios?.length ||
+             !limits.resolutions?.length || !limits.media || !limits.maxPromptChars || limits.mediaCap == null)
+             return unknown("目录限制不完整");
+@@ -102,12 +105,12 @@ function inspect(snapshot: CanvasSessionSnapshot, target: Target, catalog: unkno
+         const details = [seconds + " 秒", resolution, ratio, reference, "图 " + video.imageCount, "视频 " + video.videoCount,
+             "音频 " + video.audioCount].join(" · ");
+         const errors = [...video.errors, ...plan.errors];
+-        const price = errors.length ? null : quote(item.pricing, resolution, Number(seconds), !!video.videoCount);
++        const price = errors.length ? null : quote(selected.pricing, resolution, Number(seconds), !!video.videoCount);
+         const spec: BudgetSpec = {
+-            model: run.model, seconds: Number(seconds), resolution, ratio,
++            model: plan.name, ...(plan.line && { billing: plan.line.code }), seconds: Number(seconds), resolution, ratio,
+             images: plan.frames ? 0 : video.imageCount, videos: video.videoCount, audios: video.audioCount,
+             ...(plan.frames ? { start_image: true, end_image: video.imageCount > 1 } : {}),
+-            ...(plan.audioSwitch ? { audio: plan.options.generateAudio } : {}),
++            ...(plan.audioSwitch ? { [plan.options.fidelity?.audioField ?? "audio"]: plan.options.generateAudio } : {}),
+         };
+         return { run: resolved, price, spec: errors.length ? undefined : spec, details, error: errors.length ? "参数或素材异常，需检查节点" : price ? "" : "报价条件未知",
+             warnings: plan.warnings.join(" ") };
+@@ -130,7 +133,7 @@ export async function query(snapshot: CanvasSessionSnapshot, selected: Target[],
+         let catalog: unknown, balance: number | null = null, problem = "";
+         if (key && list.some(t => !t.error)) {
+             try {
+-                const data = await get("/models", key, signal);
++                const data = await get("/models?view=lines", key, signal);
+                 if (data.object === "list" && !data.error && !data.has_more && data.success !== false) catalog = data.data;
+                 if (!Array.isArray(catalog)) problem = "目录不可核";
+             } catch (error) {
+@@ -150,7 +153,7 @@ export async function query(snapshot: CanvasSessionSnapshot, selected: Target[],
+         const verified = new Map<string, number | null>();
+         for (const row of rows) {
+             const spec = row.spec;
+-            if (!spec || !key || !(catalog instanceof Array) || !catalog.find(i => i.id === spec.model)?.pricing?.preview) continue;
++            if (!spec || !key || !(catalog instanceof Array) || !catalog.find(i => i.id === spec.model)?.pricing?.lines?.find((line: { code: string }) => line.code === spec.billing)?.pricing?.preview) continue;
+             const signature = JSON.stringify(spec);
+             if (!verified.has(signature)) verified.set(signature, await previewUnits(key,spec,signal).catch(() => null));
+             signal.throwIfAborted();
+diff --git a/packages/workbench/src/components/canvas/shots/production-cost-reservation.ts b/packages/workbench/src/components/canvas/shots/production-cost-reservation.ts
+index 2221ff4170a70354a66259d7574a60cc4ce26e07..b0ed39673627162b56d58465866f5d903f5de395 100644
+--- a/packages/workbench/src/components/canvas/shots/production-cost-reservation.ts
++++ b/packages/workbench/src/components/canvas/shots/production-cost-reservation.ts
+@@ -4,6 +4,7 @@ import { listBatches, sameSpec } from "./production-cost-server";
+ 
+ export type BudgetSpec = {
+     model: string;
++    billing?: string;
+     seconds: number;
+     resolution: string;
+     ratio?: string;
+diff --git a/packages/workbench/src/components/canvas/shots/production-cost-server-ui.tsx b/packages/workbench/src/components/canvas/shots/production-cost-server-ui.tsx
+index 6f726f5b2babcccb62f2f72d7b753a970860601e..a07bd0d97405e4d21b11333920e34909a9ed4f3b 100644
+--- a/packages/workbench/src/components/canvas/shots/production-cost-server-ui.tsx
++++ b/packages/workbench/src/components/canvas/shots/production-cost-server-ui.tsx
+@@ -24,10 +24,10 @@ type Props = {
+ 
+ const format = (time: number) => new Date(time).toLocaleTimeString();
+ const label = (spec: BudgetSpec) => [
+-    spec.model, spec.seconds + " 秒", spec.resolution, spec.ratio,
++    spec.model, spec.billing?.startsWith("count@") ? "按条" : spec.billing ? "按秒" : "", spec.seconds + " 秒", spec.resolution, spec.ratio,
+     spec.start_image ? spec.end_image ? "首尾帧" : "首帧" : "图 " + (spec.images ?? 0),
+     "视频 " + (spec.videos ?? 0), "音频 " + (spec.audios ?? 0),
+-    spec.audio === undefined ? "" : spec.audio ? "生成声音" : "静音",
++    (spec.audio ?? spec.generate_audio) === undefined ? "" : (spec.audio ?? spec.generate_audio) ? "生成声音" : "静音",
+ ].filter(Boolean).join(" · ");
+ 
+ export function ServerBudget(props: Props) {
+diff --git a/packages/workbench/src/components/canvas/shots/production-cost-server.ts b/packages/workbench/src/components/canvas/shots/production-cost-server.ts
+index e2b54724a5df951413fedd630fff9bb589216e9b..692b0e3cf1ac1db2b192fe273689c5232386660d 100644
+--- a/packages/workbench/src/components/canvas/shots/production-cost-server.ts
++++ b/packages/workbench/src/components/canvas/shots/production-cost-server.ts
+@@ -5,7 +5,7 @@ import type { BudgetSpec } from "./production-cost-reservation";
+ const units = z.number().int().safe().nonnegative();
+ const id = z.string().min(1).max(256);
+ const spec = z.object({
+-    model: id, seconds: units.positive(), resolution: id, ratio: id.optional(),
++    model: id, billing: id.optional(), seconds: units.positive(), resolution: id, ratio: id.optional(),
+     images: units.optional(), videos: units.optional(), audios: units.optional(),
+     start_image: z.boolean().optional(), end_image: z.boolean().optional(),
+     audio: z.boolean().optional(), generate_audio: z.boolean().optional(),
+diff --git a/packages/workbench/src/components/canvas/shots/production-cost.tsx b/packages/workbench/src/components/canvas/shots/production-cost.tsx
+index afc5ca9d4927505f7f19afd3f8f92c4802f0fae7..0a18792ee2e4ecd8b95f15c50aa40ca16e992c44 100644
+--- a/packages/workbench/src/components/canvas/shots/production-cost.tsx
++++ b/packages/workbench/src/components/canvas/shots/production-cost.tsx
+@@ -1,3 +1,4 @@
++import { displayModelName } from "@workbench/lib/cger-catalog";
+ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+ import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
+ import { useConfigStore } from "@workbench/stores/use-config-store";
+@@ -207,7 +208,7 @@ function Budget({ session, shots, selectedIds, ledger, episode, save, onLocate }
+                     else next.delete(id);
+                     setIds(next);
+                 }} />{t.label}</label>
+-                <span>{t.group} · {t.run.model || "模型待核"} · {row?.details || t.run.seconds + " 秒"}</span>
++                <span>{t.group} · {t.found?.model ? displayModelName(t.found.model) : t.run.model || "模型待核"} · {row?.details || t.run.seconds + " 秒"}</span>
+                 <strong>{row ? yuan(row.price?.amount) : "待查询"}</strong>
+                 {onLocate && <button onClick={() => onLocate(id)}>定位</button>}
+                 <small>{t.error || row?.error || row?.price?.unit} {row?.warnings}
+diff --git a/packages/workbench/src/components/canvas/video-review.tsx b/packages/workbench/src/components/canvas/video-review.tsx
+index 4f5bddd99c2efca971d8ffcc74b71cd1c2d952bc..0f90253cd36ffb99ee9f4b6bd412597e4f12a585 100644
+--- a/packages/workbench/src/components/canvas/video-review.tsx
++++ b/packages/workbench/src/components/canvas/video-review.tsx
+@@ -1,4 +1,5 @@
+ import type { VideoContext, VideoPolicy } from "./canvas-node-generation";
++import { lineLabel } from "@workbench/lib/cger-catalog";
+ import type { videoRequestPlan } from "@workbench/services/api/video";
+ import { CanvasDialog } from "./canvas-dialog";
+ import { useSyncExternalStore } from "react";
+@@ -29,7 +30,7 @@ export function VideoReview({ hasSaved, submission, video, plan, open, show, cha
+     return <>
+         <button type="button" className="mt-1 flex w-full flex-wrap items-center justify-between gap-1 rounded-lg bg-current/5 px-2 py-1.5 text-xs hover:bg-current/10"
+             onClick={() => show(true)}>
+-            <span>{policies[video.policy]} · {length} · {n} 份素材</span>
++            <span>{policies[video.policy]} · {length}{plan.byteLimit ? " · " + plan.bytes + "/" + plan.byteLimit + " 字节" : ""} · {n} 份素材</span>
+             <strong className={errors.length ? "text-orange-500" : ""}>{errors.length ? errors.length + " 项待修正" : "提交预览"} ›</strong>
+         </button>
+         <CanvasDialog title="视频提交预览" open={open} width={660} onClose={() => show(false)}>
+@@ -59,8 +60,11 @@ export function VideoReview({ hasSaved, submission, video, plan, open, show, cha
+                         <span className="break-all">{row.title} <small className="opacity-75">{row.detail}</small></span><span className="ml-auto break-all opacity-60">{row.nodeId}</span>
+                     </div>)}
+                 </div>
+-                <div><strong>{plan.name}</strong> · {o.seconds} 秒 · {o.resolution} · {o.ratio}
++                <div><strong>{plan.name}{plan.line && " · " + lineLabel(plan.line)}</strong> · {o.seconds} 秒 · {o.resolution} · {o.ratio}
+                     <div className="text-xs opacity-80">时长 {durationRange || (plan.low ? plan.low + "–" + plan.high : "未知")} 秒　清晰度 {plan.resolutions?.join(" / ") || "未知"}　画幅 {plan.ratios?.join(" / ") || "未知"}</div>
++                    {plan.line?.hint && <div>{plan.line.hint}</div>}
++                    {plan.line?.limits?.rows.map(row => <div className="text-xs" key={row.field}>{[row.label, row.size, row.detail, row.formats?.join(" / ")].filter(Boolean).join(" · ")}</div>)}
++                    {plan.line?.limits?.note && <div className="text-xs">{plan.line.limits.note}</div>}
+                     {plan.cger && <div>声音开关 {plan.audioSwitch ? o.generateAudio ? "开启" : "关闭" : "未传递"} · 水印开关未传递 · {plan.frames ? "首尾帧" : n ? "普通参考" : "纯文本"}</div>}
+                 </div>
+                 {receipt && <div className="rounded-md border p-2 text-xs">上次提交 · {receipt}</div>}
+diff --git a/packages/workbench/src/components/layout/channel-editor-panel.tsx b/packages/workbench/src/components/layout/channel-editor-panel.tsx
+index dbe5e6ee16097f98d84b8beb86c3ccb2f8a1ccb3..277a4225ae9cc883e3a4248625ae08704badf5f9 100644
+--- a/packages/workbench/src/components/layout/channel-editor-panel.tsx
++++ b/packages/workbench/src/components/layout/channel-editor-panel.tsx
+@@ -1,3 +1,4 @@
++import { displayModelName } from "@workbench/lib/cger-catalog";
+ import { usePluginStore } from "@workbench/stores/use-plugin-store";
+ import type { ChannelModel, ModelChannel, ModelGroup, ModelListFormat } from "@infinite-canvas/shared/channels";
+ import { ModelExecutionError, modelErrorMessages } from "@infinite-canvas/shared/model-http";
+@@ -244,10 +245,10 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
+                                             </h4>}
+                                             <article className="grid min-w-[32rem] grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto] items-center gap-3 rounded-lg border border-(--channel-line) px-3 py-2.5">
+                                             <span className="flex min-w-0 items-center gap-2.5">
+-                                                <input type="checkbox" className="workbench-checkbox size-4 shrink-0" aria-label={`选择模型 ${model.name}`} checked={selected.has(model.name)} onChange={(event) => selectModels([model.name], event.target.checked)} />
++                                                <input type="checkbox" className="workbench-checkbox size-4 shrink-0" aria-label={`选择模型 ${displayModelName(model)}`} checked={selected.has(model.name)} onChange={(event) => selectModels([model.name], event.target.checked)} />
+                                                 <ModelIcon model={model.name} className="size-5" />
+-                                                <span className="min-w-0" title={[model.name, model.catalog?.fee, model.catalog?.summary, model.catalog?.warning].filter(Boolean).join(" · ")}>
+-                                                    <span className="block truncate text-sm font-semibold">{model.name}</span>
++                                                <span className="min-w-0" title={[displayModelName(model), model.catalog?.fee, model.catalog?.summary, model.catalog?.warning].filter(Boolean).join(" · ")}>
++                                                    <span className="block whitespace-normal break-words text-sm font-semibold">{displayModelName(model)}</span>
+                                                     {model.catalog && <span className="block text-xs font-medium text-muted-foreground">{model.catalog.fee}</span>}
+                                                     {model.catalog?.warning && <span className="block text-xs text-amber-700 dark:text-amber-400">{model.catalog.warning}</span>}
+                                                 </span>
+@@ -258,8 +259,8 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
+                                                 <ChevronRight aria-hidden="true" className="size-3.5 shrink-0" />
+                                             </SettingsButton>
+                                             <ChannelSegments label={`${model.name} 的用途`} options={modelCapabilities} labels={modelCapabilityLabels} value={model.capability} onChange={(capability) => updateModel({ ...model, capability, scriptId: defaultCallScriptId(model.name, capability) })} />
+-                                            <ChannelRemoveConfirmation question={`移除模型「${model.name}」？`} action="移除" fallbackFocus={searchInput} onConfirm={() => removeModels(new Set([model.name]))}>
+-                                                <SettingsButton type="button" variant="ghost" size="xs" className={styles.channelDelete} aria-label={`移除模型 ${model.name}`}><Trash2 aria-hidden className="size-3.5" />移除</SettingsButton>
++                                            <ChannelRemoveConfirmation question={`移除模型「${displayModelName(model)}」？`} action="移除" fallbackFocus={searchInput} onConfirm={() => removeModels(new Set([model.name]))}>
++                                                <SettingsButton type="button" variant="ghost" size="xs" className={styles.channelDelete} aria-label={`移除模型 ${displayModelName(model)}`}><Trash2 aria-hidden className="size-3.5" />移除</SettingsButton>
+                                             </ChannelRemoveConfirmation>
+                                             {model.catalog?.summary && <div className="col-span-full whitespace-normal break-words border-t border-(--channel-line) pt-1.5 text-xs leading-5 text-muted-foreground">{model.catalog.summary}</div>}
+                                         </article>
+diff --git a/packages/workbench/src/components/layout/model-call-select-modal.tsx b/packages/workbench/src/components/layout/model-call-select-modal.tsx
+index cd67fe09a87be8b8c5f3b42eae4fa35074eb3fa2..95e55366a204013b6dc47f323329f8b8a8350a73 100644
+--- a/packages/workbench/src/components/layout/model-call-select-modal.tsx
++++ b/packages/workbench/src/components/layout/model-call-select-modal.tsx
+@@ -1,3 +1,4 @@
++import { displayModelName } from "@workbench/lib/cger-catalog";
+ import type { ChannelModel } from "@infinite-canvas/shared/channels";
+ import { modelCapabilityLabels } from "@workbench/constant/labels";
+ import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
+@@ -126,7 +127,7 @@ export function ModelCallSelectModal({ model, trigger, onSelect, onClose }: { mo
+                         <header className="mb-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 pr-8">
+                             <div className="flex min-w-48 flex-1 items-center gap-3">
+                                 <Dialog.Title className="shrink-0 text-base leading-6 font-semibold">选择调用方式</Dialog.Title>
+-                                <span className="min-w-0 truncate text-xs text-(--channel-secondary)" title={model.name}>{model.name}</span>
++                                <span className="min-w-0 truncate text-xs text-(--channel-secondary)" title={displayModelName(model)}>{displayModelName(model)}</span>
+                             </div>
+                             <div className="flex flex-wrap items-center gap-1 font-normal">
+                                 {removedBuiltinIds.length > 0 && <DropdownMenu.Root>
+diff --git a/packages/workbench/src/components/model-picker.tsx b/packages/workbench/src/components/model-picker.tsx
+index 3f1e4140b4ca2be75a7a951f122193d932ed7c74..167bd55553a815fc4d690c29cc5a6786d98d17a6 100644
+--- a/packages/workbench/src/components/model-picker.tsx
++++ b/packages/workbench/src/components/model-picker.tsx
+@@ -1,7 +1,7 @@
+ import { modelCapabilityLabels } from "@workbench/constant/labels";
+ import { CheckIcon, ChevronDownIcon, Search, X } from "lucide-react";
+ import { selectedVideoPrice } from "@workbench/lib/canvas/video-price";
+-import { categories } from "@workbench/lib/cger-catalog";
++import { categories, displayModelName } from "@workbench/lib/cger-catalog";
+ import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
+ 
+ import { ModelFamilyTabs, useModelFamilies } from "./model-families";
+@@ -10,7 +10,7 @@ import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
+ import { Popover, PopoverContent, PopoverTrigger } from "@infinite-canvas/plugin-sdk/ui/popover";
+ import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
+ import type { ModelCapability } from "@infinite-canvas/shared/models";
+-import { findGroupModel, modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig } from "@workbench/stores/use-config-store";
++import { encodeGroupModel, findGroupModel, modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig } from "@workbench/stores/use-config-store";
+ 
+ type ModelPickerProps = {
+     hasVideoReference?: boolean;
+@@ -43,11 +43,14 @@ export function ModelPicker({ hasVideoReference = false, id, groupId, config, va
+             const found = findGroupModel(config, id);
+             if (groupId && found?.group.id !== groupId) return [];
+             const provider = found ? `${found.channel.name} · ${found.group.name}` : "";
+-            return [{ id, name: modelOptionName(id), provider, catalog: found?.model?.catalog }];
++            const catalog = found?.model?.catalog;
++            const name = found?.model ? displayModelName(found.model) : modelOptionName(id);
++            return [{ id, name, provider, catalog }];
+         });
+     }, [capability, config, groupId, value]);
+     const { visible, tags, counts, family, setFamily } = useModelFamilies(options, search);
+-    const current = value || "";
++    const choice = value && findGroupModel(config, value);
++    const current = choice && choice.model?.catalog?.line ? options.find(item => item.id === encodeGroupModel(choice.group.id, choice.model!.name))?.id ?? value : value || "";
+     const selected = options.some(item => item.id === current) ? current : "";
+     const resetList = () => {
+         setActiveIndex(0);
+@@ -113,7 +116,7 @@ export function ModelPicker({ hasVideoReference = false, id, groupId, config, va
+                     title={selected ? modelOptionLabel(config, selected) : pickerPlaceholder}
+                 >
+                     <ModelIcon model={selected} />
+-                    <span className="min-w-0 flex-1 truncate text-left">{selected ? modelOptionName(selected) : current ? "请先选择模型" : pickerPlaceholder}</span>
++                    <span className="min-w-0 flex-1 truncate text-left">{selected ? options.find(item => item.id === selected)?.name : current ? capability === "video" ? "请重新选择线路" : "请先选择模型" : pickerPlaceholder}</span>
+                     <ChevronDownIcon className="pointer-events-none size-4 text-muted-foreground" />
+                 </button>
+             </PopoverTrigger>
+@@ -156,7 +159,7 @@ export function ModelPicker({ hasVideoReference = false, id, groupId, config, va
+                                 }
+                             }}
+                             aria-label="搜索模型或渠道"
+-                            placeholder={capability === "video" ? "搜索模型、渠道、按条或按秒" : "搜索模型或渠道"}
++                            placeholder={capability === "video" ? "搜索模型、线路、按条或按秒" : "搜索模型或渠道"}
+                             className="h-8 border-0 bg-transparent px-2 shadow-none focus-visible:ring-0 dark:bg-transparent"
+                         />
+                         {search && <button type="button" aria-label="清空搜索" className="rounded p-1 text-muted-foreground hover:bg-accent"
+diff --git a/packages/workbench/src/components/video-settings-panel.tsx b/packages/workbench/src/components/video-settings-panel.tsx
+index 4c610880345a873c037197a366140f2f25ac3b6a..7ddb90c0a7bc371aaf48a34ae39fa573fb73b1dd 100644
+--- a/packages/workbench/src/components/video-settings-panel.tsx
++++ b/packages/workbench/src/components/video-settings-panel.tsx
+@@ -1,4 +1,5 @@
+ import { type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, useRef, useState } from "react";
++import { lineLabel } from "@workbench/lib/cger-catalog";
+ import { videoDurations } from "@workbench/lib/canvas/video-route-defaults";
+ import { Slider } from "radix-ui";
+ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@infinite-canvas/plugin-sdk/ui/tooltip";
+@@ -46,16 +47,16 @@ export function VideoSettingsPanel({ price: supplied, config, onConfigChange, th
+     const resolution = selected?.replace(/p$/i,"") ?? parseVideoResolution(config.vquality);
+     const price: DisplayPrice = supplied ?? generationPrice({ ...config, model: config.model || config.videoModel });
+     const unit = price.rate || (!catalog?.videoPrices && catalog?.fee);
+-    const selectedRatio = inferVideoRatio(config.videoSize || "auto");
++    const selectedRatio = catalog?.ratios?.includes(config.videoSize) ? config.videoSize : inferVideoRatio(config.videoSize || "auto");
+     const dimensions = readVideoDimensions(config.videoSize || "auto", resolution, selectedRatio);
+     const options = normalizeGenerationOptions(config.generationOptions);
+     const resolutionList = choices?.length ? choices.map(r => ({ label: r, value: r.replace(/p$/i,"") })) : visibleOptions(options.videoResolution.filter((option) => option.enabled), resolution);
+-    const ratioEntries = options.videoRatio.map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
+-    const ratioList = visibleOptions(ratioEntries.filter((option) => option.enabled), selectedRatio)
++    const ratioEntries = catalog?.line ? catalog.ratios!.map(value => ({ value, label: value, enabled: true })) : options.videoRatio;
++    const ratioList = (catalog?.line ? ratioEntries : visibleOptions(ratioEntries.filter((option) => option.enabled), selectedRatio))
+         .map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
+     const applySize = (nextResolution: string, ratio: string) => {
+         onConfigChange("vquality", nextResolution);
+-        onConfigChange("videoSize", computeVideoSize(nextResolution, ratio));
++        onConfigChange("videoSize", catalog?.line ? ratio : computeVideoSize(nextResolution, ratio));
+     };
+     const selectResolution = (nextResolution: string) => {
+         if (selectedRatio === "auto") onConfigChange("vquality", nextResolution);
+@@ -84,7 +85,7 @@ export function VideoSettingsPanel({ price: supplied, config, onConfigChange, th
+             </SettingGroup>}
+             <SettingGroup title="比例" color={theme.node.muted}>
+                 <div className="grid grid-cols-4 gap-2.5">
+-                    {ratioList.filter(item => !catalog?.ratios?.length || item.value === "auto" || catalog.ratios.includes(item.value)).map((item) => (
++                    {ratioList.filter(item => !catalog?.ratios?.length || (!catalog.line && item.value === "auto") || catalog.ratios.includes(item.value)).map((item) => (
+                         <button
+                             key={item.value}
+                             type="button"
+@@ -94,7 +95,7 @@ export function VideoSettingsPanel({ price: supplied, config, onConfigChange, th
+                             onClick={() => applySize(resolution, item.value)}
+                         >
+                             <SizePreview width={item.width} height={item.height} color={theme.node.text} />
+-                            <span>{item.value === "auto" ? "自动" : item.value}</span>
++                            <span>{item.value === "auto" ? "自动" : item.value === "adaptive" ? "自适应" : item.value}</span>
+                         </button>
+                     ))}
+                 </div>
+@@ -115,7 +116,15 @@ export function VideoSettingsPanel({ price: supplied, config, onConfigChange, th
+                     {catalog.warning && <div className="text-amber-700 dark:text-amber-400">{catalog.warning}</div>}
+                 </div>}
+             </SettingGroup>
+-            <SettingGroup title="模式" color={theme.node.muted}>
++            {catalog?.line && <div className="text-xs leading-5">
++                <div>{lineLabel(catalog.line)} · {catalog.summary}</div>
++                {catalog.line.hint && <div>{catalog.line.hint}</div>}
++            </div>}
++            {catalog?.line?.constraints.output_audio_field && <label className="flex items-center gap-2 text-sm">
++                <input type="checkbox" checked={config.videoGenerateAudio !== "false"} onChange={event => onConfigChange("videoGenerateAudio", String(event.target.checked))} />
++                生成声音
++            </label>}
++            {(!catalog?.line || catalog.line.constraints.frames?.includes("start_image")) && <SettingGroup title="模式" color={theme.node.muted}>
+                 <div className="grid grid-cols-2 gap-2.5">
+                     {videoModeOptions.map((item) => (
+                         <OptionPill key={item.value} selected={videoMode === item.value} theme={theme} onClick={() => onConfigChange("videoMode", item.value)}>
+@@ -123,7 +132,7 @@ export function VideoSettingsPanel({ price: supplied, config, onConfigChange, th
+                         </OptionPill>
+                     ))}
+                 </div>
+-            </SettingGroup>
++            </SettingGroup>}
+         </div>
+     );
+ }
+diff --git a/packages/workbench/src/hooks/use-reference-images.ts b/packages/workbench/src/hooks/use-reference-images.ts
+index 80d54e677d45f29ac8500437358052f0aef0b6f7..b1f19a0ba2825a9f84553254ad8b1e6d36290f7a 100644
+--- a/packages/workbench/src/hooks/use-reference-images.ts
++++ b/packages/workbench/src/hooks/use-reference-images.ts
+@@ -25,7 +25,7 @@ export function useReferenceImages(limit?: number, options?: { registerAssets?:
+             const storageKey = await saveImageBlob(input);
+             if (options?.registerAssets) await registerMediaAsset({ kind: "image", storageKey, width, height, bytes: input.size, mimeType: input.type || "image/png", title: input.name, source: "参考图" })
+                 .catch((error) => console.error("[assets] register reference image", error));
+-            return { id: nanoid(), name: input.name, type: input.type, storageKey };
++            return { id: nanoid(), name: input.name, type: input.type, bytes: input.size, storageKey };
+         }));
+         signal.throwIfAborted();
+         return items;
+diff --git a/packages/workbench/src/lib/agent/personal-runs.ts b/packages/workbench/src/lib/agent/personal-runs.ts
+index 54e6b410b274cdeaee23474b326be2f1ba020af0..a4b1b0c113058357eff9ee0f2e7846839bfe52f9 100644
+--- a/packages/workbench/src/lib/agent/personal-runs.ts
++++ b/packages/workbench/src/lib/agent/personal-runs.ts
+@@ -1,3 +1,4 @@
++import { expandCatalog } from "../cger-catalog";
+ import { previewUnits } from "../canvas/video-preview";
+ import { paymentFor, planSpec } from "../canvas/generation-reservation";
+ import { quote as verifiedVideoQuote } from "@workbench/components/canvas/shots/production-cost-data";
+@@ -47,7 +48,9 @@ async function pricing(id: string) {
+     const found = findGroupModel(settings(), id);
+     if (!found?.model || !found.group.apiKey || !isCgerUrl(found.channel.baseUrl)) return null;
+     try {
+-        const info = await get("/models/" + encodeURIComponent(found.model.name), found.group.apiKey);
++        const info = found.model.catalog?.line
++            ? expandCatalog((await get("/models?view=lines", found.group.apiKey)).data, true).find(m => m.id === found.model?.name && m.line?.code === found.model?.catalog?.line?.code)
++            : await get("/models/" + encodeURIComponent(found.model.name), found.group.apiKey);
+         const p = info.pricing;
+         if (info.id !== found.model.name || p?.currency !== "CNY" || p.groups?.length !== 1) return null;
+         const specs: Spec[] = p.groups[0].specifications.map((row: Args) => ({
+@@ -77,7 +80,8 @@ export async function models(name: string, a: Args) {
+         if (!f?.model) throw Error("MODEL_NOT_FOUND");
+         return {
+             id: a.id,
+-            model: f.model.name,
++            model: f.model.catalog?.line?.model ?? f.model.name,
++            ...(f.model.catalog?.line && { billing: f.model.catalog.line.code, limits: f.model.catalog }),
+             groupId: f.group.id,
+             capability: f.model.capability,
+             ready: !getModelConfigIssue(settings(), a.id),
+@@ -85,7 +89,10 @@ export async function models(name: string, a: Args) {
+         };
+     }
+     const data = (await runSiteTool("canvas_list_models", a)) as { models: { id: string }[] };
+-    return { models: data.models.map((m) => ({ ...m, ready: !getModelConfigIssue(settings(), m.id) })) };
++    return { models: data.models.map((m) => {
++        const catalog = findGroupModel(settings(), m.id)?.model?.catalog;
++        return { ...m, ready: !getModelConfigIssue(settings(), m.id), ...(catalog?.line && { billing: catalog.line.code, summary: catalog.summary, fee: catalog.fee }) };
++    }) };
+ }
+ // Build only for this operation. Group expansion follows document order and
+ // incoming references retain connection order, including repeated references.
+@@ -206,7 +213,7 @@ async function estimate(b: CanvasAgentSnapshot, a: Args) {
+             const plan = video && videoRequestPlan(c, video.prompt, video.referenceImages, video.referenceVideos, video.referenceAudios);
+             const seconds = plan ? Number(plan.options.seconds) : undefined;
+             const blocked: string[] = [];
+-            if (plan && Number(c.videoSeconds) > 30 && (!plan.cger || !validExtendedDuration(plan.name, Number(c.videoSeconds)) || (plan.durations?.length && !plan.durations.includes(Number(c.videoSeconds)))))
++            if (plan && Number(c.videoSeconds) > 30 && (!plan.cger || (!plan.line && !validExtendedDuration(plan.name, Number(c.videoSeconds))) || (plan.durations?.length && !plan.durations.includes(Number(c.videoSeconds)))))
+                 blocked.push("VIDEO_DURATION_OUT_OF_RANGE");
+             if (uncertain(n)) blocked.push("TASK_PENDING");
+             if (locked.has(n.id)) blocked.push("SHOT_LOCKED");
+diff --git a/packages/workbench/src/lib/canvas/canvas-agent-ops.ts b/packages/workbench/src/lib/canvas/canvas-agent-ops.ts
+index db2b2745c8a08bcd929658f985e5375a6570f48c..4947b8a035ca7fb001154e33b2995f06cccdccd1 100644
+--- a/packages/workbench/src/lib/canvas/canvas-agent-ops.ts
++++ b/packages/workbench/src/lib/canvas/canvas-agent-ops.ts
+@@ -1,6 +1,6 @@
+ import { lockedIds } from "@workbench/components/canvas/shots/production-lock";
+ import { validExtendedDuration } from "@infinite-canvas/shared/cger-duration";
+-import { modelOptionName } from "@workbench/stores/use-config-store";
++import { findGroupModel, modelOptionName, useConfigStore } from "@workbench/stores/use-config-store";
+ import { nanoid } from "nanoid";
+ import { createGraphDraft, type CanvasDocumentOp } from "@infinite-canvas/shared/canvas/ops/apply";
+ import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
+@@ -168,7 +168,10 @@ export function prepareCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops: Canvas
+         const id = op.type === "add_node" ? op.node.id : op.id;
+         const node = draft.node(id);
+         const seconds = Number(node?.metadata?.seconds);
+-        if (seconds > 30 && (node?.type !== "video" || !validExtendedDuration(modelOptionName(node.metadata?.model || ""), seconds)))
++        const selected = node?.metadata?.model || "";
++        const catalog = findGroupModel(useConfigStore.getState().config, selected)?.model?.catalog;
++        const valid = catalog?.line ? catalog.seconds?.includes(seconds) : validExtendedDuration(modelOptionName(selected), seconds);
++        if (seconds > 30 && (node?.type !== "video" || !valid))
+             throw Error("VIDEO_DURATION_OUT_OF_RANGE");
+     }
+     const generations = ops.flatMap((op) => {
+diff --git a/packages/workbench/src/lib/canvas/generation-balance.ts b/packages/workbench/src/lib/canvas/generation-balance.ts
+index 3e6e24b976c362857346d330724873647bf98956..57630a54a7a4a01a42df67027117bcec2add50b5 100644
+--- a/packages/workbench/src/lib/canvas/generation-balance.ts
++++ b/packages/workbench/src/lib/canvas/generation-balance.ts
+@@ -1,3 +1,4 @@
++import { expandCatalog } from "../cger-catalog";
+ import { PluginError } from "@infinite-canvas/shared/plugins";
+ import { findGroupModel, type AiConfig } from "@workbench/stores/use-config-store";
+ import { cgerBase, isCgerUrl } from "../model-utils";
+@@ -45,10 +46,13 @@ export async function checkGenerationBalance(session: CanvasSession, node: { rea
+                 strict = true;
+                 const limit = money(budget);
+                 const spec = videoQuoteSpec(config,found.model.catalog);
+-                const info = await fetch(cgerBase+"/models/"+encodeURIComponent(found.model.name),{
++                const line = found.model.catalog?.line;
++                const path = line ? "/models?view=lines" : "/models/" + encodeURIComponent(found.model.name);
++                const response = quoted !== undefined ? null : await fetch(cgerBase + path,{
+                     method:"GET", credentials:"omit", redirect:"error", cache:"no-store",
+                     headers:{Authorization:"Bearer "+key},signal:AbortSignal.any([signal,AbortSignal.timeout(10000)]),
+                 }).then(res=>res.ok?res.json():null).catch(()=>null);
++                const info = line && response ? expandCatalog(response.data, true).find(m => m.id === found.model?.name && m.line?.code === line.code) : response;
+                 signal.throwIfAborted();
+                 const now = quoted !== undefined ? { amount: quoted } : info?.id===found.model.name && info.kind==="video" && info.pricing ?
+                     calculate(info.pricing,spec.resolution,Number(spec.seconds),video):null;
+diff --git a/packages/workbench/src/lib/canvas/generation-reservation.ts b/packages/workbench/src/lib/canvas/generation-reservation.ts
+index 822a741d766f47b9e81a6daedbc7034a8357fefb..330746fe475171eb13c444c864643da4b2bd1744 100644
+--- a/packages/workbench/src/lib/canvas/generation-reservation.ts
++++ b/packages/workbench/src/lib/canvas/generation-reservation.ts
+@@ -18,10 +18,10 @@ const invalid = () => new PluginError("CGER_RESERVATION_INVALID");
+ export function planSpec(plan: Plan): BudgetSpec {
+     const [images, videos, audios] = plan.options.fidelity?.counts ?? [0, 0, 0];
+     return {
+-        model: plan.name, seconds: Number(plan.options.seconds), resolution: plan.options.resolution,
++        model: plan.name, ...(plan.line && { billing: plan.line.code }), seconds: Number(plan.options.seconds), resolution: plan.options.resolution,
+         ratio: plan.options.ratio, images: plan.frames ? 0 : images, videos, audios,
+         ...(plan.frames ? { start_image: true, end_image: images > 1 } : {}),
+-        ...(plan.audioSwitch ? { audio: plan.options.generateAudio } : {}),
++        ...(plan.audioSwitch ? { [plan.options.fidelity?.audioField ?? "audio"]: plan.options.generateAudio } : {}),
+     };
+ }
+ 
+@@ -84,7 +84,7 @@ export function spendReserved(ticket: Ticket, submission: string | undefined, si
+         const data = payload as Record<string, unknown>;
+         const count = (k: string) => data[k] === undefined ? 0 : Array.isArray(data[k]) ? data[k].length : -1;
+         const s = hold.spec;
+-        if (data.model !== s.model || data.seconds !== s.seconds || data.resolution !== s.resolution || data.ratio !== s.ratio ||
++        if (data.model !== s.model || data.billing !== s.billing || data.seconds !== s.seconds || data.resolution !== s.resolution || data.ratio !== s.ratio ||
+             data.audio !== s.audio || data.generate_audio !== s.generate_audio ||
+             !!data.start_image !== !!s.start_image || !!data.end_image !== !!s.end_image ||
+             count("images") !== s.images || count("videos") !== s.videos || count("audios") !== s.audios) throw invalid();
+diff --git a/packages/workbench/src/lib/canvas/use-video-price.ts b/packages/workbench/src/lib/canvas/use-video-price.ts
+index ef76eb9c6f8a9a524e48995da21fbac2154cd985..ed7932d0326a3eb25304d41dfedb978f13e91a9a 100644
+--- a/packages/workbench/src/lib/canvas/use-video-price.ts
++++ b/packages/workbench/src/lib/canvas/use-video-price.ts
+@@ -15,7 +15,7 @@ export function useVideoPrice(config: AiConfig, spec?: BudgetSpec): DisplayPrice
+     const found = spec && findGroupModel(config, config.model);
+     const catalog = found?.model?.catalog;
+     const key = found?.model?.scriptId === "cger-video" && !found.model.unavailable && isCgerUrl(found.channel.baseUrl) &&
+-        found.model.name === spec?.model && catalog?.videoPrices?.preview ? found.group.apiKey?.trim() : "";
++        (catalog?.line?.model ?? found.model.name) === spec?.model && catalog?.line?.code === spec?.billing && catalog?.videoPrices?.preview ? found.group.apiKey?.trim() : "";
+     const signature = spec && JSON.stringify(spec);
+     const [result, setResult] = useState<Result>();
+     useEffect(() => {
+diff --git a/packages/workbench/src/lib/canvas/video-line.ts b/packages/workbench/src/lib/canvas/video-line.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..69d4ed59f4d1831aa4fb13057cd0cc3640d0984b
+--- /dev/null
++++ b/packages/workbench/src/lib/canvas/video-line.ts
+@@ -0,0 +1,52 @@
++import type { VideoLine } from "@infinite-canvas/shared/channels";
++import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
++import type { ReferenceImage } from "@workbench/types/image";
++
++type Reference = ReferenceVideo | ReferenceAudio | ReferenceImage;
++
++export function validateLineMedia(line: VideoLine, images: ReferenceImage[], videos: ReferenceVideo[], audios: ReferenceAudio[], seconds: number, ratio: string, frames: boolean) {
++    const errors: string[] = [];
++    const warnings: string[] = [];
++    const rules = line.constraints;
++    const inputs: Record<string, Reference[]> = { images, videos, audios, start_image: frames ? images.slice(0, 1) : [], end_image: frames ? images.slice(1, 2) : [] };
++    if (frames && images.length > 1 && !rules.frames?.includes("end_image")) errors.push("此线路仅支持首帧。");
++    if (rules.adaptive_requires_image && ratio === "adaptive" && !images.length) errors.push("自适应画幅需要图片。");
++    if (audios.length && rules.audio_requires?.length && !rules.audio_requires.some(field => inputs[field]?.length))
++        errors.push("此线路的声音参考需要配合图像或视频。");
++    if (rules.mixed_min_seconds && seconds < rules.mixed_min_seconds &&
++        (videos.length || audios.length || (rules.mixed_images_over != null && images.length > rules.mixed_images_over)))
++        errors.push("当前素材组合至少需要 " + rules.mixed_min_seconds + " 秒。");
++    for (const row of line.limits?.rows ?? []) {
++        const refs = inputs[row.field];
++        if (!refs?.length) continue;
++        const limit = row.max_bytes;
++        if (limit && refs.some(ref => ref.bytes != null && (row.exclusive ? ref.bytes >= limit : ref.bytes > limit)))
++            errors.push(row.label + (row.exclusive ? "单份必须小于 " : "单份不能超过 ") + limit + " 字节。");
++        if (!limit && (row.upload_mib || row.upload_mb) && row.size) warnings.push(row.label + " · " + row.size);
++        if (row.min_width && images.some(ref => ref.width != null && ref.width < row.min_width!))
++            errors.push("图片宽度至少 " + row.min_width + " 像素。");
++        if (row.min_height && images.some(ref => ref.height != null && ref.height < row.min_height!))
++            errors.push("图片高度至少 " + row.min_height + " 像素。");
++        if (row.field === "audios" && row.formats?.length) {
++            const formats = row.formats.map(v => v.toUpperCase());
++            const unsupported = audios.some(ref => {
++                const mime = ref.type.toLowerCase().split(";")[0];
++                if (!mime.startsWith("audio/")) return false;
++                const type = mime.slice(6).replace(/^x-/, "").replace("mpeg", "mp3").replace("wave", "wav");
++                return !formats.includes(type.toUpperCase());
++            });
++            if (unsupported) errors.push("音频仅支持 " + formats.join(" / ") + "。");
++        }
++        if (!row.min_seconds && !row.max_seconds && !row.total_seconds) continue;
++        const times = refs.map(ref => "durationMs" in ref ? ref.durationMs : undefined);
++        if (times.some(ms => ms == null || !Number.isFinite(ms))) warnings.push(row.label + "时长未知，请核对原素材。");
++        if (row.min_seconds && times.some(ms => ms != null && ms < row.min_seconds! * 1000)) errors.push(row.label + "单份至少 " + row.min_seconds + " 秒。");
++        if (row.max_seconds && times.some(ms => ms != null && ms > row.max_seconds! * 1000)) errors.push(row.label + "单份最多 " + row.max_seconds + " 秒。");
++        if (row.total_seconds && times.reduce<number>((total, ms) => total + (ms ?? 0), 0) > row.total_seconds * 1000)
++            errors.push(row.label + "合计最多 " + row.total_seconds + " 秒。");
++    }
++    const av = [...videos, ...audios].reduce((total, ref) => total + (ref.durationMs ?? 0), 0);
++    if (rules.combined_av_seconds && av > rules.combined_av_seconds * 1000)
++        errors.push("音视频合计最多 " + rules.combined_av_seconds + " 秒。");
++    return { errors, warnings };
++}
+diff --git a/packages/workbench/src/lib/canvas/video-preview.ts b/packages/workbench/src/lib/canvas/video-preview.ts
+index 0467103278fc38908728ebd079b6b829dafd255d..6dbeef7a040eb15ff3067f147f4324f25b27a206 100644
+--- a/packages/workbench/src/lib/canvas/video-preview.ts
++++ b/packages/workbench/src/lib/canvas/video-preview.ts
+@@ -3,8 +3,8 @@ import type { BudgetSpec } from "@workbench/components/canvas/shots/production-c
+ 
+ // A preview returns a price only. Never send a prompt, an asset URL or local media.
+ export async function previewUnits(key: string, input: BudgetSpec, signal: AbortSignal) {
+-    const { model, seconds, resolution, ratio, images, videos, audios, start_image, end_image, audio, generate_audio } = input;
+-    const spec = { model, seconds, resolution, ratio, images, videos, audios, start_image, end_image, audio, generate_audio };
++    const { model, billing, seconds, resolution, ratio, images, videos, audios, start_image, end_image, audio, generate_audio } = input;
++    const spec = { model, ...(billing && { billing }), seconds, resolution, ratio, images, videos, audios, start_image, end_image, audio, generate_audio };
+     const response = await fetch(cgerBase + "/video-budgets", {
+         method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+         credentials: "omit", redirect: "error", cache: "no-store", body: JSON.stringify({ action: "preview", spec }),
+diff --git a/packages/workbench/src/lib/canvas/video-route-defaults.ts b/packages/workbench/src/lib/canvas/video-route-defaults.ts
+index 15a46b136a79cf2105c4082e5cdf0f75158fface..c2bb285ae80e8a12e0d7fabcf08994bb199b4b9f 100644
+--- a/packages/workbench/src/lib/canvas/video-route-defaults.ts
++++ b/packages/workbench/src/lib/canvas/video-route-defaults.ts
+@@ -37,8 +37,7 @@ export const videoRoutes: Record<string, VideoLimits> = {
+ };
+ 
+ export function videoDurations(name: string, catalog?: number[]) {
+-    if (!happyWan45.includes(name)) return catalog;
++    if (catalog?.length || !happyWan45.includes(name)) return catalog;
+     const { low, high } = videoRoutes[name];
+-    return catalog?.length ? catalog.filter(s => s >= low && s <= high)
+-        : Array.from({ length: high - low + 1 }, (_, i) => low + i);
++    return Array.from({ length: high - low + 1 }, (_, i) => low + i);
+ }
+diff --git a/packages/workbench/src/lib/cger-catalog.ts b/packages/workbench/src/lib/cger-catalog.ts
+index 83a2af12766cb9506c6d9dc711a6fe805b220a01..6c00b172f60f89242dd3197216fff098d9188754 100644
+--- a/packages/workbench/src/lib/cger-catalog.ts
++++ b/packages/workbench/src/lib/cger-catalog.ts
+@@ -1,4 +1,4 @@
+-import type { ChannelModel, ModelGroup } from "@infinite-canvas/shared/channels";
++import type { ChannelModel, ModelGroup, VideoLine } from "@infinite-canvas/shared/channels";
+ import type { VideoPrices } from "@infinite-canvas/shared/channels";
+ import { summarizeVideo } from "./canvas/video-price";
+ import { cgerBase } from "./model-utils";
+@@ -6,9 +6,17 @@ import { cgerBase } from "./model-utils";
+ export const categories = ["视频 · 按条", "视频 · 按秒", "图片 · 按张", "文本 · 按用量", "音频", "其他模型"];
+ export type CatalogLabel = NonNullable<ChannelModel["catalog"]>;
+ 
++type ApiLine = {
++    code: string; unit: VideoLine["unit"]; number: number; pricing: ApiModel["pricing"];
++    canvas: NonNullable<ApiModel["canvas"]> & { default_resolution?: string };
++    canvas_check: NonNullable<ApiModel["canvas_check"]>;
++    constraints: VideoLine["constraints"];
++    limits?: VideoLine["limits"]; stats?: VideoLine["stats"];
++    prompt_rule?: { hint?: string; max_chars?: number; max_bytes?: number };
++};
+ type ApiModel = {
+     id: string; kind: ChannelModel["capability"];
+-    pricing: Partial<VideoPrices> & { currency: string; call_disabled: boolean; groups: { specifications: { id: string; prices: { meter: string; amount: string; reference_video_multiplier?: number; reference_video_step?: string }[] }[] }[] };
++    pricing: Partial<VideoPrices> & { lines?: ApiLine[]; currency: string; call_disabled: boolean; groups: { status: string; specifications: { id: string; condition: string; parameters: { resolution?: string }; prices: { unit: string; unit_quantity: number; meter: string; amount: string; reference_video_multiplier?: number; reference_video_step?: string }[] }[] }[] };
+     display_specs?: string[];
+     risk?: { total?: number; failed?: number; failure_pct?: number; days?: number };
+     canvas_check?: { max_prompt_chars?: number; max_prompt_bytes?: number; media_cap?: number; fidelity_version?: number; image_required?: boolean };
+@@ -56,28 +64,106 @@ function label(item: ApiModel): CatalogLabel {
+         mediaCap: item.canvas_check?.media_cap, fidelity: item.canvas_check?.fidelity_version === 1, needsImage: item.canvas_check?.image_required, ratios: video?.ratios, defaultSeconds: video?.default_seconds };
+ }
+ 
+-export function mergeCatalog(group: ModelGroup, data: ApiModel[]) {
++export function displayModelName(model: ChannelModel) {
++    const line = model.catalog?.line;
++    return line ? line.model + " · " + lineLabel(line) : model.name;
++}
++
++export function lineLabel(line: VideoLine) {
++    return "线路 " + line.number + (line.unit === "count" ? " · 按条" : " · 按秒");
++}
++
++function lineSummary(line: VideoLine, catalog: CatalogLabel) {
++    const { media, mediaCap, maxPromptChars, maxPromptBytes } = catalog;
++    const stats = line.stats;
++    const result = stats?.sample_count && stats.success_rate != null
++        ? "成功率 " + stats.success_rate + "%（" + stats.sample_count + " 单）" : "暂无成功率样本";
++    const timing = stats?.timed_count && stats.avg_latency_ms != null ? "平均 " + stats.avg_latency_ms / 1000 + " 秒" : "暂无耗时样本";
++    return [catalog.summary, "提示词 " + maxPromptChars + " 字" + (maxPromptBytes ? " / " + maxPromptBytes + " 字节" : ""),
++        "图 " + (media?.images ?? 0) + " · 视频 " + (media?.videos ?? 0) + " · 音频 " + (media?.audios ?? 0) + " · 合计 " + mediaCap,
++        result, timing].join(" · ");
++}
++
++// Local selection keys must be stable when the service reorders lines. Never send these keys on the wire.
++export function expandCatalog(data: ApiModel[], requireLines = false) {
++    const rows: (ApiModel & { line?: VideoLine })[] = [];
++    const ids = new Set<string>();
++    for (const item of data) {
++        if (!item || typeof item.id !== "string" || !/^[\w.-]{1,160}$/.test(item.id) || ids.has(item.id)) throw Error("invalid catalog");
++        ids.add(item.id);
++        if (item.kind !== "video" || item.pricing?.call_disabled || (!requireLines && !item.pricing?.lines)) {
++            rows.push(item);
++            continue;
++        }
++        const lines = item.pricing?.lines;
++        if (!Array.isArray(lines) || !lines.length) throw Error("missing video lines");
++        const numbers = new Set<number>();
++        for (const entry of lines) {
++            const { code, unit, number, canvas, canvas_check: check, constraints, limits, stats, prompt_rule, pricing } = entry;
++            if (!["count", "second"].includes(unit) || typeof code !== "string" || !/^[\w.@-]{1,64}$/.test(code) || !Number.isSafeInteger(number) || number < 1 || numbers.has(number) ||
++                !canvas?.seconds?.length || !canvas.seconds.every(n => Number.isSafeInteger(n) && n > 0) ||
++                !canvas.resolutions?.length || !canvas.ratios?.length || !canvas.media || !constraints ||
++                Object.values(canvas.media).some(n => !Number.isSafeInteger(n) || n < 0) ||
++                (limits && !Array.isArray(limits.rows)) ||
++                (constraints.output_audio_field && !["audio", "generate_audio"].includes(constraints.output_audio_field)) ||
++                !Number.isSafeInteger(check?.max_prompt_chars) || check.max_prompt_chars! < 1 ||
++                !Number.isSafeInteger(check.media_cap) || check.media_cap! < 0 || pricing?.call_disabled !== false ||
++                (check.max_prompt_bytes != null && (!Number.isSafeInteger(check.max_prompt_bytes) || check.max_prompt_bytes < 1)) ||
++                (prompt_rule?.max_chars != null && prompt_rule.max_chars !== check.max_prompt_chars) ||
++                (prompt_rule?.max_bytes != null && prompt_rule.max_bytes !== check.max_prompt_bytes))
++                throw Error("invalid video line");
++            numbers.add(number);
++            const line = { model: item.id, code, unit, number, defaultResolution: canvas.default_resolution, constraints, limits, stats, hint: prompt_rule?.hint };
++            const id = item.id + ".line-" + code.replaceAll("@", "-");
++            rows.push({ id, kind: "video", line, pricing, canvas, canvas_check: check });
++        }
++    }
++    return rows;
++}
++
++export function mergeCatalog(group: ModelGroup, data: ApiModel[], requireLines = false) {
+     const previous = new Map(group.models.map(m => [m.name, m]));
+     const incoming: ChannelModel[] = [];
+     const seen = new Set<string>();
+-    for (const item of data) {
+-        if (!item || typeof item.id !== "string" || !/^[\w.-]{1,160}$/.test(item.id) || seen.has(item.id) ||
++    for (const item of expandCatalog(data, requireLines)) {
++        if (seen.has(item.id) ||
+             !["video","image","text","audio"].includes(item.kind) || typeof item.pricing?.call_disabled !== "boolean") throw new Error("invalid catalog");
+         seen.add(item.id);
+         if (item.pricing.call_disabled) continue;
+-        const old = previous.get(item.id);
++        const legacy = item.line && previous.get(item.line.model);
++        const old = previous.get(item.id) ?? (legacy && !legacy.legacyLineName ? legacy : undefined);
+         previous.delete(item.id);
+         const scriptId = old?.scriptId && !old.scriptId.startsWith("cger-") && old.capability === item.kind ? old.scriptId : "cger-" + item.kind;
+-        incoming.push({ ...old, name: item.id, capability: item.kind, scriptId, catalog: label(item), unavailable: false });
++        const catalog = label(item);
++        if (item.line) {
++            catalog.line = item.line;
++            catalog.summary = lineSummary(item.line, catalog);
++        }
++        incoming.push({ ...old, name: item.id, capability: item.kind, scriptId, catalog, unavailable: false });
+     }
+     incoming.sort((a,b) => a.catalog!.bucket - b.catalog!.bucket || a.catalog!.price - b.catalog!.price || a.name.localeCompare(b.name));
+     // Retain earlier bindings for polling existing jobs. Hidden entries cannot start new jobs.
+-    return [...incoming, ...Array.from(previous.values(), model => ({ ...model, unavailable: true }))];
++    const hidden = Array.from(previous.values(), model => {
++        const choices = incoming.filter(m => m.catalog?.line?.model === model.name);
++        const legacyLineName = model.legacyLineName ?? (choices.length === 1 && model.scriptId === "cger-video" ? choices[0].name : undefined);
++        return { ...model, ...(legacyLineName && { legacyLineName }), unavailable: true };
++    });
++    return [...incoming, ...hidden];
++}
++
++export function sameVideoTerms(before: CatalogLabel, after: CatalogLabel) {
++    const terms = (catalog: CatalogLabel) => {
++        const { line, summary, warning, ...fields } = catalog;
++        if (!line) return null;
++        const { stats, ...rules } = line;
++        return JSON.stringify([fields, rules]);
++    };
++    return !!before.line && terms(before) === terms(after);
+ }
+ 
+ export async function readCatalog(group: ModelGroup, signal: AbortSignal, previous?: string): Promise<{ models: ChannelModel[]; tag?: string }> {
+     // A saved third-party address must never be used for this automatic authenticated request.
+-    const suffix = previous ? "?catalog_tag=" + encodeURIComponent(previous) : "";
++    const suffix = "?view=lines" + (previous ? "&catalog_tag=" + encodeURIComponent(previous) : "");
+     const response = await fetch(cgerBase + "/models" + suffix, {
+         method: "GET", headers: { Authorization: "Bearer " + group.apiKey.trim() },
+         cache: "no-store", credentials: "omit", redirect: "error", signal,
+@@ -91,5 +177,5 @@ export async function readCatalog(group: ModelGroup, signal: AbortSignal, previo
+     if (previous && body?.unchanged === true && body.catalog_tag === previous && !body.error) return { models: group.models, tag: previous };
+     if (body?.object !== "list" || !Array.isArray(body.data) || body.error || body.has_more || body.success === false) throw new Error("invalid catalog");
+     const tag = typeof body.catalog_tag === "string" && /^[0-9a-f]{64}$/.test(body.catalog_tag) ? body.catalog_tag : undefined;
+-    return { models:mergeCatalog(group, body.data), tag };
++    return { models:mergeCatalog(group, body.data, true), tag };
+ }
+diff --git a/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx b/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx
+index bccedde292d209d8f901badd95ac2dce27a32e5d..50f69050fb3e01750c7c9e728d9cf7828250f4e9 100644
+--- a/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx
++++ b/packages/workbench/src/pages/canvas/hooks/video-recovery.tsx
+@@ -6,11 +6,12 @@ import type { CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canva
+ import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
+ import { missingOrder } from "@workbench/lib/canvas/canvas-generation-helpers";
+ import { subscribeRuntimeWake } from "@workbench/lib/local-socket";
++import { lineLabel } from "@workbench/lib/cger-catalog";
+ import { cgerBase, isCgerUrl } from "@workbench/lib/model-utils";
+ import { storage } from "@workbench/services/storage/runtime";
+ import { videoChannelFingerprint } from "@workbench/services/api/video";
+ import { callScriptsReady } from "@workbench/stores/use-call-script-store";
+-import { channelWrites, encodeGroupModel, resolveModelRequestConfig, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
++import { findGroupModel, channelWrites, encodeGroupModel, resolveModelRequestConfig, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
+ import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
+ import { toast } from "sonner";
+ 
+@@ -80,9 +81,10 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
+             if (!response) throw new Error("未能读取原单，请检查网络和原 Key。未提交生成。");
+             const list = response.data;
+             if (!Array.isArray(list)) throw new Error("暂时无法读取生成记录，请稍后再试。");
+-            const rows = list.filter((r: Row) => r.model === call.model && /^job_[0-9a-f]{32}$/.test(r.id));
++            const line = findGroupModel(config, selected)?.model?.catalog?.line;
++            const rows = list.filter((r: Row) => r.model === (line?.model ?? call.model) && /^job_[0-9a-f]{32}$/.test(r.id));
+             session.signal.throwIfAborted();
+-            setChoice({ title: call.model, rows, pick: async row => { await bind(row.id, Number.isFinite(row.created) && row.created > 0 ? row.created * 1000 : undefined); } });
++            setChoice({ title: line ? line.model + " · " + lineLabel(line) : call.model, rows, pick: async row => { await bind(row.id, Number.isFinite(row.created) && row.created > 0 ? row.created * 1000 : undefined); } });
+             return true;
+         } catch (error) {
+             if (!automatic && !session.signal.aborted) toast.error(error instanceof Error ? error.message : "找回失败，未重新生成。");
+diff --git a/packages/workbench/src/pages/create/components/create-composer.tsx b/packages/workbench/src/pages/create/components/create-composer.tsx
+index f7478ae3d82a75f3851dc5cd8aecb36a5232ac68..10f35753594809269a426d707c12bceb89c5dc14 100644
+--- a/packages/workbench/src/pages/create/components/create-composer.tsx
++++ b/packages/workbench/src/pages/create/components/create-composer.tsx
+@@ -114,6 +114,10 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
+                     onChange={onPromptChange}
+                     onSubmit={onGenerate}
+                 />
++                {plan?.cger && <div className="mt-1 text-xs tabular-nums" role="status">
++                    {plan.chars}/{plan.limit ?? "?"} 字{plan.byteLimit && " · " + plan.bytes + "/" + plan.byteLimit + " 字节"}
++                    {plan.errors.length > 0 && <span className="ml-2 text-orange-600">{plan.errors.join(" ")}</span>}
++                </div>}
+                 <div className="mt-1.5 flex items-center gap-1.5 sm:flex-wrap sm:gap-2">
+                     <Select value={type} onValueChange={(value) => onTypeChange(value as CreateMode)}>
+                         <SelectTrigger size="sm" aria-label="创作类型" className="shrink-0 rounded-full sm:hidden"><SelectValue /></SelectTrigger>
+@@ -165,7 +169,7 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
+                         <ComposerTool label="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPrompts} />
+                         <ComposerTool label="我的资产" icon={<FolderPlus className="size-4" />} onClick={onOpenAssets} />
+                     </TooltipProvider>
+-                    <Button type="button" size="icon" className="ml-auto shrink-0 rounded-full" disabled={running ? !onStop : disabled} aria-busy={running} onClick={running && onStop ? onStop : onGenerate}>
++                    <Button type="button" size="icon" className="ml-auto shrink-0 rounded-full" disabled={running ? !onStop : disabled || !!plan?.errors.length} aria-busy={running} onClick={running && onStop ? onStop : onGenerate}>
+                         {running && onStop ? <Square className="size-4 fill-current" /> : running ? <LoaderCircle className="animate-spin" /> : <Send />}
+                         <span className="sr-only">{running && onStop ? "停止" : "生成"}</span>
+                     </Button>
+diff --git a/packages/workbench/src/pages/create/use-create-generation.ts b/packages/workbench/src/pages/create/use-create-generation.ts
+index dca7d47332b1e437bad3e081c588617b5899b9f9..9d8ac41dfab0a83f38c81716aae34c635609b1e6 100644
+--- a/packages/workbench/src/pages/create/use-create-generation.ts
++++ b/packages/workbench/src/pages/create/use-create-generation.ts
+@@ -11,7 +11,7 @@ import type { VideoGenerationResult, VideoGenerationTask } from "@workbench/serv
+ import { storage } from "@workbench/services/storage/runtime";
+ import { hasUnverifiedVideoTask, submittingRecords, updateGenerationRecord } from "@workbench/services/generation-records";
+ import { registerMediaAsset } from "@workbench/stores/use-asset-store";
+-import { boolConfig, channelWrites, getModelConfigIssue, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
++import { boolConfig, channelWrites, findGroupModel, getModelConfigIssue, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
+ import { clampVideoSeconds } from "@workbench/lib/media-size";
+ import { normalizeVideoResolutionValue, normalizeVideoSizeValue } from "@workbench/components/video-settings-panel";
+ import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
+@@ -42,11 +42,12 @@ function applyImageOutcome(log: ImageLog, slotId: string, outcome: ImageOutcome,
+ }
+ 
+ function buildVideoConfig(config: AiConfig, model: string): AiConfig {
++    const line = findGroupModel(config, model)?.model?.catalog?.line;
+     return {
+         ...config, model, videoModel: model,
+-        size: normalizeVideoSizeValue(config.size),
+-        videoSeconds: (Number(config.videoSeconds) > 30 || [2, 3].includes(Number(config.videoSeconds))) ? config.videoSeconds : normalizeVideoSeconds(config.videoSeconds),
+-        vquality: /^[24]k$/i.test(config.vquality) ? config.vquality : normalizeResolution(config.vquality),
++        size: line ? config.size : normalizeVideoSizeValue(config.size),
++        videoSeconds: line ? config.videoSeconds : (Number(config.videoSeconds) > 30 || [2, 3].includes(Number(config.videoSeconds))) ? config.videoSeconds : normalizeVideoSeconds(config.videoSeconds),
++        vquality: line ? config.vquality : /^[24]k$/i.test(config.vquality) ? config.vquality : normalizeResolution(config.vquality),
+         videoGenerateAudio: String(boolConfig(config.videoGenerateAudio, true)),
+         videoWatermark: String(boolConfig(config.videoWatermark, false)),
+         videoMode: config.videoMode === "reference" ? "reference" : "frames",
+diff --git a/packages/workbench/src/services/api/video.ts b/packages/workbench/src/services/api/video.ts
+index 5686ff19f6ee950e1c74d1a4eabd5a2fc1130389..8024c29db2afe9d1bd674041f5ff59d335b40570 100644
+--- a/packages/workbench/src/services/api/video.ts
++++ b/packages/workbench/src/services/api/video.ts
+@@ -2,7 +2,9 @@ import { validExtendedDuration } from "@infinite-canvas/shared/cger-duration";
+ import { sha256Hex } from "@infinite-canvas/shared/utils/crypto-hash";
+ import { videoDurations, videoRoutes } from "@workbench/lib/canvas/video-route-defaults";
+ import { modelOptionName } from "@workbench/stores/use-config-store";
+-import type { CatalogLabel } from "@workbench/lib/cger-catalog";
++import { isCatalogEndpoint, readCatalog, sameVideoTerms, type CatalogLabel } from "@workbench/lib/cger-catalog";
++import { validateLineMedia } from "@workbench/lib/canvas/video-line";
++import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
+ import { nanoid } from "nanoid";
+ import { videoDownloadPending, videoQueryDelay, videoQueryLimit, modelAssetUrl, type ModelAsset, ModelExecutionError } from "@infinite-canvas/shared/model-http";
+ import { modelConnectionFingerprint } from "@infinite-canvas/shared/channels";
+@@ -10,7 +12,7 @@ import { subscribeRuntimeWake } from "@workbench/lib/local-socket";
+ 
+ import { clampVideoSeconds, computeVideoSize, inferVideoRatio } from "@workbench/lib/media-size";
+ import { readMediaBlob, uploadMediaFile, type UploadedFile } from "@workbench/services/file-storage";
+-import { boolConfig, channelWrites, encodeGroupModel, findGroupModel, resolveModelRequestConfig, type AiConfig } from "@workbench/stores/use-config-store";
++import { boolConfig, channelWrites, useConfigStore, encodeGroupModel, findGroupModel, resolveModelRequestConfig, type AiConfig } from "@workbench/stores/use-config-store";
+ import { callScriptsReady } from "@workbench/stores/use-call-script-store";
+ import { models } from "./models/runtime";
+ import type { ModelRequestOptions, VideoGenerationResult, VideoGenerationTask, VideoGenerationTaskState } from "./models/types";
+@@ -80,9 +82,27 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
+     const requestConfig = resolveModelRequestConfig(config, model);
+     const plan = videoRequestPlan(config, prompt, references, options?.videos, options?.audios, requestConfig.scriptId);
+     if (plan.errors.length) throw new ModelExecutionError("MODEL_FAILED", plan.errors.join(" "));
++    const selected = findGroupModel(config, model)!;
++    const catalog = selected.model?.catalog;
++    if (plan.cger && isCatalogEndpoint(requestConfig.baseUrl)) {
++        if (!catalog?.line || !builtinCallScripts.some(s => s.id === requestConfig.scriptId && s.source === requestConfig.script))
++            throw new ModelExecutionError("MODEL_FAILED", "请先同步目录，选择可用的视频线路和内置 CGER 调用方式。");
++        const timeout = AbortSignal.timeout(12000);
++        const signal = options?.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
++        const fresh = await readCatalog(selected.group, signal).catch(() => null);
++        options?.signal?.throwIfAborted();
++        const latest = findGroupModel(useConfigStore.getState().config, model);
++        const current = fresh?.models.find(m => m.name === selected.model?.name && !m.unavailable);
++        if (!current?.catalog || !sameVideoTerms(catalog, current.catalog) ||
++            latest?.channel.id !== selected.channel.id || latest.channel.baseUrl !== requestConfig.baseUrl ||
++            latest.group.id !== selected.group.id || latest.group.apiKey !== requestConfig.apiKey ||
++            latest.model?.unavailable || latest.model?.scriptId !== requestConfig.scriptId ||
++            !latest.model.catalog || !sameVideoTerms(catalog, latest.model.catalog))
++            throw new ModelExecutionError("MODEL_FAILED", "视频线路、价格或权限已变更，或暂时无法复核。请同步目录后重新确认。");
++    }
+     if (options?.reservedVideo && models.tasks) throw new ModelExecutionError("MODEL_TASK_CONFLICT");
+     const result = await models.createVideoTask({
+-        call: requestConfig, prompt,
++        call: { ...requestConfig, model: plan.name }, prompt,
+         images: references.map((image) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey })),
+         videos: options?.videos?.map((video) => ({ url: video.url, storageKey: video.storageKey })),
+         audios: options?.audios?.map((audio) => ({ url: audio.url, storageKey: audio.storageKey })),
+@@ -104,7 +124,8 @@ export async function pollVideoGenerationTask(config: AiConfig, task: VideoGener
+     if (!task.scriptId) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
+     const requestConfig = resolveModelRequestConfig(config, task.model, task.scriptId);
+     if (task.result) return { status: "completed", result: task.result };
+-    return models.queryVideoTask({ call: { ...requestConfig, script: task.script }, taskId: task.id }, options);
++    const line = task.scriptId === "cger-video" ? findGroupModel(config, task.model)?.model?.catalog?.line : undefined;
++    return models.queryVideoTask({ call: { ...requestConfig, model: line?.model ?? requestConfig.model, script: task.script }, taskId: task.id }, options);
+ }
+ 
+ export async function storeGeneratedVideo(result: VideoGenerationResult, signal?: AbortSignal): Promise<UploadedFile> {
+@@ -263,26 +284,30 @@ export function videoRequestPlan(config: AiConfig, prompt: string, images: Refer
+     videos: ReferenceVideo[] = [], audios: ReferenceAudio[] = [], scriptId?: string) {
+     const model = config.model || config.videoModel;
+     const meta = findGroupModel(config, model)?.model;
+-    const name = meta?.name || modelOptionName(model);
++    const localName = meta?.name || modelOptionName(model);
+     const cger = (scriptId ?? meta?.scriptId) === "cger-video";
+-    const route = cger && Object.hasOwn(videoRoutes, name) ? videoRoutes[name] : undefined;
+     const catalog = cger ? meta?.catalog : undefined;
++    const line = catalog?.line;
++    const name = line?.model ?? localName;
++    const route = cger && !line && Object.hasOwn(videoRoutes, name) ? videoRoutes[name] : undefined;
+     const media = catalog?.media ?? route?.media;
+     const cap = catalog?.mediaCap ?? route?.cap;
+     const limit = catalog?.maxPromptChars ?? route?.limit;
+-    const byteLimit = catalog?.maxPromptBytes ?? (name === "tm-seedance2.5-480p" && cger ? 30000 : undefined);
++    const byteLimit = catalog?.maxPromptBytes ?? (!line && name === "tm-seedance2.5-480p" && cger ? 30000 : undefined);
+     const durations = cger ? videoDurations(name, catalog?.seconds) ?? route?.durations : undefined;
+     const resolutions = catalog?.resolutions ?? route?.resolutions;
+     const ratios = catalog?.ratios ?? route?.ratios;
+-    const requested = inferVideoRatio(config.size);
++    const requested = ratios?.includes(config.size) || config.size === "adaptive" ? config.size : inferVideoRatio(config.size);
+     const ratio = requested === "auto" && !ratios?.includes("auto") ? "16:9" : requested;
+     const spec = videoQuoteSpec(config, catalog);
+     const seconds = cger ? String(Number(config.videoSeconds || catalog?.defaultSeconds || spec.seconds)) : spec.seconds;
+     const resolution = resolutions?.length === 1 ? resolutions[0] :
+         resolutions?.find(v => [config.vquality, normalizeVideoResolution(config.vquality)].some(q => q?.toLowerCase() === v.toLowerCase())) ?? spec.resolution;
+     const mode = resolveVideoMode(config.videoMode, images.length);
+-    const audioSwitch = cger && ["happywan-01", "nv-happywan"].includes(name);
+-    const frames = audioSwitch && mode === "frames" && images.length > 0 && !videos.length && !audios.length;
++    const audioField = line ? line.constraints.output_audio_field ?? undefined : cger && ["happywan-01", "nv-happywan"].includes(name) ? "audio" : undefined;
++    const audioSwitch = !!audioField;
++    const allowFrames = line ? !!line.constraints.frames?.includes("start_image") : audioSwitch;
++    const frames = allowFrames && mode === "frames" && images.length > 0 && !videos.length && !audios.length;
+     const counts = [images.length, videos.length, audios.length];
+     const errors: string[] = [], warnings: string[] = [];
+     const bytes = new TextEncoder().encode(prompt);
+@@ -296,8 +321,8 @@ export function videoRequestPlan(config: AiConfig, prompt: string, images: Refer
+         if (new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes) !== prompt) errors.push("正文含不完整字符，请重新粘贴。");
+         if (limit && chars > limit) errors.push("提示词超出 " + (chars - limit) + " 个字符，不会自动截断。");
+         if (byteLimit && bytes.length > byteLimit) errors.push("正文超过 " + byteLimit + " 个 UTF-8 字节。");
+-        if (!limit || !media) warnings.push("目录规格不完整，请刷新模型目录。未知限额尚未验证。");
+-        if (!Number.isInteger(duration) || duration < 1 || (duration > 30 && !validExtendedDuration(name, duration)) || (durations?.length ? !durations.includes(duration) :
++        if (!limit || !media) errors.push("目录规格不完整，请刷新模型目录。未知限额尚未验证。");
++        if (!Number.isInteger(duration) || duration < 1 || (!line && duration > 30 && !validExtendedDuration(name, duration)) || (durations?.length ? !durations.includes(duration) :
+             route && (duration < route.low || duration > route.high))) errors.push("此线路不支持当前时长，请重新选择。");
+         if (!resolution || (resolutions?.length && !resolutions.includes(resolution))) errors.push("请选择支持的清晰度。");
+         if (ratios?.length && !ratios.includes(ratio)) errors.push("请选择支持的画幅。");
+@@ -306,16 +331,21 @@ export function videoRequestPlan(config: AiConfig, prompt: string, images: Refer
+             warnings.push("此线路锁定为 " + resolution + "。");
+         if (media) {
+             for (const [i, type] of ["images","videos","audios"].entries()) {
+-                if (counts[i] > (media[type] ?? 0)) errors.push(["图片","视频","音频"][i] + "最多 " + (media[type] ?? 0) + " 份。");
++                if (!(frames && i === 0) && counts[i] > (media[type] ?? 0)) errors.push(["图片","视频","音频"][i] + "最多 " + (media[type] ?? 0) + " 份。");
+             }
+         }
+         if (cap !== undefined && total > cap) errors.push("素材总数不能超过 " + cap + "。");
+         if (catalog?.needsImage && !images.length) errors.push("此线路至少需要一张图。");
+-        if (name === "bd-seedance2.5" && duration < 5 && (videos.length || audios.length || images.length > 9)) errors.push("当前素材组合至少需要 5 秒。");
+-        if (name === "minimax-h3-01" && ratio === "adaptive" && !images.length) errors.push("自适应画幅需要图片。");
+-        if (audios.length && !images.length && !videos.length &&
++        if (!line && name === "bd-seedance2.5" && duration < 5 && (videos.length || audios.length || images.length > 9)) errors.push("当前素材组合至少需要 5 秒。");
++        if (!line && name === "minimax-h3-01" && ratio === "adaptive" && !images.length) errors.push("自适应画幅需要图片。");
++        if (!line && audios.length && !images.length && !videos.length &&
+             (/^(jm-|nv-seedance|sec-|flat-)/.test(name) || ["g7-happywan-second","qz-happywan-second","qz-seedance2.5-n"].includes(name)))
+             errors.push("此线路的声音参考需要配合图像或视频。");
++        if (line) {
++            const issues = validateLineMedia(line, images, videos, audios, duration, ratio, frames);
++            errors.push(...issues.errors);
++            warnings.push(...issues.warnings);
++        }
+         if (frames) warnings.push("图片将作为首尾帧提交，普通参考请选择全能参考模式。");
+         if (config.videoMode === "frames" && images.length && !frames) warnings.push("本次按普通参考图提交，首尾帧模式不生效。");
+         if (!catalog?.fidelity) warnings.push("当前目录未启用中转核验，仅本地校验。");
+@@ -324,10 +354,10 @@ export function videoRequestPlan(config: AiConfig, prompt: string, images: Refer
+     }
+     const paramsSha = sha256Hex(new TextEncoder().encode(JSON.stringify([duration, ratio, resolution.toLowerCase(),
+         audioSwitch ? boolConfig(config.videoGenerateAudio, true) : null, frames])));
+-    const fidelity = cger ? { version: 1 as const, remote: catalog?.fidelity === true, model: name, promptSha, paramsSha, counts } : undefined;
++    const fidelity = cger ? { version: 1 as const, ...(line && { billing: line.code, allowFrames, audioField }), remote: catalog?.fidelity === true, model: name, promptSha, paramsSha, counts } : undefined;
+     const options = { seconds, size: normalizeVideoSize(config.size, config.vquality), resolution, ratio,
+         generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode,
+         ...(fidelity ? { fidelity } : {}) };
+-    return { name, cger, frames, audioSwitch, chars, bytes: bytes.length, limit, byteLimit, media, cap,
++    return { name, line, cger, frames, audioSwitch, chars, bytes: bytes.length, limit, byteLimit, media, cap,
+         durations, resolutions, ratios, low: route?.low, high: route?.high, warnings, errors, options, promptSha };
+ }
+diff --git a/packages/workbench/src/stores/use-config-store.ts b/packages/workbench/src/stores/use-config-store.ts
+index 32ab7c0ce7d06779ce7fcb5e8a90cc28438a9c89..81d1052f4ccb397f3c548c6e9c64d6800fe9a78c 100644
+--- a/packages/workbench/src/stores/use-config-store.ts
++++ b/packages/workbench/src/stores/use-config-store.ts
+@@ -7,7 +7,7 @@ import { toast } from "sonner";
+ 
+ import { createSettingsWriter } from "@workbench/utils/settings-writer";
+ import { channels } from "@workbench/services/channels/runtime";
+-import { isCatalogEndpoint } from "@workbench/lib/cger-catalog";
++import { displayModelName, isCatalogEndpoint } from "@workbench/lib/cger-catalog";
+ import { cgerBase, cgerModel, isCgerUrl, defaultCallScriptId } from "@workbench/lib/model-utils";
+ import { defaultGenerationOptions, normalizeGenerationOptions, type GenerationOptions } from "@workbench/lib/generation-options";
+ import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
+@@ -116,13 +116,21 @@ export function findModelGroup(channels: ModelChannel[], groupId: string) {
+     }
+ }
+ 
++function selectedModel(group: ModelGroup, name: string) {
++    const target = group.models.find(m => m.name === name);
++    if (target?.unavailable && target.legacyLineName) {
++        return group.models.find(m => m.name === target.legacyLineName) ?? target;
++    }
++    return target;
++}
++
+ export function findGroupModel(config: AiConfig, value: string) {
+     const decoded = decodeGroupModel(value);
+     if (decoded) {
+         const target = findModelGroup(config.channels, decoded.groupId);
+-        return target && { ...target, model: target.group.models.find((item) => item.name === decoded.model) };
++        return target && { ...target, model: selectedModel(target.group, decoded.model) };
+     }
+-    const matches = config.channels.flatMap((channel) => channel.groups.flatMap((group) => group.models.filter((model) => model.name === value).map((model) => ({ channel, group, model }))));
++    const matches = config.channels.flatMap((channel) => channel.groups.flatMap((group) => group.models.filter((model) => model.name === value).map((model) => ({ channel, group, model: selectedModel(group, model.name) }))));
+     return matches.length === 1 ? matches[0] : undefined;
+ }
+ 
+@@ -149,8 +157,8 @@ export function selectableModelsByCapability(config: AiConfig, capability?: Mode
+ 
+ export function getModelConfigIssue(config: AiConfig, value: string, scripts: CallScript[] = listCallScripts(), requestedScriptId?: string) {
+     const decoded = decodeGroupModel(value);
+-    const name = modelOptionName(value);
+     const { channel, group, model } = findGroupModel(config, value) || {};
++    const name = model ? displayModelName(model) : modelOptionName(value);
+     const scriptId = requestedScriptId ?? (model && (model.scriptId ?? defaultCallScriptId(model.name, model.capability)));
+     const script = scripts.find((item) => item.id === scriptId);
+     let reason: string;
+@@ -255,7 +263,9 @@ export function modelOptionLabel(config: AiConfig, value: string) {
+     const decoded = decodeGroupModel(value);
+     if (!decoded) return value;
+     const target = findModelGroup(config.channels, decoded.groupId);
+-    return target ? `${decoded.model}（${target.channel.name} / ${target.group.name}）` : decoded.model;
++    const model = target && selectedModel(target.group, decoded.model);
++    const name = model ? displayModelName(model) : decoded.model;
++    return target ? `${name}（${target.channel.name} / ${target.group.name}）` : name;
+ }
+ 
+ export function modelOptionsFromChannels(channels: ModelChannel[]) {
+@@ -428,6 +438,9 @@ function withChannels(config: AiConfig, channels: ModelChannel[]): AiConfig {
+ function pickDefaultModel(config: AiConfig, capability: ModelCapability, current: string) {
+     const options = selectableModelsByCapability(config, capability);
+     const normalized = normalizeModelOptionValue(current, config.channels);
++    const target = capability === "video" && findGroupModel(config, normalized);
++    if (target && target.model?.catalog?.line && !target.model.unavailable)
++        return encodeGroupModel(target.group.id, target.model.name);
+     return current ? normalized : options[0] || "";
+ }
+ 
+diff --git a/packages/workbench/src/types/image.ts b/packages/workbench/src/types/image.ts
+index aee4a37dbe5124ff808d7b9c98e4e513f8d9b127..c17af5467d4059b074f1935b34ad4a38728a432e 100644
+--- a/packages/workbench/src/types/image.ts
++++ b/packages/workbench/src/types/image.ts
+@@ -2,6 +2,9 @@ export type ReferenceImage = {
+     id: string;
+     name: string;
+     type: string;
++    bytes?: number;
++    width?: number;
++    height?: number;
+     dataUrl?: string;
+     url?: string;
+     storageKey?: string;
+diff --git a/packages/workbench/src/types/media.ts b/packages/workbench/src/types/media.ts
+index cdb1c184cbeac55295640760d64544db2c454e9b..3a772fa5e868c2ccf759bb209287394215feec21 100644
+--- a/packages/workbench/src/types/media.ts
++++ b/packages/workbench/src/types/media.ts
+@@ -11,6 +11,7 @@ export type ReferenceVideo = {
+ };
+ 
+ export type ReferenceAudio = {
++    bytes?: number;
+     id: string;
+     name: string;
+     type: string;
+diff --git a/packages/workbench/tests/call-scripts.test.ts b/packages/workbench/tests/call-scripts.test.ts
+index a3f05adbc54e8b37dcd0e46a40eaebb613c9e74a..21f1cb77ea56c5e0bf5358ccb3f8f7e3d28b41a6 100644
+--- a/packages/workbench/tests/call-scripts.test.ts
++++ b/packages/workbench/tests/call-scripts.test.ts
+@@ -957,6 +957,8 @@ fixtures.push(
+         })),
+         { name: "按目录协商正文及素材完整性核验", input: { ...mixed, options: { fidelity } },
+             steps: [cgerPost("videos", { ...videoDataCger, canvas_check: proof }, { id: "job_aa" })], result: { id: "job_aa" } },
++        { name: "线路独立计费，保持公开模型和正文校验值", input: { ...mixed, options: { fidelity: { ...fidelity, billing: "second@B" } } },
++            steps: [cgerPost("videos", { ...videoDataCger, billing: "second@B", canvas_check: proof }, { id: "job_aa", model: videoDataCger.model })], result: { id: "job_aa" } },
+         { name: "旧中转不附加核验字段", input: { ...mixed, options: { fidelity: { ...fidelity, remote: false } } },
+             steps: [cgerPost("videos", videoDataCger, { id: "job_aa" })], result: { id: "job_aa" } },
+         { name: "素材丢失不发单", input: { ...mixed, images: [], options: { fidelity } }, steps: [], error: /素材数量/ },
+diff --git a/packages/workbench/tests/cger-video-lines.test.ts b/packages/workbench/tests/cger-video-lines.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b23e3d0d8c115dc37ddf9c6db44cf768b968b6ec
+--- /dev/null
++++ b/packages/workbench/tests/cger-video-lines.test.ts
+@@ -0,0 +1,79 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { displayModelName, mergeCatalog, readCatalog, sameVideoTerms } from "../src/lib/cger-catalog";
++import { validateLineMedia } from "../src/lib/canvas/video-line";
++import type { ModelGroup } from "@infinite-canvas/shared/channels";
++
++const group: ModelGroup = { id: "test", name: "local", apiKey: "local", models: [] };
++const pricing = {
++    currency: "CNY", call_disabled: false, groups: [{ status: "ready", specifications: [{
++        id: "720p", condition: "true", parameters: { resolution: "720p" },
++        prices: [{ meter: "videos", unit: "count", unit_quantity: 1, amount: "1" }],
++    }] }],
++};
++function line(number: number, max: number) {
++    return {
++        number, code: "count@" + number, unit: "count" as const, pricing,
++        canvas: { seconds: [4, 6], resolutions: ["720p"], ratios: ["16:9"], media: { images: 1, audios: 1 } },
++        canvas_check: { max_prompt_chars: max, media_cap: 2, fidelity_version: 1 },
++        constraints: { audio_requires: ["images"] },
++        prompt_rule: { max_chars: max },
++    };
++}
++function product(lines: ReturnType<typeof line>[]) {
++    return { id: "example", kind: "video" as const, pricing: { ...pricing, lines } };
++}
++
++test("线路键不随排序和下架变化，旧订单保留且停用线路不可用于新生成", () => {
++    const a = line(1, 12000), b = line(2, 45000);
++    const models = mergeCatalog(group, [product([a, b])], true);
++    assert.equal(models.length, 2);
++    assert.equal(displayModelName(models[0]), "example · 线路 1 · 按条");
++    assert.deepEqual(mergeCatalog(group, [product([b, a])], true), models);
++    const changed = mergeCatalog({ ...group, models }, [product([b])], true);
++    assert.equal(changed[0].name, models[1].name);
++    assert.equal(changed[1].unavailable, true);
++    assert.equal(changed[1].name, models[0].name);
++    assert.equal(sameVideoTerms(models[0].catalog!, changed[0].catalog!), false);
++    assert.throws(() => mergeCatalog(group, [product([])], true));
++    assert.throws(() => mergeCatalog(group, [product([a, a])], true));
++    assert.throws(() => mergeCatalog(group, [product([{ ...a, prompt_rule: { max_chars: 1 } }])], true));
++});
++
++test("仅唯一旧绑定可兼容，变更字数会使原条款失效", () => {
++    const previous: ModelGroup = { ...group, models: [{ name: "example", capability: "video", scriptId: "cger-video" }] };
++    const models = mergeCatalog(previous, [product([line(1, 12000)])], true);
++    assert.equal(models[1].legacyLineName, models[0].name);
++    const changed = mergeCatalog({ ...group, models }, [product([line(1, 3000)])], true);
++    assert.equal(sameVideoTerms(models[0].catalog!, changed[0].catalog!), false);
++    assert.equal(mergeCatalog(previous, [product([line(1, 12000), line(2, 3000)])], true).at(-1)?.legacyLineName, undefined);
++});
++
++test("目录按线路版本增量请求，素材按来源组合及精确时长校验", async t => {
++    const tag = "a".repeat(64);
++    const models = mergeCatalog(group, [product([line(1, 12000)])], true);
++    t.mock.method(globalThis, "fetch", async (url: string) => {
++        assert.ok(url.endsWith("/models?view=lines&catalog_tag=" + tag));
++        return Response.json({ catalog_tag: tag, unchanged: true });
++    });
++    assert.equal((await readCatalog({ ...group, models }, AbortSignal.timeout(1000), tag)).models, models);
++    const route = { ...models[0].catalog!.line!, limits: { rows: [{ field: "audios", label: "音频", max_seconds: 3 }] } };
++    const audio = { id: "a", name: "voice", type: "audio/wav", durationMs: 3001 };
++    const issues = validateLineMedia(route, [], [], [audio], 4, "16:9", false);
++    assert.equal(issues.errors.length, 2);
++    assert.equal(validateLineMedia(route, [{ id: "img", name: "ref", type: "image/png" }], [], [{ ...audio, durationMs: 3000 }], 4, "16:9", false).errors.length, 0);
++});
++
++test("严格字节上限和本地上传建议分别处理", () => {
++    const route = mergeCatalog(group, [product([line(1, 12000)])], true)[0].catalog!.line!;
++    const image = { id: "img", name: "ref", type: "image/png", bytes: 30000000 };
++    const check = (row: NonNullable<typeof route.limits>["rows"][number], bytes = image.bytes) =>
++        validateLineMedia({ ...route, limits: { rows: [row] } }, [{ ...image, bytes }], [], [], 4, "16:9", false);
++    const strict = { field: "images", label: "图片", max_bytes: 30000000, exclusive: true };
++    assert.equal(check(strict).errors.length, 1);
++    assert.equal(check(strict, 29999999).errors.length, 0);
++    assert.equal(check({ ...strict, exclusive: false }).errors.length, 0);
++    const hint = check({ field: "images", label: "图片", upload_mib: 25, size: "本地图 ≤ 25 MiB" });
++    assert.equal(hint.errors.length, 0);
++    assert.equal(hint.warnings.length, 1);
++});
+diff --git a/verification/families.mjs b/verification/families.mjs
+index f3950f88ee27e5577e5f96ad19520b0b3b7e86b7..05113adb77f6281dea5c23292401ac13c722080c 100644
+--- a/verification/families.mjs
++++ b/verification/families.mjs
+@@ -1,11 +1,8 @@
+ import assert from 'node:assert/strict'
+ import { page, browser } from './base.mjs'
+ 
+-const item = (id, meter, amount, kind = 'video') => ({
+-  id, kind, pricing: { currency: 'CNY', call_disabled: false, groups: [{
+-    specifications: [{ id: '720p', prices: [{meter,amount:String(amount)}] }]
+-  }] }
+-})
++import { catalogItem as item } from './video-catalog.mjs'
++
+ const first = [
+   item('a-seedance2.5-fast','seconds',0.12), item('b-seedance-2-0','videos',3),
+   item('b-seedance2.5-flash','videos',4), item('one-happywan','seconds',0.5),
+@@ -23,6 +20,7 @@ await page.route('https://**/*',route => {
+   const req = route.request(), path = new URL(req.url()).pathname
+   const rows = req.headers().authorization === 'Bearer demo-series-B' ? second : first
+   if (req.method() === 'OPTIONS') return route.fulfill({status:204,headers})
++  if (path === '/v1/models') assert.equal(new URL(req.url()).searchParams.get('view'), 'lines')
+   const json = path === '/v1/balance' ? {currency:'CNY',available_balance:'10'} :
+     path === '/v1/models' ? {object:'list', data:rows} : rows.find(m => path === '/v1/models/'+m.id)
+   if (req.method() === 'GET' && json) return route.fulfill({status:200,headers,json})
+@@ -35,7 +33,10 @@ const esc = async () => {await page.keyboard.press('Escape'); await wait(320)}
+ const pop = page.locator('[data-slot="popover-content"]:has([aria-label="模型列表"])')
+ const rows = pop.getByRole('option')
+ const tag = async (name, root=pop) => btn(name,root.getByRole('group',{name:'模型系列'})).click()
+-const fees = async () => (await rows.allInnerTexts()).map(t=>t.match(/¥[\d.]+\/[条秒]/)?.[0])
++const fees = async () => (await rows.allInnerTexts()).map(t => {
++  const price = t.match(/¥([\d.]+)\/([条秒])/)
++  return price && '¥' + Number(price[1]) + '/' + price[2]
++})
+ const key = async (suffix,n) => {
+   const input = page.locator('input[type=password]').first()
+   await input.fill('demo-series-'+suffix)
+@@ -81,6 +82,7 @@ try {
+   await pop.waitFor({state:'hidden'})
+   assert((await model.getAttribute('title')).includes('分组 2'))
+   assert((await model.innerText()).includes('b-seedance2.5-flash'))
++  assert((await model.innerText()).includes('线路 1 · 按条'))
+   console.log('PASS family tabs, cross-Key unit + price order, keyboard, search and exact binding')
+   await esc()
+   await btn('模型工作台').click()
+diff --git a/verification/live-result.mjs b/verification/live-result.mjs
+index 5a6b91ff9af328894de82ffc63481df7bd16093a..b4e20f94a7afc6bbb8272cf4e6f91f7192f4b662 100644
+--- a/verification/live-result.mjs
++++ b/verification/live-result.mjs
+@@ -1,7 +1,8 @@
+ import {page,browser} from './base.mjs'
+ import assert from 'node:assert/strict'
++import {catalogItem} from './video-catalog.mjs'
+ const headers={'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'GET,POST'}
+-const model={id:'bd-seedance2.5',kind:'video',pricing:{currency:'CNY',call_disabled:false,groups:[{specifications:[{id:'720p',prices:[{meter:'videos',amount:'4.8'}]}]}]}}
++const model=catalogItem('bd-seedance2.5','videos',4.8,'video',true)
+ const id='job_'+'b'.repeat(32)
+ let posts=0,queries=0,downloads=0,receipt,releaseReceipt
+ const dismissed=new Promise(resolve=>{ releaseReceipt=resolve })
+@@ -33,10 +34,22 @@ assert(data.length)
+   const r=route.request(),path=new URL(r.url()).pathname
+   const reply=(json,status=200)=>route.fulfill({headers,json,status}).catch(()=>{})
+   if(r.method()==='OPTIONS')return route.fulfill({status:204,headers})
+-  if(path==='/v1/models')return reply({object:'list',data:[model]})
++  if(path==='/v1/models'){
++   assert.equal(new URL(r.url()).searchParams.get('view'),'lines')
++   return reply({object:'list',data:[model]})
++  }
++  if(r.method()==='POST'&&path==='/v1/video-budgets'){
++   const {action,spec}=r.postDataJSON()
++   assert.equal(action,'preview')
++   assert.equal(spec.model,model.id)
++   assert.equal(spec.billing,'count@A')
++   return reply({currency:'CNY',units:model.pricing.lines[0].pricing.duration_units[spec.resolution][spec.seconds],spec})
++  }
+   if(path==='/v1/models/'+model.id)return reply(model)
+   if(path==='/v1/balance')return reply({currency:'CNY',available_balance:'99'})
+   if(r.method()==='POST'&&path==='/v1/videos'){
++   assert.equal(r.postDataJSON().model,model.id)
++   assert.equal(r.postDataJSON().billing,'count@A')
+    assert.equal(++posts,1)
+    receipt=r.headers()['idempotency-key']
+    return route.abort()
+diff --git a/verification/video-catalog.mjs b/verification/video-catalog.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ac953271ca2aaf2f02d658a5f08427677f84c6f4
+--- /dev/null
++++ b/verification/video-catalog.mjs
+@@ -0,0 +1,26 @@
++// A single authorized line per fixture product. Keep public IDs distinct from local selection keys.
++export function catalogItem(id, meter, amount, kind = "video", preview = false) {
++  const unit = meter === "seconds" ? "second" : "count"
++  const pricing = { currency: "CNY", call_disabled: false, groups: [{
++    status: "ready", specifications: [{
++      id: "720p", condition: "true", parameters: {resolution: "720p"},
++      prices: [{meter, unit, unit_quantity: 1, amount: String(amount)}]
++    }]
++  }] }
++  if (kind !== "video") return {id, kind, pricing}
++  const seconds = Array.from({length: 27}, (_, i) => i + 4)
++  const units = Math.round(amount * 1000)
++  const line = {
++    number: 1, code: unit + "@A", unit,
++    canvas: {seconds, default_seconds: 6, default_resolution: "720p", resolutions: ["720p"], ratios: ["16:9"], media: {images: 9}},
++    canvas_check: {max_prompt_chars: 12000, media_cap: 9, image_required: false, fidelity_version: 1},
++    prompt_rule: {unit: "codepoints", max_chars: 12000},
++    constraints: {frames: [], audio_requires: []},
++    pricing: {
++      ...pricing, preview,
++      rate_bands: {"720p": [{first: 4, last: 30, unit, units}]},
++      duration_units: {"720p": Object.fromEntries(seconds.map(s => [s, unit === "second" ? s * units : units]))}
++    }
++  }
++  return {id, kind, pricing: {...pricing, lines: [line]}}
++}
+diff --git a/verification/video-status.mjs b/verification/video-status.mjs
+index fef2ecc3baa3c3bdf6f205594dde8ab37e9201d2..6aea37e5634964590a0c62b1cdf6360ee822fd86 100644
+--- a/verification/video-status.mjs
++++ b/verification/video-status.mjs
+@@ -1,7 +1,8 @@
+ import {page,browser} from './base.mjs'
+ import assert from 'node:assert/strict'
++import {catalogItem} from './video-catalog.mjs'
+ const headers={'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'GET,POST'}
+-const model={id:'bd-seedance2.5',kind:'video',pricing:{currency:'CNY',call_disabled:false,groups:[{specifications:[{id:'720p',prices:[{meter:'videos',amount:'5'}]}]}]}}
++const model=catalogItem('bd-seedance2.5','videos',5,'video',true)
+ const id='job_'+'a'.repeat(32)
+ let receipts=0,submission=''
+ let available="4.99"
+@@ -13,10 +14,22 @@ try {
+   const r=route.request(),path=new URL(r.url()).pathname
+   const reply=(json,status=200)=>route.fulfill({headers,json,status})
+   if(r.method()==='OPTIONS')return route.fulfill({status:204,headers})
+-  if(path==='/v1/models')return reply({object:'list',data:[model]})
++  if(path==='/v1/models'){
++   assert.equal(new URL(r.url()).searchParams.get('view'),'lines')
++   return reply({object:'list',data:[model]})
++  }
++  if(r.method()==='POST'&&path==='/v1/video-budgets'){
++   const {action,spec}=r.postDataJSON()
++   assert.equal(action,'preview')
++   assert.equal(spec.model,model.id)
++   assert.equal(spec.billing,'count@A')
++   return reply({currency:'CNY',units:model.pricing.lines[0].pricing.duration_units[spec.resolution][spec.seconds],spec})
++  }
+   if(path==='/v1/models/'+model.id)return reply(model)
+   if(path==='/v1/balance')return reply({currency:'CNY',available_balance:available})
+   if(r.method()==='POST'&&path==='/v1/videos'){
++   assert.equal(r.postDataJSON().model,model.id)
++   assert.equal(r.postDataJSON().billing,'count@A')
+    assert(check(r))
+    assert(r.headers()['idempotency-key'])
+    posts++
