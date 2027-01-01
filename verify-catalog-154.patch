@@ -1,0 +1,103 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index c310ccb6b52cfa2a70f959e3f1b28e428ac70d8e..563419b2d3fd6ef9ceed031aeb6d7a05b62c5269 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,11 @@
+ 
+ ## Unreleased
+ 
++## v1.5.4
++
++- CGER 个人密钥分组首次打开时不再预置示例模型。填写密钥后，选择器只显示当前授权的可用模型与线路。
++- 旧版的 CGER 缓存会在启动时重新核对。保留工程引用和原任务号，不会自动提交或换线。其他自定义渠道不受影响。
++
+ ## v1.5.3
+ 
+ - 视频生成按线路独立选择，显示各线路的计费方式、可选规格、提示词与素材限制、成功率和平均耗时。
+diff --git a/VERSION b/VERSION
+index 01558e339ad439dd40683dbab377a9d014ac2650..b4e17366c07252551c74ce6da55b314098e90529 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-v1.5.3
+\ No newline at end of file
++v1.5.4
+\ No newline at end of file
+diff --git a/apps/web/mac/subscriptions.cjs b/apps/web/mac/subscriptions.cjs
+index 1ed35c463255108ff031fc2f6bed72105697e798..f22b985c217dfc660cb71f2e0abfab6aec570bb2 100644
+--- a/apps/web/mac/subscriptions.cjs
++++ b/apps/web/mac/subscriptions.cjs
+@@ -202,7 +202,7 @@ async function codexCatalog() {
+     });
+ 
+     try {
+-        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.5.3" } });
++        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.5.4" } });
+         send({ method: "initialized", params: {} });
+         const { account } = await rpc("account/read", { refreshToken: false });
+         if (!account) refuse("未登录 Codex。请在官方桌面版用 ChatGPT 登录。" + (windows ? "使用 WSL 时还需在 Windows 端登录。" : ""));
+@@ -419,7 +419,7 @@ async function miniCatalog() {
+     const call = (id, method, params) => proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+     proc.once("error", () => lines.close());
+     try {
+-        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.5.3" } });
++        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.5.4" } });
+         for await (const line of lines) {
+             if (!line.startsWith("{")) continue;
+             const res = JSON.parse(line);
+diff --git a/apps/web/windows/package.json b/apps/web/windows/package.json
+index 0cb7f88d989d1e4350ae6616cfb2d4f67d7d9f4e..4c70d81d69996f9d1142c4d790d0f042231a58d4 100644
+--- a/apps/web/windows/package.json
++++ b/apps/web/windows/package.json
+@@ -1 +1 @@
+-{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.5.3","main":"main.cjs"}
++{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.5.4","main":"main.cjs"}
+diff --git a/packages/workbench/src/stores/use-config-store.ts b/packages/workbench/src/stores/use-config-store.ts
+index 81d1052f4ccb397f3c548c6e9c64d6800fe9a78c..294b8f3f012e772e79fcc6813937f25290f2f8fb 100644
+--- a/packages/workbench/src/stores/use-config-store.ts
++++ b/packages/workbench/src/stores/use-config-store.ts
+@@ -8,7 +8,7 @@ import { toast } from "sonner";
+ import { createSettingsWriter } from "@workbench/utils/settings-writer";
+ import { channels } from "@workbench/services/channels/runtime";
+ import { displayModelName, isCatalogEndpoint } from "@workbench/lib/cger-catalog";
+-import { cgerBase, cgerModel, isCgerUrl, defaultCallScriptId } from "@workbench/lib/model-utils";
++import { cgerBase, isCgerUrl, defaultCallScriptId } from "@workbench/lib/model-utils";
+ import { defaultGenerationOptions, normalizeGenerationOptions, type GenerationOptions } from "@workbench/lib/generation-options";
+ import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
+ import { listCallScripts } from "./use-call-script-store";
+@@ -319,11 +319,17 @@ export async function loadChannelConfig() {
+     const saved = await channels.load();
+     const initial = saved ?? await channels.save(location.protocol === "file:" ? [createModelChannel({
+         name: "CGER", baseUrl: cgerBase,
+-        groups: [createModelGroup({ name: "个人密钥", models: [
+-            "gpt-image-2.6-sunburst-02", "bd-seedance2.5", "deepseek-v4.1-flash-01",
+-        ].map(cgerModel) })],
++        groups: [createModelGroup({ name: "个人密钥" })],
+     })] : defaultConfig.channels);
+-    useConfigStore.setState((state) => ({ config: withChannels(state.config, initial.map(createModelChannel)) }));
++    const restored = initial.map(createModelChannel).map(channel => {
++        if (!isCatalogEndpoint(channel.baseUrl)) return channel;
++        // Keep bindings for receipts and saved projects. Only a fresh catalog
++        // may enable saved CGER entries, including older factory suggestions.
++        return { ...channel, groups: channel.groups.map(group => ({
++            ...group, models: group.models.map(model => ({ ...model, unavailable: true })),
++        })) };
++    });
++    useConfigStore.setState((state) => ({ config: withChannels(state.config, restored) }));
+     if (location.protocol !== "file:") void importChannelFromUrl();
+     else {
+         Object.assign(window, { cgerAddModels: addCgerModels });
+diff --git a/verification/families.mjs b/verification/families.mjs
+index 05113adb77f6281dea5c23292401ac13c722080c..3e88b224aa8329391ad9858c540b153d8cafe4ea 100644
+--- a/verification/families.mjs
++++ b/verification/families.mjs
+@@ -45,6 +45,9 @@ const key = async (suffix,n) => {
+ }
+ try {
+   await btn('API Key').click()
++  await page.locator('input[type=password]').first().waitFor()
++  assert.equal(await page.locator('article input[type=checkbox]').count(),0)
++  assert.doesNotMatch(await page.locator('body').innerText(),/bd-seedance2\.5|gpt-image-2\.6-sunburst-02|deepseek-v4\.1-flash-01/)
+   await key('A',first.length)
+   await tag('Seedance 2.5',page)
+   await page.getByText('全选当前列表',{exact:true}).click()
