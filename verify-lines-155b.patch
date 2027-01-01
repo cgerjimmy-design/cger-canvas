@@ -1,0 +1,280 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 563419b2d3fd6ef9ceed031aeb6d7a05b62c5269..1d10e9cbc20a1b0f3264e644f197129786918f04 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,12 @@
+ 
+ ## Unreleased
+ 
++## v1.5.5
++
++- 同一模型的可用线路按当前密钥的目录编号连续排列。按秒、按条的价格仍分别显示。
++- 画布节点、模型工作台和密钥设置中的列表使用相同顺序。切换线路时，已提交的订单仍使用原计费代码和任务号。
++- 固定线路的脚本建议使用模型详情中的完整线路代码。按数字选线时请先核对当前密钥的可用列表。
++
+ ## v1.5.4
+ 
+ - CGER 个人密钥分组首次打开时不再预置示例模型。填写密钥后，选择器只显示当前授权的可用模型与线路。
+diff --git a/VERSION b/VERSION
+index b4e17366c07252551c74ce6da55b314098e90529..c5c4119ee45a09bc11aa3f75d05bd11d14685fe9 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-v1.5.4
+\ No newline at end of file
++v1.5.5
+\ No newline at end of file
+diff --git a/apps/web/mac/subscriptions.cjs b/apps/web/mac/subscriptions.cjs
+index f22b985c217dfc660cb71f2e0abfab6aec570bb2..f66ce3531ebd4baddd20127b7f78ace917529101 100644
+--- a/apps/web/mac/subscriptions.cjs
++++ b/apps/web/mac/subscriptions.cjs
+@@ -202,7 +202,7 @@ async function codexCatalog() {
+     });
+ 
+     try {
+-        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.5.4" } });
++        await rpc("initialize", { clientInfo: { name: "cger_canvas", title: "CGER Canvas", version: "1.5.5" } });
+         send({ method: "initialized", params: {} });
+         const { account } = await rpc("account/read", { refreshToken: false });
+         if (!account) refuse("未登录 Codex。请在官方桌面版用 ChatGPT 登录。" + (windows ? "使用 WSL 时还需在 Windows 端登录。" : ""));
+@@ -419,7 +419,7 @@ async function miniCatalog() {
+     const call = (id, method, params) => proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+     proc.once("error", () => lines.close());
+     try {
+-        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.5.4" } });
++        call(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cger_canvas", version: "1.5.5" } });
+         for await (const line of lines) {
+             if (!line.startsWith("{")) continue;
+             const res = JSON.parse(line);
+diff --git a/apps/web/windows/package.json b/apps/web/windows/package.json
+index 4c70d81d69996f9d1142c4d790d0f042231a58d4..68fbae51db630b176cf4f009e978b7d43f9c66c4 100644
+--- a/apps/web/windows/package.json
++++ b/apps/web/windows/package.json
+@@ -1 +1 @@
+-{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.5.4","main":"main.cjs"}
++{"name":"cger-canvas","productName":"CGER 无限画布","private":true,"version":"1.5.5","main":"main.cjs"}
+diff --git a/packages/workbench/src/components/layout/channel-editor-panel.tsx b/packages/workbench/src/components/layout/channel-editor-panel.tsx
+index 277a4225ae9cc883e3a4248625ae08704badf5f9..f2ff8e25ce4f51c87730e9f1c18e8ad53cac9ef9 100644
+--- a/packages/workbench/src/components/layout/channel-editor-panel.tsx
++++ b/packages/workbench/src/components/layout/channel-editor-panel.tsx
+@@ -8,7 +8,7 @@ import { Button as SettingsButton } from "@infinite-canvas/plugin-sdk/ui/button"
+ import { Input as SettingsInput } from "@infinite-canvas/plugin-sdk/ui/input";
+ import { ChevronRight, CircleAlert, CircleX, CodeXml, LoaderCircle, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infinite-canvas/plugin-sdk/ui/select";
+-import { categories, isCatalogEndpoint } from "@workbench/lib/cger-catalog";
++import { categories, displayBucket, isCatalogEndpoint } from "@workbench/lib/cger-catalog";
+ import { syncCatalog, useCatalogSync } from "@workbench/stores/use-catalog-sync";
+ import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
+ import { toast } from "sonner";
+@@ -236,8 +236,8 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
+                             {activeModels?.length ? <div key={family} className="thin-scrollbar grid min-h-40 min-w-0 flex-1 content-start gap-2 overflow-auto overscroll-contain">
+                                 {visibleModels?.length ? visibleModels.map((model, index) => {
+                                     const script = scripts.find((item) => item.id === (model.scriptId ?? defaultCallScriptId(model.name, model.capability)) && item.capability === model.capability);
+-                                    const bucket = model.catalog?.bucket ?? 5;
+-                                    const heading = (model.catalog || counts.size > 1) && (!index || (visibleModels[index - 1].catalog?.bucket ?? 5) !== bucket);
++                                    const bucket = displayBucket(model.catalog);
++                                    const heading = (model.catalog || counts.size > 1) && (!index || displayBucket(visibleModels[index - 1].catalog) !== bucket);
+                                     return (
+                                         <Fragment key={model.name}>
+                                             {heading && <h4 className="sticky top-0 z-10 flex items-center gap-2 bg-background/95 px-2 py-2 text-xs font-semibold backdrop-blur">
+diff --git a/packages/workbench/src/components/model-families.tsx b/packages/workbench/src/components/model-families.tsx
+index 9313c409fe93e04f3471cf2a4965a93c5f2043ae..6e90c54bc3fe7fc89e1603164cf56f97316469a1 100644
+--- a/packages/workbench/src/components/model-families.tsx
++++ b/packages/workbench/src/components/model-families.tsx
+@@ -1,5 +1,5 @@
+ import { useMemo, useState } from "react";
+-import { categories, type CatalogLabel } from "@workbench/lib/cger-catalog";
++import { categories, displayBucket, groupVideoLines, lineLabel, type CatalogLabel } from "@workbench/lib/cger-catalog";
+ import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
+ 
+ // Tags are display metadata. Never rewrite a route ID or infer billing from its name.
+@@ -44,7 +44,7 @@ function modelFamily(name: string) {
+     return brands.find(([pattern]) => pattern.test(key))?.[1] ?? "其他";
+ }
+ 
+-type Entry = { name: string; catalog?: CatalogLabel; provider?: string };
++type Entry = { name: string; catalog?: CatalogLabel; provider?: string; groupId?: string };
+ const priority = (name: string) => name === "Seedance 2.5" ? 0 : name === "Seedance 2.0" ? 1 : name === "其他" ? 3 : 2;
+ 
+ export function useModelFamilies<T extends Entry>(models: T[], search: string) {
+@@ -55,20 +55,20 @@ export function useModelFamilies<T extends Entry>(models: T[], search: string) {
+             const family = modelFamily(model.name);
+             counts.set(family, (counts.get(family) ?? 0) + 1);
+             const bucket = model.catalog?.bucket ?? 5;
+-            const keywords = [model.name, family, family.replaceAll(" ", ""), model.provider, categories[bucket]].join(" ").toLowerCase();
++            const keywords = [model.name, family, family.replaceAll(" ", ""), model.provider, model.catalog?.line ? lineLabel(model.catalog.line) : "", categories[bucket]].join(" ").toLowerCase();
+             return { model, family, bucket, keywords };
+         });
+         rows.sort((a, b) => a.bucket - b.bucket || (a.model.catalog?.price ?? 0) - (b.model.catalog?.price ?? 0));
+         const tags = [...counts].sort(([a, x], [b, y]) => priority(a) - priority(b) || y - x || b.localeCompare(a, "en", { numeric: true }));
+         tags.unshift(["", models.length]);
+-        return { rows, tags };
++        return { rows: groupVideoLines(rows, row => row.model.catalog, row => row.model.groupId ?? ""), tags };
+     }, [models]);
+     const family = tags.some(([name]) => name === filter) ? filter : "";
+     const words = search.toLowerCase().trim().split(/\s+/);
+     const visible = rows.filter(row => (!family || row.family === family) && words.every(word => row.keywords.includes(word))).map(row => row.model);
+     const counts = new Map<number, number>();
+     for (const { catalog } of visible) {
+-        const bucket = catalog?.bucket ?? 5;
++        const bucket = displayBucket(catalog);
+         counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
+     }
+     return { visible, counts, tags, family, setFamily };
+diff --git a/packages/workbench/src/components/model-picker.tsx b/packages/workbench/src/components/model-picker.tsx
+index 167bd55553a815fc4d690c29cc5a6786d98d17a6..f5a9fb852e0c04a777454a3cb304cb3b9b84d61a 100644
+--- a/packages/workbench/src/components/model-picker.tsx
++++ b/packages/workbench/src/components/model-picker.tsx
+@@ -1,7 +1,7 @@
+ import { modelCapabilityLabels } from "@workbench/constant/labels";
+ import { CheckIcon, ChevronDownIcon, Search, X } from "lucide-react";
+ import { selectedVideoPrice } from "@workbench/lib/canvas/video-price";
+-import { categories, displayModelName } from "@workbench/lib/cger-catalog";
++import { categories, displayBucket, displayModelName } from "@workbench/lib/cger-catalog";
+ import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
+ 
+ import { ModelFamilyTabs, useModelFamilies } from "./model-families";
+@@ -45,7 +45,7 @@ export function ModelPicker({ hasVideoReference = false, id, groupId, config, va
+             const provider = found ? `${found.channel.name} · ${found.group.name}` : "";
+             const catalog = found?.model?.catalog;
+             const name = found?.model ? displayModelName(found.model) : modelOptionName(id);
+-            return [{ id, name, provider, catalog }];
++            return [{ id, name, provider, catalog, groupId: found?.group.id }];
+         });
+     }, [capability, config, groupId, value]);
+     const { visible, tags, counts, family, setFamily } = useModelFamilies(options, search);
+@@ -173,8 +173,8 @@ export function ModelPicker({ hasVideoReference = false, id, groupId, config, va
+                 </div>
+                 <div ref={list} role="listbox" aria-label="模型列表" className="thin-scrollbar min-h-0 max-h-80 overflow-y-auto overscroll-contain p-1">
+                     {visible.map(({ id: model, name, provider, catalog: info }, index) => {
+-                        const bucket = info?.bucket ?? 5;
+-                        const heading = (info || counts.size > 1) && (!index || (visible[index-1].catalog?.bucket ?? 5) !== bucket);
++                        const bucket = displayBucket(info);
++                        const heading = (info || counts.size > 1) && (!index || displayBucket(visible[index-1].catalog) !== bucket);
+                         return <Fragment key={model}>
+                         {heading && <div className="sticky top-0 z-10 flex items-center gap-2 bg-popover/95 px-2 py-1.5 text-xs font-medium text-muted-foreground backdrop-blur">
+                             {categories[bucket]}<span className="tabular-nums">{counts.get(bucket)}</span>
+@@ -185,7 +185,11 @@ export function ModelPicker({ hasVideoReference = false, id, groupId, config, va
+                             aria-selected={model === current}
+                             title={modelOptionLabel(config, model)}
+                             className={cn("flex w-full scroll-mt-8 items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-sm outline-none", (index === activeIndex || (activeIndex < 0 && model === current)) ? "bg-accent text-accent-foreground" : "hover:bg-accent hover:text-accent-foreground")}
+-                            onMouseEnter={() => setActiveIndex(index)}
++                            onMouseMove={event => {
++                                // Filtering and keyboard scrolling can put another row
++                                // beneath a stationary pointer. Only real motion may take over.
++                                if (event.movementX || event.movementY) setActiveIndex(index);
++                            }}
+                             onClick={() => choose(model)}
+                         >
+                             <ModelIcon model={model} />
+diff --git a/packages/workbench/src/lib/cger-catalog.ts b/packages/workbench/src/lib/cger-catalog.ts
+index 7e06ad4bf91b1f690e86474e89dafc5bc8e18b08..ecc54871a73e738b430dea54719ffe51a269f80e 100644
+--- a/packages/workbench/src/lib/cger-catalog.ts
++++ b/packages/workbench/src/lib/cger-catalog.ts
+@@ -3,7 +3,7 @@ import type { VideoPrices } from "@infinite-canvas/shared/channels";
+ import { summarizeVideo } from "./canvas/video-price";
+ import { cgerBase } from "./model-utils";
+ 
+-export const categories = ["视频 · 按条", "视频 · 按秒", "图片 · 按张", "文本 · 按用量", "音频", "其他模型"];
++export const categories = ["视频 · 按条", "视频 · 按秒", "图片 · 按张", "文本 · 按用量", "音频", "其他模型", "视频线路"];
+ export type CatalogLabel = NonNullable<ChannelModel["catalog"]>;
+ 
+ type ApiLine = {
+@@ -64,6 +64,37 @@ function label(item: ApiModel): CatalogLabel {
+         mediaCap: item.canvas_check?.media_cap, fidelity: item.canvas_check?.fidelity_version === 1, needsImage: item.canvas_check?.image_required, ratios: video?.ratios, defaultSeconds: video?.default_seconds };
+ }
+ 
++// A route's billing unit remains part of its price, not its position in the picker.
++// Keep the first occurrence of each product in the price-sorted list, then bring
++// all its lines together. A number is only meaningful within the same key group.
++export function groupVideoLines<T>(rows: T[], get: (row: T) => CatalogLabel | undefined, scope: (row: T) => string = () => ""): T[] {
++    const groups = new Map<string, T[]>();
++    const ordered: T[][] = [];
++    for (const row of rows) {
++        const line = get(row)?.line;
++        if (!line) {
++            ordered.push([row]);
++            continue;
++        }
++        const key = JSON.stringify([scope(row), line.model]);
++        let group = groups.get(key);
++        if (!group) {
++            group = [];
++            groups.set(key, group);
++            ordered.push(group);
++        }
++        group.push(row);
++    }
++    for (const group of groups.values()) {
++        group.sort((a, b) => get(a)!.line!.number - get(b)!.line!.number);
++    }
++    return ordered.flat();
++}
++
++export function displayBucket(catalog?: CatalogLabel) {
++    return catalog?.line ? 6 : (catalog?.bucket ?? 5);
++}
++
+ export function displayModelName(model: ChannelModel) {
+     const line = model.catalog?.line;
+     return line ? line.model + " · " + lineLabel(line) : model.name;
+@@ -152,7 +183,7 @@ export function mergeCatalog(group: ModelGroup, data: ApiModel[], requireLines =
+         const legacyLineName = model.legacyLineName ?? (choices.length === 1 && model.scriptId === "cger-video" ? choices[0].name : undefined);
+         return { ...model, ...(legacyLineName && { legacyLineName }), unavailable: true };
+     });
+-    return [...incoming, ...hidden];
++    return [...groupVideoLines(incoming, m => m.catalog), ...hidden];
+ }
+ 
+ export function sameVideoTerms(before: CatalogLabel, after: CatalogLabel) {
+diff --git a/packages/workbench/tests/cger-video-lines.test.ts b/packages/workbench/tests/cger-video-lines.test.ts
+index b23e3d0d8c115dc37ddf9c6db44cf768b968b6ec..1a4dbb885ce9b3355c5a8566fd833f813448b1f0 100644
+--- a/packages/workbench/tests/cger-video-lines.test.ts
++++ b/packages/workbench/tests/cger-video-lines.test.ts
+@@ -1,6 +1,6 @@
+ import assert from "node:assert/strict";
+ import test from "node:test";
+-import { displayModelName, mergeCatalog, readCatalog, sameVideoTerms } from "../src/lib/cger-catalog";
++import { displayModelName, groupVideoLines, mergeCatalog, readCatalog, sameVideoTerms } from "../src/lib/cger-catalog";
+ import { validateLineMedia } from "../src/lib/canvas/video-line";
+ import type { ModelGroup } from "@infinite-canvas/shared/channels";
+ 
+@@ -77,3 +77,20 @@ test("严格字节上限和本地上传建议分别处理", () => {
+     assert.equal(hint.errors.length, 0);
+     assert.equal(hint.warnings.length, 1);
+ });
++
++
++test("同模型按当前编号连续展示，缩减可用范围不改变固定线路绑定", () => {
++    const expensive = { ...line(1, 12000), code: "count@H" };
++    const cheap = { ...line(2, 10000), code: "count@A" };
++    const third = { ...line(3, 10000), code: "count@C" };
++    const prior = mergeCatalog(group, [product([third, cheap, expensive])], true);
++    assert.deepEqual(prior.map(x => x.catalog?.line?.code), ["count@H", "count@A", "count@C"]);
++    const changed = mergeCatalog({ ...group, models: prior }, [product([{ ...third, number: 1 }])], true);
++    assert.equal(displayModelName(changed[0]), "example · 线路 1 · 按条");
++    assert.equal(changed[0].name, prior[2].name);
++    assert.equal(changed.filter(x => !x.unavailable).length, 1);
++    const keys = [{ key: "A", item: prior[2] }, { key: "B", item: changed[0] },
++        { key: "A", item: prior[1] }, { key: "A", item: prior[0] }];
++    const ordered = groupVideoLines(keys, x => x.item.catalog, x => x.key);
++    assert.deepEqual(ordered.map(x => [x.key, x.item.catalog!.line!.number]), [["A",1],["A",2],["A",3],["B",1]]);
++});
+diff --git a/verification/families.mjs b/verification/families.mjs
+index 3e88b224aa8329391ad9858c540b153d8cafe4ea..e9edf2ed3c278343d9345eb76a82a31f16f09ba5 100644
+--- a/verification/families.mjs
++++ b/verification/families.mjs
+@@ -79,10 +79,13 @@ try {
+   await btn('清空搜索',pop).click()
+   await input.fill('seedance2.5 按条')
+   assert.deepEqual(await fees(),['¥2/条','¥4/条'])
++  const firstGroup = await rows.first().getAttribute('title')
++  assert(firstGroup.includes('分组 2'))
+   await input.press('ArrowDown')
+   await input.press('ArrowUp')
+   await input.press('Enter')
+   await pop.waitFor({state:'hidden'})
++  assert.equal(await model.getAttribute('title'), firstGroup)
+   assert((await model.getAttribute('title')).includes('分组 2'))
+   assert((await model.innerText()).includes('b-seedance2.5-flash'))
+   assert((await model.innerText()).includes('线路 1 · 按条'))
