@@ -1,0 +1,55 @@
+name: Stage verified CGER Canvas 1.5.5 installers
+on:
+  push:
+    branches: [verify/native-portability]
+    paths: [.github/workflows/stage-lines-155b.yml]
+permissions: {}
+jobs:
+  stage:
+    if: github.repository == 'cgerjimmy-design/cger-canvas' && github.ref == 'refs/heads/verify/native-portability'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify both original artifacts and upload only to the v1.5.5 draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: cgerjimmy-design/cger-canvas
+        run: |
+          set -eu
+          api="repos/$REPO"
+          test "$(gh api "$api/actions/runs/53116250242" --jq '.conclusion + " " + .head_sha + " " + .path')" = "success fa67193a3591b930d6b225412356a01ffbec4d1a .github/workflows/verify-lines-155b.yml"
+          test "$(gh api "$api/releases/506289755" --jq '[.tag_name, .draft, (.assets | length)]|@tsv')" = "$(printf 'v1.5.5\ttrue\t0')"
+          mkdir assets
+          python3 - <<'PY'
+          import subprocess,hashlib,zipfile,json,pathlib
+          repo="repos/cgerjimmy-design/cger-canvas"
+          files={"windows-latest":{"CGER-Canvas-Windows-Setup.exe","tree-Windows.txt"},
+                 "macos-latest":{"CGER-Canvas-macOS-universal.dmg","CGER-Canvas.html","tree-macOS.txt"} |
+                   {"CGER-"+cli+ext for cli in ("codex","claude","deepseek","minimax","doubao","antigravity") for ext in (".cmd",".command")}}
+          result=json.loads(subprocess.check_output(["gh","api",repo+"/actions/runs/53116250242/artifacts"]))
+          assert len(result["artifacts"])==2
+          for os,names in files.items():
+              a,=[x for x in result["artifacts"] if x["name"]=="desktop-"+os]
+              path=pathlib.Path(os+".zip")
+              with path.open("xb") as out:subprocess.run(["gh","api",repo+"/actions/artifacts/"+str(a["id"])+"/zip"],stdout=out,check=True)
+              assert path.stat().st_size==a["size_in_bytes"] and "sha256:"+hashlib.sha256(path.read_bytes()).hexdigest()==a["digest"]
+              with zipfile.ZipFile(path) as z:
+                  assert set(z.namelist())==names and len(z.namelist())==len(names)
+                  for name in names:
+                      assert 0<z.getinfo(name).file_size<315000000
+                      data=z.read(name)
+                      if name.startswith("tree-"):
+                          assert data.decode().strip()=="2bbae939585d4a889181ffddd3dcabd025f24127"
+                      else:
+                          with (pathlib.Path("assets")/name).open("xb") as f:f.write(data)
+          PY
+          cd assets
+          test "$(find . -type f | wc -l)" = 15
+          LC_ALL=C sha256sum CGER-* | LC_ALL=C sort -k 2 > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          test "$(gh api "$api/releases/506289755" --jq '.draft')" = true
+          gh release upload v1.5.5 -R "$REPO" CGER-* SHA256SUMS.txt
+          test "$(gh api "$api/releases/506289755" --jq '[.draft, (.assets|length)]|@tsv')" = "$(printf 'true\t16')"
