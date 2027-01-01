@@ -18,10 +18,10 @@ const invalid = () => new PluginError("CGER_RESERVATION_INVALID");
 export function planSpec(plan: Plan): BudgetSpec {
     const [images, videos, audios] = plan.options.fidelity?.counts ?? [0, 0, 0];
     return {
-        model: plan.name, seconds: Number(plan.options.seconds), resolution: plan.options.resolution,
+        model: plan.name, ...(plan.line && { billing: plan.line.code }), seconds: Number(plan.options.seconds), resolution: plan.options.resolution,
         ratio: plan.options.ratio, images: plan.frames ? 0 : images, videos, audios,
         ...(plan.frames ? { start_image: true, end_image: images > 1 } : {}),
-        ...(plan.audioSwitch ? { audio: plan.options.generateAudio } : {}),
+        ...(plan.audioSwitch ? { [plan.options.fidelity?.audioField ?? "audio"]: plan.options.generateAudio } : {}),
     };
 }
 
@@ -84,7 +84,7 @@ export function spendReserved(ticket: Ticket, submission: string | undefined, si
         const data = payload as Record<string, unknown>;
         const count = (k: string) => data[k] === undefined ? 0 : Array.isArray(data[k]) ? data[k].length : -1;
         const s = hold.spec;
-        if (data.model !== s.model || data.seconds !== s.seconds || data.resolution !== s.resolution || data.ratio !== s.ratio ||
+        if (data.model !== s.model || data.billing !== s.billing || data.seconds !== s.seconds || data.resolution !== s.resolution || data.ratio !== s.ratio ||
             data.audio !== s.audio || data.generate_audio !== s.generate_audio ||
             !!data.start_image !== !!s.start_image || !!data.end_image !== !!s.end_image ||
             count("images") !== s.images || count("videos") !== s.videos || count("audios") !== s.audios) throw invalid();

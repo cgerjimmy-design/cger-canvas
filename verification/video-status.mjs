@@ -1,7 +1,8 @@
 import {page,browser} from './base.mjs'
 import assert from 'node:assert/strict'
+import {catalogItem} from './video-catalog.mjs'
 const headers={'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'GET,POST'}
-const model={id:'bd-seedance2.5',kind:'video',pricing:{currency:'CNY',call_disabled:false,groups:[{specifications:[{id:'720p',prices:[{meter:'videos',amount:'5'}]}]}]}}
+const model=catalogItem('bd-seedance2.5','videos',5,'video',true)
 const id='job_'+'a'.repeat(32)
 let receipts=0,submission=''
 let available="4.99"
@@ -13,10 +14,22 @@ try {
   const r=route.request(),path=new URL(r.url()).pathname
   const reply=(json,status=200)=>route.fulfill({headers,json,status})
   if(r.method()==='OPTIONS')return route.fulfill({status:204,headers})
-  if(path==='/v1/models')return reply({object:'list',data:[model]})
+  if(path==='/v1/models'){
+   assert.equal(new URL(r.url()).searchParams.get('view'),'lines')
+   return reply({object:'list',data:[model]})
+  }
+  if(r.method()==='POST'&&path==='/v1/video-budgets'){
+   const {action,spec}=r.postDataJSON()
+   assert.equal(action,'preview')
+   assert.equal(spec.model,model.id)
+   assert.equal(spec.billing,'count@A')
+   return reply({currency:'CNY',units:model.pricing.lines[0].pricing.duration_units[spec.resolution][spec.seconds],spec})
+  }
   if(path==='/v1/models/'+model.id)return reply(model)
   if(path==='/v1/balance')return reply({currency:'CNY',available_balance:available})
   if(r.method()==='POST'&&path==='/v1/videos'){
+   assert.equal(r.postDataJSON().model,model.id)
+   assert.equal(r.postDataJSON().billing,'count@A')
    assert(check(r))
    assert(r.headers()['idempotency-key'])
    posts++

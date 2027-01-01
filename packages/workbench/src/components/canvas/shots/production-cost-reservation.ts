@@ -4,6 +4,7 @@ import { listBatches, sameSpec } from "./production-cost-server";
 
 export type BudgetSpec = {
     model: string;
+    billing?: string;
     seconds: number;
     resolution: string;
     ratio?: string;

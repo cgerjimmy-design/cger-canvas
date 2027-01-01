@@ -47,7 +47,7 @@ export async function validateLargeSnapshot(id: string, snapshot: CanvasDocument
                 ? (chunk as CanvasDocument["nodes"]).every(isSimpleSnapshotNode)
                 : (chunk as CanvasDocument["connections"]).every(isSimpleSnapshotConnection);
             if (!simple && !schema.safeParse(chunk).success) throw new StorageError("STORAGE_INVALID");
-            if (performance.now() - start >= 3 && !document.hidden) {
+            if (performance.now() - start >= 3 && typeof document !== "undefined" && !document.hidden) {
                 await yieldStorageTask();
                 start = performance.now();
             }

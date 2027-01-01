@@ -1,3 +1,4 @@
+import { displayModelName } from "@workbench/lib/cger-catalog";
 import { rememberText } from "./originals";
 import { addMusicNode } from "./music-node";
 import { Music2 } from "lucide-react";
@@ -215,7 +216,7 @@ export function Work({ session, center, close, importFiles }: Props) {
                 const issue = getModelConfigIssue(config, value);
                 if (issue) throw Error(issue.message);
                 if (kind !== "text") {
-                    close(create(session, center(), prompt, "CGER · " + picked.name, kind, value));
+                    close(create(session, center(), prompt, "CGER · " + displayModelName(picked), kind, value));
                     return;
                 }
                 if (

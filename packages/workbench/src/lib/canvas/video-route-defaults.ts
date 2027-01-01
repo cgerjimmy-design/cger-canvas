@@ -37,8 +37,7 @@ export const videoRoutes: Record<string, VideoLimits> = {
 };
 
 export function videoDurations(name: string, catalog?: number[]) {
-    if (!happyWan45.includes(name)) return catalog;
+    if (catalog?.length || !happyWan45.includes(name)) return catalog;
     const { low, high } = videoRoutes[name];
-    return catalog?.length ? catalog.filter(s => s >= low && s <= high)
-        : Array.from({ length: high - low + 1 }, (_, i) => low + i);
+    return Array.from({ length: high - low + 1 }, (_, i) => low + i);
 }

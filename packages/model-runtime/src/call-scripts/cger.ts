@@ -145,21 +145,24 @@ const fixed = {
 };
 const data = {
     model, prompt, seconds: Number(options.seconds), ratio: options.ratio,
-    resolution: fixed[model] || options.resolution,
+    resolution: check?.billing ? options.resolution : fixed[model] || options.resolution,
 };
-const extended = model === "muse-video-60s" ? data.seconds === 60 : model === "pixverse-v7" ? data.seconds <= 60 :
+if (check?.billing) data.billing = check.billing;
+const extended = check?.billing ? data.seconds <= 60 : model === "muse-video-60s" ? data.seconds === 60 : model === "pixverse-v7" ? data.seconds <= 60 :
     data.seconds <= 45 && ${JSON.stringify([...happyWan45, ...extendedVideo])}.includes(model);
 if (data.seconds > 30 && (!Number.isInteger(data.seconds) || !extended)) {
     throw new Error("VIDEO_DURATION_OUT_OF_RANGE");
 }
-if (model === "bd-seedance2.5" && data.seconds < 5 && (videos.length || audios.length || images.length > 9)) {
+if (!check?.billing && model === "bd-seedance2.5" && data.seconds < 5 && (videos.length || audios.length || images.length > 9)) {
     throw new Error("CGER_BD_SECONDS");
 }
 const happywan = model === "happywan-01" || model === "nv-happywan";
-if (happywan) data.audio = options.generateAudio;
-const asFrames = happywan && options.mode === "frames" && !videos.length && !audios.length;
+const audioField = check?.billing ? check.audioField : happywan ? "audio" : undefined;
+if (audioField && !["audio", "generate_audio"].includes(audioField)) throw new Error("MODEL_TASK_CONFLICT");
+if (audioField) data[audioField] = options.generateAudio;
+const asFrames = (check?.billing ? check.allowFrames === true : happywan) && options.mode === "frames" && !videos.length && !audios.length;
 if (check && check.paramsSha !== utils.sha256(JSON.stringify([data.seconds, data.ratio, data.resolution.toLowerCase(),
-    data.audio ?? null, asFrames && images.length > 0]))) throw new Error("视频参数与预览不符，已停止提交");
+    data[audioField] ?? null, asFrames && images.length > 0]))) throw new Error("视频参数与预览不符，已停止提交");
 const slots = [];
 async function uploadSlot(source) {
     const link = await reference(source);

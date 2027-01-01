@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict'
 import { page, browser } from './base.mjs'
 
-const item = (id, meter, amount, kind = 'video') => ({
-  id, kind, pricing: { currency: 'CNY', call_disabled: false, groups: [{
-    specifications: [{ id: '720p', prices: [{meter,amount:String(amount)}] }]
-  }] }
-})
+import { catalogItem as item } from './video-catalog.mjs'
+
 const first = [
   item('a-seedance2.5-fast','seconds',0.12), item('b-seedance-2-0','videos',3),
   item('b-seedance2.5-flash','videos',4), item('one-happywan','seconds',0.5),
@@ -23,6 +20,7 @@ await page.route('https://**/*',route => {
   const req = route.request(), path = new URL(req.url()).pathname
   const rows = req.headers().authorization === 'Bearer demo-series-B' ? second : first
   if (req.method() === 'OPTIONS') return route.fulfill({status:204,headers})
+  if (path === '/v1/models') assert.equal(new URL(req.url()).searchParams.get('view'), 'lines')
   const json = path === '/v1/balance' ? {currency:'CNY',available_balance:'10'} :
     path === '/v1/models' ? {object:'list', data:rows} : rows.find(m => path === '/v1/models/'+m.id)
   if (req.method() === 'GET' && json) return route.fulfill({status:200,headers,json})
@@ -35,7 +33,10 @@ const esc = async () => {await page.keyboard.press('Escape'); await wait(320)}
 const pop = page.locator('[data-slot="popover-content"]:has([aria-label="模型列表"])')
 const rows = pop.getByRole('option')
 const tag = async (name, root=pop) => btn(name,root.getByRole('group',{name:'模型系列'})).click()
-const fees = async () => (await rows.allInnerTexts()).map(t=>t.match(/¥[\d.]+\/[条秒]/)?.[0])
+const fees = async () => (await rows.allInnerTexts()).map(t => {
+  const price = t.match(/¥([\d.]+)\/([条秒])/)
+  return price && '¥' + Number(price[1]) + '/' + price[2]
+})
 const key = async (suffix,n) => {
   const input = page.locator('input[type=password]').first()
   await input.fill('demo-series-'+suffix)
@@ -81,6 +82,7 @@ try {
   await pop.waitFor({state:'hidden'})
   assert((await model.getAttribute('title')).includes('分组 2'))
   assert((await model.innerText()).includes('b-seedance2.5-flash'))
+  assert((await model.innerText()).includes('线路 1 · 按条'))
   console.log('PASS family tabs, cross-Key unit + price order, keyboard, search and exact binding')
   await esc()
   await btn('模型工作台').click()

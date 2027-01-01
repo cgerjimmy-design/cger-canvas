@@ -1,4 +1,5 @@
 import type { VideoContext, VideoPolicy } from "./canvas-node-generation";
+import { lineLabel } from "@workbench/lib/cger-catalog";
 import type { videoRequestPlan } from "@workbench/services/api/video";
 import { CanvasDialog } from "./canvas-dialog";
 import { useSyncExternalStore } from "react";
@@ -29,7 +30,7 @@ export function VideoReview({ hasSaved, submission, video, plan, open, show, cha
     return <>
         <button type="button" className="mt-1 flex w-full flex-wrap items-center justify-between gap-1 rounded-lg bg-current/5 px-2 py-1.5 text-xs hover:bg-current/10"
             onClick={() => show(true)}>
-            <span>{policies[video.policy]} · {length} · {n} 份素材</span>
+            <span>{policies[video.policy]} · {length}{plan.byteLimit ? " · " + plan.bytes + "/" + plan.byteLimit + " 字节" : ""} · {n} 份素材</span>
             <strong className={errors.length ? "text-orange-500" : ""}>{errors.length ? errors.length + " 项待修正" : "提交预览"} ›</strong>
         </button>
         <CanvasDialog title="视频提交预览" open={open} width={660} onClose={() => show(false)}>
@@ -59,8 +60,11 @@ export function VideoReview({ hasSaved, submission, video, plan, open, show, cha
                         <span className="break-all">{row.title} <small className="opacity-75">{row.detail}</small></span><span className="ml-auto break-all opacity-60">{row.nodeId}</span>
                     </div>)}
                 </div>
-                <div><strong>{plan.name}</strong> · {o.seconds} 秒 · {o.resolution} · {o.ratio}
+                <div><strong>{plan.name}{plan.line && " · " + lineLabel(plan.line)}</strong> · {o.seconds} 秒 · {o.resolution} · {o.ratio}
                     <div className="text-xs opacity-80">时长 {durationRange || (plan.low ? plan.low + "–" + plan.high : "未知")} 秒　清晰度 {plan.resolutions?.join(" / ") || "未知"}　画幅 {plan.ratios?.join(" / ") || "未知"}</div>
+                    {plan.line?.hint && <div>{plan.line.hint}</div>}
+                    {plan.line?.limits?.rows.map(row => <div className="text-xs" key={row.field}>{[row.label, row.size, row.detail, row.formats?.join(" / ")].filter(Boolean).join(" · ")}</div>)}
+                    {plan.line?.limits?.note && <div className="text-xs">{plan.line.limits.note}</div>}
                     {plan.cger && <div>声音开关 {plan.audioSwitch ? o.generateAudio ? "开启" : "关闭" : "未传递"} · 水印开关未传递 · {plan.frames ? "首尾帧" : n ? "普通参考" : "纯文本"}</div>}
                 </div>
                 {receipt && <div className="rounded-md border p-2 text-xs">上次提交 · {receipt}</div>}

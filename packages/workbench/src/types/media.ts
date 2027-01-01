@@ -11,6 +11,7 @@ export type ReferenceVideo = {
 };
 
 export type ReferenceAudio = {
+    bytes?: number;
     id: string;
     name: string;
     type: string;

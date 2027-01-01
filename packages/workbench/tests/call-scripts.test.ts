@@ -957,6 +957,8 @@ fixtures.push(
         })),
         { name: "按目录协商正文及素材完整性核验", input: { ...mixed, options: { fidelity } },
             steps: [cgerPost("videos", { ...videoDataCger, canvas_check: proof }, { id: "job_aa" })], result: { id: "job_aa" } },
+        { name: "线路独立计费，保持公开模型和正文校验值", input: { ...mixed, options: { fidelity: { ...fidelity, billing: "second@B" } } },
+            steps: [cgerPost("videos", { ...videoDataCger, billing: "second@B", canvas_check: proof }, { id: "job_aa", model: videoDataCger.model })], result: { id: "job_aa" } },
         { name: "旧中转不附加核验字段", input: { ...mixed, options: { fidelity: { ...fidelity, remote: false } } },
             steps: [cgerPost("videos", videoDataCger, { id: "job_aa" })], result: { id: "job_aa" } },
         { name: "素材丢失不发单", input: { ...mixed, images: [], options: { fidelity } }, steps: [], error: /素材数量/ },

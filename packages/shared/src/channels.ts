@@ -16,13 +16,30 @@ export type VideoPrices = {
     preview?: boolean;
 };
 
+export type VideoLine = {
+    model: string;
+    code: string;
+    unit: "count" | "second";
+    number: number;
+    defaultResolution?: string;
+    hint?: string;
+    limits?: { rows: { field: string; label: string; size?: string; detail?: string; formats?: string[]; upload_mib?: number; upload_mb?: number; exclusive?: boolean; min_width?: number; min_height?: number; max_bytes?: number | null; min_seconds?: number | null; max_seconds?: number | null; total_seconds?: number | null }[]; note?: string };
+    constraints: {
+        frames?: string[]; audio_requires?: string[]; adaptive_requires_image?: boolean;
+        mixed_min_seconds?: number | null; mixed_images_over?: number | null;
+        combined_av_seconds?: number | null; output_audio_field?: string | null;
+    };
+    stats?: { sample_count: number; timed_count: number; success_rate?: number | null; avg_latency_ms?: number | null };
+};
+
 export type ChannelModel = {
     /** CGER directory metadata, with no credentials or request URLs. */
-    catalog?: { videoPrices?: VideoPrices; bucket: number; price: number; fee: string; prices?: Record<string, number>;
+    catalog?: { line?: VideoLine; videoPrices?: VideoPrices; bucket: number; price: number; fee: string; prices?: Record<string, number>;
         referenceVideo?: Record<string, { multiplier: number; step: number }>; summary: string; warning?: string;
         maxPromptChars?: number; maxPromptBytes?: number; mediaCap?: number; fidelity?: boolean; needsImage?: boolean;
         media?: Record<string, number>; seconds?: number[]; defaultSeconds?: number; resolutions?: string[]; ratios?: string[] };
     unavailable?: boolean;
+    legacyLineName?: string;
     name: string;
     capability: ModelCapability;
     /**

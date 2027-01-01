@@ -24,10 +24,10 @@ type Props = {
 
 const format = (time: number) => new Date(time).toLocaleTimeString();
 const label = (spec: BudgetSpec) => [
-    spec.model, spec.seconds + " 秒", spec.resolution, spec.ratio,
+    spec.model, spec.billing?.startsWith("count@") ? "按条" : spec.billing ? "按秒" : "", spec.seconds + " 秒", spec.resolution, spec.ratio,
     spec.start_image ? spec.end_image ? "首尾帧" : "首帧" : "图 " + (spec.images ?? 0),
     "视频 " + (spec.videos ?? 0), "音频 " + (spec.audios ?? 0),
-    spec.audio === undefined ? "" : spec.audio ? "生成声音" : "静音",
+    (spec.audio ?? spec.generate_audio) === undefined ? "" : (spec.audio ?? spec.generate_audio) ? "生成声音" : "静音",
 ].filter(Boolean).join(" · ");
 
 export function ServerBudget(props: Props) {

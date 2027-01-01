@@ -5,7 +5,7 @@ import type { BudgetSpec } from "./production-cost-reservation";
 const units = z.number().int().safe().nonnegative();
 const id = z.string().min(1).max(256);
 const spec = z.object({
-    model: id, seconds: units.positive(), resolution: id, ratio: id.optional(),
+    model: id, billing: id.optional(), seconds: units.positive(), resolution: id, ratio: id.optional(),
     images: units.optional(), videos: units.optional(), audios: units.optional(),
     start_image: z.boolean().optional(), end_image: z.boolean().optional(),
     audio: z.boolean().optional(), generate_audio: z.boolean().optional(),

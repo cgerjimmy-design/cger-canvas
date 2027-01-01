@@ -11,7 +11,7 @@ import type { VideoGenerationResult, VideoGenerationTask } from "@workbench/serv
 import { storage } from "@workbench/services/storage/runtime";
 import { hasUnverifiedVideoTask, submittingRecords, updateGenerationRecord } from "@workbench/services/generation-records";
 import { registerMediaAsset } from "@workbench/stores/use-asset-store";
-import { boolConfig, channelWrites, getModelConfigIssue, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
+import { boolConfig, channelWrites, findGroupModel, getModelConfigIssue, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
 import { clampVideoSeconds } from "@workbench/lib/media-size";
 import { normalizeVideoResolutionValue, normalizeVideoSizeValue } from "@workbench/components/video-settings-panel";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
@@ -42,11 +42,12 @@ function applyImageOutcome(log: ImageLog, slotId: string, outcome: ImageOutcome,
 }
 
 function buildVideoConfig(config: AiConfig, model: string): AiConfig {
+    const line = findGroupModel(config, model)?.model?.catalog?.line;
     return {
         ...config, model, videoModel: model,
-        size: normalizeVideoSizeValue(config.size),
-        videoSeconds: (Number(config.videoSeconds) > 30 || [2, 3].includes(Number(config.videoSeconds))) ? config.videoSeconds : normalizeVideoSeconds(config.videoSeconds),
-        vquality: /^[24]k$/i.test(config.vquality) ? config.vquality : normalizeResolution(config.vquality),
+        size: line ? config.size : normalizeVideoSizeValue(config.size),
+        videoSeconds: line ? config.videoSeconds : (Number(config.videoSeconds) > 30 || [2, 3].includes(Number(config.videoSeconds))) ? config.videoSeconds : normalizeVideoSeconds(config.videoSeconds),
+        vquality: line ? config.vquality : /^[24]k$/i.test(config.vquality) ? config.vquality : normalizeResolution(config.vquality),
         videoGenerateAudio: String(boolConfig(config.videoGenerateAudio, true)),
         videoWatermark: String(boolConfig(config.videoWatermark, false)),
         videoMode: config.videoMode === "reference" ? "reference" : "frames",

@@ -25,7 +25,7 @@ export function useReferenceImages(limit?: number, options?: { registerAssets?: 
             const storageKey = await saveImageBlob(input);
             if (options?.registerAssets) await registerMediaAsset({ kind: "image", storageKey, width, height, bytes: input.size, mimeType: input.type || "image/png", title: input.name, source: "参考图" })
                 .catch((error) => console.error("[assets] register reference image", error));
-            return { id: nanoid(), name: input.name, type: input.type, storageKey };
+            return { id: nanoid(), name: input.name, type: input.type, bytes: input.size, storageKey };
         }));
         signal.throwIfAborted();
         return items;

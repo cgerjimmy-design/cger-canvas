@@ -46,16 +46,16 @@ export function VideoSettingsPanel({ price: supplied, config, onConfigChange, th
     const resolution = selected?.replace(/p$/i,"") ?? parseVideoResolution(config.vquality);
     const price: DisplayPrice = supplied ?? generationPrice({ ...config, model: config.model || config.videoModel });
     const unit = price.rate || (!catalog?.videoPrices && catalog?.fee);
-    const selectedRatio = inferVideoRatio(config.videoSize || "auto");
+    const selectedRatio = catalog?.ratios?.includes(config.videoSize) ? config.videoSize : inferVideoRatio(config.videoSize || "auto");
     const dimensions = readVideoDimensions(config.videoSize || "auto", resolution, selectedRatio);
     const options = normalizeGenerationOptions(config.generationOptions);
     const resolutionList = choices?.length ? choices.map(r => ({ label: r, value: r.replace(/p$/i,"") })) : visibleOptions(options.videoResolution.filter((option) => option.enabled), resolution);
-    const ratioEntries = options.videoRatio.map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
-    const ratioList = visibleOptions(ratioEntries.filter((option) => option.enabled), selectedRatio)
+    const ratioEntries = catalog?.line ? catalog.ratios!.map(value => ({ value, label: value, enabled: true })) : options.videoRatio;
+    const ratioList = (catalog?.line ? ratioEntries : visibleOptions(ratioEntries.filter((option) => option.enabled), selectedRatio))
         .map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
     const applySize = (nextResolution: string, ratio: string) => {
         onConfigChange("vquality", nextResolution);
-        onConfigChange("videoSize", computeVideoSize(nextResolution, ratio));
+        onConfigChange("videoSize", catalog?.line ? ratio : computeVideoSize(nextResolution, ratio));
     };
     const selectResolution = (nextResolution: string) => {
         if (selectedRatio === "auto") onConfigChange("vquality", nextResolution);
@@ -84,7 +84,7 @@ export function VideoSettingsPanel({ price: supplied, config, onConfigChange, th
             </SettingGroup>}
             <SettingGroup title="比例" color={theme.node.muted}>
                 <div className="grid grid-cols-4 gap-2.5">
-                    {ratioList.filter(item => !catalog?.ratios?.length || item.value === "auto" || catalog.ratios.includes(item.value)).map((item) => (
+                    {ratioList.filter(item => !catalog?.ratios?.length || (!catalog.line && item.value === "auto") || catalog.ratios.includes(item.value)).map((item) => (
                         <button
                             key={item.value}
                             type="button"
@@ -94,7 +94,7 @@ export function VideoSettingsPanel({ price: supplied, config, onConfigChange, th
                             onClick={() => applySize(resolution, item.value)}
                         >
                             <SizePreview width={item.width} height={item.height} color={theme.node.text} />
-                            <span>{item.value === "auto" ? "自动" : item.value}</span>
+                            <span>{item.value === "auto" ? "自动" : item.value === "adaptive" ? "自适应" : item.value}</span>
                         </button>
                     ))}
                 </div>
@@ -115,7 +115,15 @@ export function VideoSettingsPanel({ price: supplied, config, onConfigChange, th
                     {catalog.warning && <div className="text-amber-700 dark:text-amber-400">{catalog.warning}</div>}
                 </div>}
             </SettingGroup>
-            <SettingGroup title="模式" color={theme.node.muted}>
+            {catalog?.line && <div className="text-xs leading-5">
+                <div>{catalog.summary}</div>
+                {catalog.line.hint && <div>{catalog.line.hint}</div>}
+            </div>}
+            {catalog?.line?.constraints.output_audio_field && <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={config.videoGenerateAudio !== "false"} onChange={event => onConfigChange("videoGenerateAudio", String(event.target.checked))} />
+                生成声音
+            </label>}
+            {(!catalog?.line || catalog.line.constraints.frames?.includes("start_image")) && <SettingGroup title="模式" color={theme.node.muted}>
                 <div className="grid grid-cols-2 gap-2.5">
                     {videoModeOptions.map((item) => (
                         <OptionPill key={item.value} selected={videoMode === item.value} theme={theme} onClick={() => onConfigChange("videoMode", item.value)}>
@@ -123,7 +131,7 @@ export function VideoSettingsPanel({ price: supplied, config, onConfigChange, th
                         </OptionPill>
                     ))}
                 </div>
-            </SettingGroup>
+            </SettingGroup>}
         </div>
     );
 }

@@ -114,6 +114,10 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
                     onChange={onPromptChange}
                     onSubmit={onGenerate}
                 />
+                {plan?.cger && <div className="mt-1 text-xs tabular-nums" role="status">
+                    {plan.chars}/{plan.limit ?? "?"} 字{plan.byteLimit && " · " + plan.bytes + "/" + plan.byteLimit + " 字节"}
+                    {plan.errors.length > 0 && <span className="ml-2 text-orange-600">{plan.errors.join(" ")}</span>}
+                </div>}
                 <div className="mt-1.5 flex items-center gap-1.5 sm:flex-wrap sm:gap-2">
                     <Select value={type} onValueChange={(value) => onTypeChange(value as CreateMode)}>
                         <SelectTrigger size="sm" aria-label="创作类型" className="shrink-0 rounded-full sm:hidden"><SelectValue /></SelectTrigger>
@@ -165,7 +169,7 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
                         <ComposerTool label="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPrompts} />
                         <ComposerTool label="我的资产" icon={<FolderPlus className="size-4" />} onClick={onOpenAssets} />
                     </TooltipProvider>
-                    <Button type="button" size="icon" className="ml-auto shrink-0 rounded-full" disabled={running ? !onStop : disabled} aria-busy={running} onClick={running && onStop ? onStop : onGenerate}>
+                    <Button type="button" size="icon" className="ml-auto shrink-0 rounded-full" disabled={running ? !onStop : disabled || !!plan?.errors.length} aria-busy={running} onClick={running && onStop ? onStop : onGenerate}>
                         {running && onStop ? <Square className="size-4 fill-current" /> : running ? <LoaderCircle className="animate-spin" /> : <Send />}
                         <span className="sr-only">{running && onStop ? "停止" : "生成"}</span>
                     </Button>

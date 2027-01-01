@@ -3,7 +3,7 @@ import { videoContext } from "../canvas-node-generation";
 import { videoRequestPlan } from "@workbench/services/api/video";
 import { buildGenerationConfig } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { previewUnits } from "@workbench/lib/canvas/video-preview";
-import { mergeCatalog } from "@workbench/lib/cger-catalog";
+import { mergeCatalog, expandCatalog, sameVideoTerms } from "@workbench/lib/cger-catalog";
 import { cgerBase, isCgerUrl } from "@workbench/lib/model-utils";
 import { findGroupModel, getModelConfigIssue, type AiConfig } from "@workbench/stores/use-config-store";
 import type { CanvasSessionSnapshot } from "@workbench/lib/canvas/canvas-session";
@@ -80,15 +80,18 @@ function inspect(snapshot: CanvasSessionSnapshot, target: Target, catalog: unkno
     const unknown = (error: string) => ({ run, error, price: null, spec: undefined as BudgetSpec | undefined, details: "", warnings: "" });
     if (target.error || !node || !found) return unknown(target.error || "节点不可用");
     if (!(catalog instanceof Array)) return unknown("目录未核");
-    const matches = catalog.filter(row => row?.id === run.model);
+    const matches = catalog.filter(row => row?.id === (found.model?.catalog?.line?.model ?? run.model));
     if (matches.length > 1) return unknown("目录条目重复");
     const item = matches[0];
     if (!item) return unknown("目录中无此模型或未获授权");
     if (item.pricing?.call_disabled === true) return unknown("模型已停用");
     try {
-        const models = mergeCatalog(found.group, [item]);
+        const models = mergeCatalog(found.group, [item], true);
         const model = models.find(m => m.name === run.model);
         const limits = model?.catalog;
+        const selected = expandCatalog([item], true).find(row => row.id === run.model);
+        if (!selected || !limits || !found.model?.catalog || !sameVideoTerms(found.model.catalog, limits))
+            return unknown("线路或报价有变化，请刷新目录");
         if (item.kind !== "video" || !limits?.seconds?.length || !limits.ratios?.length ||
             !limits.resolutions?.length || !limits.media || !limits.maxPromptChars || limits.mediaCap == null)
             return unknown("目录限制不完整");
@@ -102,12 +105,12 @@ function inspect(snapshot: CanvasSessionSnapshot, target: Target, catalog: unkno
         const details = [seconds + " 秒", resolution, ratio, reference, "图 " + video.imageCount, "视频 " + video.videoCount,
             "音频 " + video.audioCount].join(" · ");
         const errors = [...video.errors, ...plan.errors];
-        const price = errors.length ? null : quote(item.pricing, resolution, Number(seconds), !!video.videoCount);
+        const price = errors.length ? null : quote(selected.pricing, resolution, Number(seconds), !!video.videoCount);
         const spec: BudgetSpec = {
-            model: run.model, seconds: Number(seconds), resolution, ratio,
+            model: plan.name, ...(plan.line && { billing: plan.line.code }), seconds: Number(seconds), resolution, ratio,
             images: plan.frames ? 0 : video.imageCount, videos: video.videoCount, audios: video.audioCount,
             ...(plan.frames ? { start_image: true, end_image: video.imageCount > 1 } : {}),
-            ...(plan.audioSwitch ? { audio: plan.options.generateAudio } : {}),
+            ...(plan.audioSwitch ? { [plan.options.fidelity?.audioField ?? "audio"]: plan.options.generateAudio } : {}),
         };
         return { run: resolved, price, spec: errors.length ? undefined : spec, details, error: errors.length ? "参数或素材异常，需检查节点" : price ? "" : "报价条件未知",
             warnings: plan.warnings.join(" ") };
@@ -130,7 +133,7 @@ export async function query(snapshot: CanvasSessionSnapshot, selected: Target[],
         let catalog: unknown, balance: number | null = null, problem = "";
         if (key && list.some(t => !t.error)) {
             try {
-                const data = await get("/models", key, signal);
+                const data = await get("/models?view=lines", key, signal);
                 if (data.object === "list" && !data.error && !data.has_more && data.success !== false) catalog = data.data;
                 if (!Array.isArray(catalog)) problem = "目录不可核";
             } catch (error) {
@@ -150,7 +153,7 @@ export async function query(snapshot: CanvasSessionSnapshot, selected: Target[],
         const verified = new Map<string, number | null>();
         for (const row of rows) {
             const spec = row.spec;
-            if (!spec || !key || !(catalog instanceof Array) || !catalog.find(i => i.id === spec.model)?.pricing?.preview) continue;
+            if (!spec || !key || !(catalog instanceof Array) || !catalog.find(i => i.id === spec.model)?.pricing?.lines?.find((line: { code: string }) => line.code === spec.billing)?.pricing?.preview) continue;
             const signature = JSON.stringify(spec);
             if (!verified.has(signature)) verified.set(signature, await previewUnits(key,spec,signal).catch(() => null));
             signal.throwIfAborted();

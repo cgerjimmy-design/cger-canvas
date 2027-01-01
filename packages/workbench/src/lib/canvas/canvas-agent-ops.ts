@@ -1,6 +1,6 @@
 import { lockedIds } from "@workbench/components/canvas/shots/production-lock";
 import { validExtendedDuration } from "@infinite-canvas/shared/cger-duration";
-import { modelOptionName } from "@workbench/stores/use-config-store";
+import { findGroupModel, modelOptionName, useConfigStore } from "@workbench/stores/use-config-store";
 import { nanoid } from "nanoid";
 import { createGraphDraft, type CanvasDocumentOp } from "@infinite-canvas/shared/canvas/ops/apply";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
@@ -168,7 +168,10 @@ export function prepareCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops: Canvas
         const id = op.type === "add_node" ? op.node.id : op.id;
         const node = draft.node(id);
         const seconds = Number(node?.metadata?.seconds);
-        if (seconds > 30 && (node?.type !== "video" || !validExtendedDuration(modelOptionName(node.metadata?.model || ""), seconds)))
+        const selected = node?.metadata?.model || "";
+        const catalog = findGroupModel(useConfigStore.getState().config, selected)?.model?.catalog;
+        const valid = catalog?.line ? catalog.seconds?.includes(seconds) : validExtendedDuration(modelOptionName(selected), seconds);
+        if (seconds > 30 && (node?.type !== "video" || !valid))
             throw Error("VIDEO_DURATION_OUT_OF_RANGE");
     }
     const generations = ops.flatMap((op) => {

@@ -1,3 +1,4 @@
+import { expandCatalog } from "../cger-catalog";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { findGroupModel, type AiConfig } from "@workbench/stores/use-config-store";
 import { cgerBase, isCgerUrl } from "../model-utils";
@@ -45,10 +46,13 @@ export async function checkGenerationBalance(session: CanvasSession, node: { rea
                 strict = true;
                 const limit = money(budget);
                 const spec = videoQuoteSpec(config,found.model.catalog);
-                const info = await fetch(cgerBase+"/models/"+encodeURIComponent(found.model.name),{
+                const line = found.model.catalog?.line;
+                const path = line ? "/models?view=lines" : "/models/" + encodeURIComponent(found.model.name);
+                const response = quoted !== undefined ? null : await fetch(cgerBase + path,{
                     method:"GET", credentials:"omit", redirect:"error", cache:"no-store",
                     headers:{Authorization:"Bearer "+key},signal:AbortSignal.any([signal,AbortSignal.timeout(10000)]),
                 }).then(res=>res.ok?res.json():null).catch(()=>null);
+                const info = line && response ? expandCatalog(response.data, true).find(m => m.id === found.model?.name && m.line?.code === line.code) : response;
                 signal.throwIfAborted();
                 const now = quoted !== undefined ? { amount: quoted } : info?.id===found.model.name && info.kind==="video" && info.pricing ?
                     calculate(info.pricing,spec.resolution,Number(spec.seconds),video):null;

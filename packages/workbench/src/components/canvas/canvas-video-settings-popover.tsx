@@ -21,6 +21,10 @@ type CanvasVideoSettingsPopoverProps = {
 
 export function CanvasVideoSettingsPopover({ price, config, onConfigChange, buttonClassName, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
     const options = findGroupModel(config, config.model || config.videoModel)?.model?.catalog;
+    const referenceOnly = options?.line && !options.line.constraints.frames?.includes("start_image");
+    const modeLabel = referenceOnly
+        ? (Object.values(options.media ?? {}).some(n => n > 0) ? "普通参考" : "纯文本")
+        : videoModeLabel(config.videoMode);
     const selectedQuality = options?.resolutions?.length === 1 ? options.resolutions[0] : /^(2k|4k)$/i.test(config.vquality) ? config.vquality : videoResolutionLabel(config.vquality);
     const selectedSeconds = options?.seconds?.length ? (options.seconds.includes(Number(config.videoSeconds)) ? config.videoSeconds+" 秒" : "选择时长") : videoSecondsLabel(config.videoSeconds);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -66,7 +70,7 @@ export function CanvasVideoSettingsPopover({ price, config, onConfigChange, butt
                 <Button type="button" size="sm" variant="ghost" aria-expanded={open} className={buttonClassName || "h-8 max-w-[220px] justify-start rounded-full px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} onClick={() => setOpen((current) => !current)}>
                     <Settings2 className="size-3.5" />
                     <span className="truncate">
-                        {selectedQuality} · {videoSizeLabel(config.videoSize)} · {selectedSeconds} · {videoModeLabel(config.videoMode)}
+                        {selectedQuality} · {videoSizeLabel(config.videoSize)} · {selectedSeconds} · {modeLabel}
                     </span>
                 </Button>
             </span>

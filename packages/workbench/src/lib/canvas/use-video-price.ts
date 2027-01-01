@@ -15,7 +15,7 @@ export function useVideoPrice(config: AiConfig, spec?: BudgetSpec): DisplayPrice
     const found = spec && findGroupModel(config, config.model);
     const catalog = found?.model?.catalog;
     const key = found?.model?.scriptId === "cger-video" && !found.model.unavailable && isCgerUrl(found.channel.baseUrl) &&
-        found.model.name === spec?.model && catalog?.videoPrices?.preview ? found.group.apiKey?.trim() : "";
+        (catalog?.line?.model ?? found.model.name) === spec?.model && catalog?.line?.code === spec?.billing && catalog?.videoPrices?.preview ? found.group.apiKey?.trim() : "";
     const signature = spec && JSON.stringify(spec);
     const [result, setResult] = useState<Result>();
     useEffect(() => {

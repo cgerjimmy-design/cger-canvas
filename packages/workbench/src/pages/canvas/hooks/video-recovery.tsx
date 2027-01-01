@@ -6,11 +6,12 @@ import type { CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canva
 import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
 import { missingOrder } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { subscribeRuntimeWake } from "@workbench/lib/local-socket";
+import { lineLabel } from "@workbench/lib/cger-catalog";
 import { cgerBase, isCgerUrl } from "@workbench/lib/model-utils";
 import { storage } from "@workbench/services/storage/runtime";
 import { videoChannelFingerprint } from "@workbench/services/api/video";
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
-import { channelWrites, encodeGroupModel, resolveModelRequestConfig, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
+import { findGroupModel, channelWrites, encodeGroupModel, resolveModelRequestConfig, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { toast } from "sonner";
 
@@ -80,9 +81,10 @@ export function useVideoRecovery(session: CanvasSession, recover: Recover) {
             if (!response) throw new Error("未能读取原单，请检查网络和原 Key。未提交生成。");
             const list = response.data;
             if (!Array.isArray(list)) throw new Error("暂时无法读取生成记录，请稍后再试。");
-            const rows = list.filter((r: Row) => r.model === call.model && /^job_[0-9a-f]{32}$/.test(r.id));
+            const line = findGroupModel(config, selected)?.model?.catalog?.line;
+            const rows = list.filter((r: Row) => r.model === (line?.model ?? call.model) && /^job_[0-9a-f]{32}$/.test(r.id));
             session.signal.throwIfAborted();
-            setChoice({ title: call.model, rows, pick: async row => { await bind(row.id, Number.isFinite(row.created) && row.created > 0 ? row.created * 1000 : undefined); } });
+            setChoice({ title: line ? line.model + " · " + lineLabel(line) : call.model, rows, pick: async row => { await bind(row.id, Number.isFinite(row.created) && row.created > 0 ? row.created * 1000 : undefined); } });
             return true;
         } catch (error) {
             if (!automatic && !session.signal.aborted) toast.error(error instanceof Error ? error.message : "找回失败，未重新生成。");

@@ -7,7 +7,7 @@ import { toast } from "sonner";
 
 import { createSettingsWriter } from "@workbench/utils/settings-writer";
 import { channels } from "@workbench/services/channels/runtime";
-import { isCatalogEndpoint } from "@workbench/lib/cger-catalog";
+import { displayModelName, isCatalogEndpoint } from "@workbench/lib/cger-catalog";
 import { cgerBase, cgerModel, isCgerUrl, defaultCallScriptId } from "@workbench/lib/model-utils";
 import { defaultGenerationOptions, normalizeGenerationOptions, type GenerationOptions } from "@workbench/lib/generation-options";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
@@ -116,13 +116,21 @@ export function findModelGroup(channels: ModelChannel[], groupId: string) {
     }
 }
 
+function selectedModel(group: ModelGroup, name: string) {
+    const target = group.models.find(m => m.name === name);
+    if (target?.unavailable && target.legacyLineName) {
+        return group.models.find(m => m.name === target.legacyLineName) ?? target;
+    }
+    return target;
+}
+
 export function findGroupModel(config: AiConfig, value: string) {
     const decoded = decodeGroupModel(value);
     if (decoded) {
         const target = findModelGroup(config.channels, decoded.groupId);
-        return target && { ...target, model: target.group.models.find((item) => item.name === decoded.model) };
+        return target && { ...target, model: selectedModel(target.group, decoded.model) };
     }
-    const matches = config.channels.flatMap((channel) => channel.groups.flatMap((group) => group.models.filter((model) => model.name === value).map((model) => ({ channel, group, model }))));
+    const matches = config.channels.flatMap((channel) => channel.groups.flatMap((group) => group.models.filter((model) => model.name === value).map((model) => ({ channel, group, model: selectedModel(group, model.name) }))));
     return matches.length === 1 ? matches[0] : undefined;
 }
 
@@ -149,8 +157,8 @@ export function selectableModelsByCapability(config: AiConfig, capability?: Mode
 
 export function getModelConfigIssue(config: AiConfig, value: string, scripts: CallScript[] = listCallScripts(), requestedScriptId?: string) {
     const decoded = decodeGroupModel(value);
-    const name = modelOptionName(value);
     const { channel, group, model } = findGroupModel(config, value) || {};
+    const name = model ? displayModelName(model) : modelOptionName(value);
     const scriptId = requestedScriptId ?? (model && (model.scriptId ?? defaultCallScriptId(model.name, model.capability)));
     const script = scripts.find((item) => item.id === scriptId);
     let reason: string;
@@ -255,7 +263,9 @@ export function modelOptionLabel(config: AiConfig, value: string) {
     const decoded = decodeGroupModel(value);
     if (!decoded) return value;
     const target = findModelGroup(config.channels, decoded.groupId);
-    return target ? `${decoded.model}（${target.channel.name} / ${target.group.name}）` : decoded.model;
+    const model = target && selectedModel(target.group, decoded.model);
+    const name = model ? displayModelName(model) : decoded.model;
+    return target ? `${name}（${target.channel.name} / ${target.group.name}）` : name;
 }
 
 export function modelOptionsFromChannels(channels: ModelChannel[]) {
@@ -428,6 +438,9 @@ function withChannels(config: AiConfig, channels: ModelChannel[]): AiConfig {
 function pickDefaultModel(config: AiConfig, capability: ModelCapability, current: string) {
     const options = selectableModelsByCapability(config, capability);
     const normalized = normalizeModelOptionValue(current, config.channels);
+    const target = capability === "video" && findGroupModel(config, normalized);
+    if (target && target.model?.catalog?.line && !target.model.unavailable)
+        return encodeGroupModel(target.group.id, target.model.name);
     return current ? normalized : options[0] || "";
 }
 

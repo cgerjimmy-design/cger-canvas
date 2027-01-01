@@ -3,8 +3,8 @@ import type { BudgetSpec } from "@workbench/components/canvas/shots/production-c
 
 // A preview returns a price only. Never send a prompt, an asset URL or local media.
 export async function previewUnits(key: string, input: BudgetSpec, signal: AbortSignal) {
-    const { model, seconds, resolution, ratio, images, videos, audios, start_image, end_image, audio, generate_audio } = input;
-    const spec = { model, seconds, resolution, ratio, images, videos, audios, start_image, end_image, audio, generate_audio };
+    const { model, billing, seconds, resolution, ratio, images, videos, audios, start_image, end_image, audio, generate_audio } = input;
+    const spec = { model, ...(billing && { billing }), seconds, resolution, ratio, images, videos, audios, start_image, end_image, audio, generate_audio };
     const response = await fetch(cgerBase + "/video-budgets", {
         method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
         credentials: "omit", redirect: "error", cache: "no-store", body: JSON.stringify({ action: "preview", spec }),

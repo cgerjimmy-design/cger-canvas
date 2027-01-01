@@ -1,3 +1,4 @@
+import { displayModelName } from "@workbench/lib/cger-catalog";
 import type { ChannelModel } from "@infinite-canvas/shared/channels";
 import { modelCapabilityLabels } from "@workbench/constant/labels";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
@@ -126,7 +127,7 @@ export function ModelCallSelectModal({ model, trigger, onSelect, onClose }: { mo
                         <header className="mb-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 pr-8">
                             <div className="flex min-w-48 flex-1 items-center gap-3">
                                 <Dialog.Title className="shrink-0 text-base leading-6 font-semibold">选择调用方式</Dialog.Title>
-                                <span className="min-w-0 truncate text-xs text-(--channel-secondary)" title={model.name}>{model.name}</span>
+                                <span className="min-w-0 truncate text-xs text-(--channel-secondary)" title={displayModelName(model)}>{displayModelName(model)}</span>
                             </div>
                             <div className="flex flex-wrap items-center gap-1 font-normal">
                                 {removedBuiltinIds.length > 0 && <DropdownMenu.Root>

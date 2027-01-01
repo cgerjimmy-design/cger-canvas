@@ -1,3 +1,4 @@
+import { displayModelName } from "@workbench/lib/cger-catalog";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
 import { useConfigStore } from "@workbench/stores/use-config-store";
@@ -207,7 +208,7 @@ function Budget({ session, shots, selectedIds, ledger, episode, save, onLocate }
                     else next.delete(id);
                     setIds(next);
                 }} />{t.label}</label>
-                <span>{t.group} · {t.run.model || "模型待核"} · {row?.details || t.run.seconds + " 秒"}</span>
+                <span>{t.group} · {t.found?.model ? displayModelName(t.found.model) : t.run.model || "模型待核"} · {row?.details || t.run.seconds + " 秒"}</span>
                 <strong>{row ? yuan(row.price?.amount) : "待查询"}</strong>
                 {onLocate && <button onClick={() => onLocate(id)}>定位</button>}
                 <small>{t.error || row?.error || row?.price?.unit} {row?.warnings}

@@ -1,3 +1,4 @@
+import { expandCatalog } from "../cger-catalog";
 import { previewUnits } from "../canvas/video-preview";
 import { paymentFor, planSpec } from "../canvas/generation-reservation";
 import { quote as verifiedVideoQuote } from "@workbench/components/canvas/shots/production-cost-data";
@@ -47,7 +48,9 @@ async function pricing(id: string) {
     const found = findGroupModel(settings(), id);
     if (!found?.model || !found.group.apiKey || !isCgerUrl(found.channel.baseUrl)) return null;
     try {
-        const info = await get("/models/" + encodeURIComponent(found.model.name), found.group.apiKey);
+        const info = found.model.catalog?.line
+            ? expandCatalog((await get("/models?view=lines", found.group.apiKey)).data, true).find(m => m.id === found.model?.name && m.line?.code === found.model?.catalog?.line?.code)
+            : await get("/models/" + encodeURIComponent(found.model.name), found.group.apiKey);
         const p = info.pricing;
         if (info.id !== found.model.name || p?.currency !== "CNY" || p.groups?.length !== 1) return null;
         const specs: Spec[] = p.groups[0].specifications.map((row: Args) => ({
@@ -77,7 +80,8 @@ export async function models(name: string, a: Args) {
         if (!f?.model) throw Error("MODEL_NOT_FOUND");
         return {
             id: a.id,
-            model: f.model.name,
+            model: f.model.catalog?.line?.model ?? f.model.name,
+            ...(f.model.catalog?.line && { billing: f.model.catalog.line.code, limits: f.model.catalog }),
             groupId: f.group.id,
             capability: f.model.capability,
             ready: !getModelConfigIssue(settings(), a.id),
@@ -85,7 +89,10 @@ export async function models(name: string, a: Args) {
         };
     }
     const data = (await runSiteTool("canvas_list_models", a)) as { models: { id: string }[] };
-    return { models: data.models.map((m) => ({ ...m, ready: !getModelConfigIssue(settings(), m.id) })) };
+    return { models: data.models.map((m) => {
+        const catalog = findGroupModel(settings(), m.id)?.model?.catalog;
+        return { ...m, ready: !getModelConfigIssue(settings(), m.id), ...(catalog?.line && { billing: catalog.line.code, summary: catalog.summary, fee: catalog.fee }) };
+    }) };
 }
 // Build only for this operation. Group expansion follows document order and
 // incoming references retain connection order, including repeated references.
@@ -206,7 +213,7 @@ async function estimate(b: CanvasAgentSnapshot, a: Args) {
             const plan = video && videoRequestPlan(c, video.prompt, video.referenceImages, video.referenceVideos, video.referenceAudios);
             const seconds = plan ? Number(plan.options.seconds) : undefined;
             const blocked: string[] = [];
-            if (plan && Number(c.videoSeconds) > 30 && (!plan.cger || !validExtendedDuration(plan.name, Number(c.videoSeconds)) || (plan.durations?.length && !plan.durations.includes(Number(c.videoSeconds)))))
+            if (plan && Number(c.videoSeconds) > 30 && (!plan.cger || (!plan.line && !validExtendedDuration(plan.name, Number(c.videoSeconds))) || (plan.durations?.length && !plan.durations.includes(Number(c.videoSeconds)))))
                 blocked.push("VIDEO_DURATION_OUT_OF_RANGE");
             if (uncertain(n)) blocked.push("TASK_PENDING");
             if (locked.has(n.id)) blocked.push("SHOT_LOCKED");

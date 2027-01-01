@@ -1,7 +1,7 @@
 import { modelCapabilityLabels } from "@workbench/constant/labels";
 import { CheckIcon, ChevronDownIcon, Search, X } from "lucide-react";
 import { selectedVideoPrice } from "@workbench/lib/canvas/video-price";
-import { categories } from "@workbench/lib/cger-catalog";
+import { categories, displayModelName } from "@workbench/lib/cger-catalog";
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { ModelFamilyTabs, useModelFamilies } from "./model-families";
@@ -10,7 +10,7 @@ import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@infinite-canvas/plugin-sdk/ui/popover";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 import type { ModelCapability } from "@infinite-canvas/shared/models";
-import { findGroupModel, modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig } from "@workbench/stores/use-config-store";
+import { encodeGroupModel, findGroupModel, modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig } from "@workbench/stores/use-config-store";
 
 type ModelPickerProps = {
     hasVideoReference?: boolean;
@@ -43,11 +43,14 @@ export function ModelPicker({ hasVideoReference = false, id, groupId, config, va
             const found = findGroupModel(config, id);
             if (groupId && found?.group.id !== groupId) return [];
             const provider = found ? `${found.channel.name} · ${found.group.name}` : "";
-            return [{ id, name: modelOptionName(id), provider, catalog: found?.model?.catalog }];
+            const catalog = found?.model?.catalog;
+            const name = found?.model ? displayModelName(found.model) : modelOptionName(id);
+            return [{ id, name, provider, catalog }];
         });
     }, [capability, config, groupId, value]);
     const { visible, tags, counts, family, setFamily } = useModelFamilies(options, search);
-    const current = value || "";
+    const choice = value && findGroupModel(config, value);
+    const current = choice && choice.model?.catalog?.line ? options.find(item => item.id === encodeGroupModel(choice.group.id, choice.model!.name))?.id ?? value : value || "";
     const selected = options.some(item => item.id === current) ? current : "";
     const resetList = () => {
         setActiveIndex(0);
@@ -113,7 +116,7 @@ export function ModelPicker({ hasVideoReference = false, id, groupId, config, va
                     title={selected ? modelOptionLabel(config, selected) : pickerPlaceholder}
                 >
                     <ModelIcon model={selected} />
-                    <span className="min-w-0 flex-1 truncate text-left">{selected ? modelOptionName(selected) : current ? "请先选择模型" : pickerPlaceholder}</span>
+                    <span className="min-w-0 flex-1 truncate text-left">{selected ? options.find(item => item.id === selected)?.name : current ? capability === "video" ? "请重新选择线路" : "请先选择模型" : pickerPlaceholder}</span>
                     <ChevronDownIcon className="pointer-events-none size-4 text-muted-foreground" />
                 </button>
             </PopoverTrigger>
@@ -156,7 +159,7 @@ export function ModelPicker({ hasVideoReference = false, id, groupId, config, va
                                 }
                             }}
                             aria-label="搜索模型或渠道"
-                            placeholder={capability === "video" ? "搜索模型、渠道、按条或按秒" : "搜索模型或渠道"}
+                            placeholder={capability === "video" ? "搜索模型、线路、按条或按秒" : "搜索模型或渠道"}
                             className="h-8 border-0 bg-transparent px-2 shadow-none focus-visible:ring-0 dark:bg-transparent"
                         />
                         {search && <button type="button" aria-label="清空搜索" className="rounded p-1 text-muted-foreground hover:bg-accent"

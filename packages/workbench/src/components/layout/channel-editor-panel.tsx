@@ -1,3 +1,4 @@
+import { displayModelName } from "@workbench/lib/cger-catalog";
 import { usePluginStore } from "@workbench/stores/use-plugin-store";
 import type { ChannelModel, ModelChannel, ModelGroup, ModelListFormat } from "@infinite-canvas/shared/channels";
 import { ModelExecutionError, modelErrorMessages } from "@infinite-canvas/shared/model-http";
@@ -244,10 +245,10 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
                                             </h4>}
                                             <article className="grid min-w-[32rem] grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto] items-center gap-3 rounded-lg border border-(--channel-line) px-3 py-2.5">
                                             <span className="flex min-w-0 items-center gap-2.5">
-                                                <input type="checkbox" className="workbench-checkbox size-4 shrink-0" aria-label={`选择模型 ${model.name}`} checked={selected.has(model.name)} onChange={(event) => selectModels([model.name], event.target.checked)} />
+                                                <input type="checkbox" className="workbench-checkbox size-4 shrink-0" aria-label={`选择模型 ${displayModelName(model)}`} checked={selected.has(model.name)} onChange={(event) => selectModels([model.name], event.target.checked)} />
                                                 <ModelIcon model={model.name} className="size-5" />
-                                                <span className="min-w-0" title={[model.name, model.catalog?.fee, model.catalog?.summary, model.catalog?.warning].filter(Boolean).join(" · ")}>
-                                                    <span className="block truncate text-sm font-semibold">{model.name}</span>
+                                                <span className="min-w-0" title={[displayModelName(model), model.catalog?.fee, model.catalog?.summary, model.catalog?.warning].filter(Boolean).join(" · ")}>
+                                                    <span className="block whitespace-normal break-words text-sm font-semibold">{displayModelName(model)}</span>
                                                     {model.catalog && <span className="block text-xs font-medium text-muted-foreground">{model.catalog.fee}</span>}
                                                     {model.catalog?.warning && <span className="block text-xs text-amber-700 dark:text-amber-400">{model.catalog.warning}</span>}
                                                 </span>
@@ -258,8 +259,8 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
                                                 <ChevronRight aria-hidden="true" className="size-3.5 shrink-0" />
                                             </SettingsButton>
                                             <ChannelSegments label={`${model.name} 的用途`} options={modelCapabilities} labels={modelCapabilityLabels} value={model.capability} onChange={(capability) => updateModel({ ...model, capability, scriptId: defaultCallScriptId(model.name, capability) })} />
-                                            <ChannelRemoveConfirmation question={`移除模型「${model.name}」？`} action="移除" fallbackFocus={searchInput} onConfirm={() => removeModels(new Set([model.name]))}>
-                                                <SettingsButton type="button" variant="ghost" size="xs" className={styles.channelDelete} aria-label={`移除模型 ${model.name}`}><Trash2 aria-hidden className="size-3.5" />移除</SettingsButton>
+                                            <ChannelRemoveConfirmation question={`移除模型「${displayModelName(model)}」？`} action="移除" fallbackFocus={searchInput} onConfirm={() => removeModels(new Set([model.name]))}>
+                                                <SettingsButton type="button" variant="ghost" size="xs" className={styles.channelDelete} aria-label={`移除模型 ${displayModelName(model)}`}><Trash2 aria-hidden className="size-3.5" />移除</SettingsButton>
                                             </ChannelRemoveConfirmation>
                                             {model.catalog?.summary && <div className="col-span-full whitespace-normal break-words border-t border-(--channel-line) pt-1.5 text-xs leading-5 text-muted-foreground">{model.catalog.summary}</div>}
                                         </article>
