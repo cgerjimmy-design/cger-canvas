@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { createSettingsWriter } from "@workbench/utils/settings-writer";
 import { channels } from "@workbench/services/channels/runtime";
 import { displayModelName, isCatalogEndpoint } from "@workbench/lib/cger-catalog";
-import { cgerBase, cgerModel, isCgerUrl, defaultCallScriptId } from "@workbench/lib/model-utils";
+import { cgerBase, isCgerUrl, defaultCallScriptId } from "@workbench/lib/model-utils";
 import { defaultGenerationOptions, normalizeGenerationOptions, type GenerationOptions } from "@workbench/lib/generation-options";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { listCallScripts } from "./use-call-script-store";
@@ -319,11 +319,17 @@ export async function loadChannelConfig() {
     const saved = await channels.load();
     const initial = saved ?? await channels.save(location.protocol === "file:" ? [createModelChannel({
         name: "CGER", baseUrl: cgerBase,
-        groups: [createModelGroup({ name: "个人密钥", models: [
-            "gpt-image-2.6-sunburst-02", "bd-seedance2.5", "deepseek-v4.1-flash-01",
-        ].map(cgerModel) })],
+        groups: [createModelGroup({ name: "个人密钥" })],
     })] : defaultConfig.channels);
-    useConfigStore.setState((state) => ({ config: withChannels(state.config, initial.map(createModelChannel)) }));
+    const restored = initial.map(createModelChannel).map(channel => {
+        if (!isCatalogEndpoint(channel.baseUrl)) return channel;
+        // Keep bindings for receipts and saved projects. Only a fresh catalog
+        // may enable saved CGER entries, including older factory suggestions.
+        return { ...channel, groups: channel.groups.map(group => ({
+            ...group, models: group.models.map(model => ({ ...model, unavailable: true })),
+        })) };
+    });
+    useConfigStore.setState((state) => ({ config: withChannels(state.config, restored) }));
     if (location.protocol !== "file:") void importChannelFromUrl();
     else {
         Object.assign(window, { cgerAddModels: addCgerModels });

@@ -45,6 +45,9 @@ const key = async (suffix,n) => {
 }
 try {
   await btn('API Key').click()
+  await page.locator('input[type=password]').first().waitFor()
+  assert.equal(await page.locator('article input[type=checkbox]').count(),0)
+  assert.doesNotMatch(await page.locator('body').innerText(),/bd-seedance2\.5|gpt-image-2\.6-sunburst-02|deepseek-v4\.1-flash-01/)
   await key('A',first.length)
   await tag('Seedance 2.5',page)
   await page.getByText('全选当前列表',{exact:true}).click()
